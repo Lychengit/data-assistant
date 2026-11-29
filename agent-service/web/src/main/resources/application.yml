@@ -95,7 +95,7 @@ agent-service:
     # 单容器资源上限；0 = 不限制（配置里用 0 而不是留空：留空会让数字类型的绑定报错）。
     memory-bytes: ${AGENT_SANDBOX_MEMORY_BYTES:0}
     cpu-count: ${AGENT_SANDBOX_CPU_COUNT:0}
-    # 容器接入的 Docker 网络名；留空 = Docker 默认。
+    # 容器接入的 Docker 网络名；留空时框架传入 --network=none。
     network: "${AGENT_SANDBOX_NETWORK:}"
     # 仍然读写共享库（PG）的工作区前缀：目录边界写法、逐个枚举、逗号分隔。
     # 写成单个斜杠不会匹配任何路径（框架按前缀逐条比对），这是实测过的坑，见 TASKS.md L-15。

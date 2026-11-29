@@ -41,7 +41,7 @@ import java.util.List;
  * @param workspaceRoot 容器里的工作区根目录（框架默认 {@code /workspace}）
  * @param memoryBytes 单容器内存上限（字节）；null = 不限制
  * @param cpuCount 单容器 CPU 上限；null = 不限制
- * @param network 容器接入的网络名；null/空 = Docker 默认
+ * @param network 容器接入的网络名；null/空 = 框架使用 --network=none
  * @param sharedPrefixes 继续走共享库的工作区前缀（目录边界写法，默认只路由 {@code skills/}）
  * @param executionGuard 跨实例执行锁（H-11）：同一个用户同时只允许一轮在容器里跑；
  *     {@code null} = 不锁（框架默认的 noop）。关着沙箱时一律为 null，见下方归一化

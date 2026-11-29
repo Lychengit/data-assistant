@@ -526,7 +526,7 @@ public class AgentServiceProperties {
         /** 单容器 CPU 上限（核数）；**0 = 不限制**。 */
         private long cpuCount = 0;
 
-        /** 容器接入的 Docker 网络名；留空 = Docker 默认。 */
+        /** 容器接入的 Docker 网络名；留空时框架传入 {@code --network=none}。 */
         private String network = "";
 
         /**

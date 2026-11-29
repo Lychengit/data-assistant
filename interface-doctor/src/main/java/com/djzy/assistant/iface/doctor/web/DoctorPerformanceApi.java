@@ -69,7 +69,7 @@ public class DoctorPerformanceApi {
             predicates.add("dept_code = ?");
             params.add(args.deptCode());
         }
-        // TODO 数据可见范围：范围管理落地后，在这里按 body.caller().userId() 查出可看科室并追加条件；
+        // TODO 数据可见范围：接入真实业务时，在这里按 body.caller().userId() 和业务规则推导可看科室并追加条件；
         // 同时把实际用到的条件写进审计（现在审计里那一栏是空的，别当成"没有范围限制"）。
         String sql = "SELECT doctor_id, doctor_name, dept_code, stat_month, metric_key, metric_value"
                 + " FROM doctor_metric WHERE " + String.join(" AND ", predicates)

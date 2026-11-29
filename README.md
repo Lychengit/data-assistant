@@ -1,8 +1,7 @@
 # 医生数据智能助理（骨架期）
 
-按 `../agent分析权加限管控系统/医生数据智能助理-系统设计规格说明书-harness-v1.0.md` 实现。
-本仓库对应规格书 **§18.8 M1 骨架**：先把「权限单点判定 + 服务间验签 + 节点 F 数据范围过滤 + 合规审计」这条骨架打通，
-业务接口契约与业务测试表按 ADR-15 后置。
+设计依据为本仓库的 `doc/医生数据智能助理-系统设计规格说明书-harness-v1.0.md`；其中目标设计与当前实现的区别见文首说明。
+本仓库已实现对话、接口授权、服务间验签、审计、管理后台及演示业务接口等骨架能力。数据范围过滤尚未实现，真实业务接口与数据接入仍待完成；规格书包含目标设计，实际能力以代码和本文现状为准。
 
 ## 模块地图
 
@@ -27,7 +26,7 @@
   `iface_doctor_performance`）。三元组每一项都能从代码里读出来，所以「注册表与代码不一致」是**启动失败**，
   不是运行期静默 404（§4.7）。
 - **多角色并集**：可调接口取各角色**并集**；一条授权都没有 → 403，绝不退化成「全部」（§19.1）。
-- **范围不在权限库里**：`role_api` 只回答「能不能调」；能看多大范围由接口服务基于登录人自己推导，
+- **范围不做配置管理**：`role_api` 只回答「能不能调」；能看多大范围由接口服务基于可信登录用户身份和业务代码自行推导，
   过滤写在各接口自己的 SQL 里、值一律走占位符（§4.3 L2 / §19.1）。**这条目前是 TODO**：范围过滤还没接，
   接口里已留好位置（见 `DoctorPerformanceApi` 的注释），所以现在各账号看到的数据相同。
 - **服务间验签**：API Key + HMAC-SHA256（方法/路径/query/时间戳/nonce/请求体 SHA-256）+ ±300s + nonce 一次性；
@@ -330,7 +329,7 @@ GET    /v1/admin/audit/data-access | permission | config | reads | trace | overv
 - §20.1.5 密钥缺失拒绝启动（网关与接口服务）
 - §18.4.2 G1–G5（验签、判定、转发、读重试/写不重试、超时 5s/30s、响应截断、限速、熔断、审计）
 - §18.4.5 I1–I6：接口服务六道工序 + W1 的写操作确认凭据存在性检查
-- §4.8 节点 F：行过滤写在各接口自己的 SQL 里（值一律占位符）+ 行数上限截断标注；**列由返回类型写死**（不再有列白名单）
+- §4.8 节点 F：普通查询条件写在各接口自己的 SQL 里（值一律占位符）+ 行数上限截断标注；**列由返回类型写死**（不再有列白名单）。基于登录人的行级范围过滤尚未实现。
 - §4.5 / §11.3 统一错误措辞（`UnifiedErrors`）
 - §20.4 I6 数据访问审计（`data_access_audit`，直写 PG）
 - §20.7 `config_audit` 表；§20.5 审计表主键带 `created_at`（为月分区留口子）
@@ -375,7 +374,7 @@ GET    /v1/admin/audit/data-access | permission | config | reads | trace | overv
   平台只负责把它挂到 `DockerFilesystemSpec.executionGuard(...)` 上。不想要就关（单实例试跑）`agent-service.sandbox.distributed-lock=false`，等锁上限 `agent-service.sandbox.lock-timeout`（默认 `5m`）。
   两条代价（记在 L-22）：后到的那一轮要等、等不到就失败；PG 这条路整轮占一条连接，所以同时在跑脚本的用户数不能超过连接池。详见 DR-51 / DR-51b 与 `doc/refactor/TASKS.md` §6「H-11 落地说明」。
 - §19.5 / §19.14 进程重启或换 pod 后，运行时句柄没了也能从 PG 快照把会话接回来续跑（`runtime.resume`）；快照缺失一律 409，**不凭空当作用户已确认**
-- §6.3 / §18.5.5 数字台账与算式复算（`common/platform/ledger`）
+- §6.3 / §18.5.5 数字台账与算式复算的领域组件（`common/platform/ledger`）；当前未接入对话结果的端到端校验与降级流程。
 - §18.4.6 M3 技能包管理：上传（内容哈希寻址，同内容不产生第二版）→ 自动检查（告警不阻断，阻断项才拦）→ 人工评审（只评最新版）→ 发布成不可变版本；绑定接口按是否注册 + 是否启用判定（**写接口不再被拦**，2026-09-27 取消旧 ADR-19 ②，见下）；停用保留包但吊销绑定。绑定接口不是只能来自包内 `boundRoutes`：技能包页可直接改绑（`PUT /v1/admin/skill/{skillCode}/apis`，整体替换、与上传同一套校验、留 `config_audit`；空数组即清空）；重新发布时包内写了 `boundRoutes` 按它重置、**没写则保留页面那份**（显式 `[]` 才清空）。manifest 必填项 2026-09-27 从十项降到三项（`id / name / description`，脚本类加 `script`）：`version` 不写按内容自动生成、`kind` 不写按包内有没有 `script` 块推、绑定接口改在页面勾（§18.5.2）
 - §18.4.1 / §19.4 agent-service Web 层：会话/轮次 API + **一次性入场券**（`ticket` 核销即失效，`AGENT_TICKET_STORE=redis` 支持跨实例）+ `GET /v1/agent/chat/stream`（SSE，认 `Last-Event-ID`，`afterSeq` 优先）+ HITL 确认回执 + 轮次限速（`turns-per-minute`）
 - §12.2 事件表 → 前端投影：步骤卡 / 技能卡 / 工具卡 / 文件卡 / 确认按钮 / 澄清选项 / 流式文本 / 最终答案，**确认与澄清渲染在对话气泡内，不做弹窗**（§12.1）
@@ -387,7 +386,7 @@ GET    /v1/admin/audit/data-access | permission | config | reads | trace | overv
 输入框 **Enter 发送、Shift+Enter 换行**，输入法组合态放行（中文选词那一下不会把半截拼音发出去）
 - §19.4 多副本会话管理（ADR-35）：**会话不粘实例**——状态与历史只有一份权威（框架 `AgentState`，落 PG），
   实例内存只留「这一轮的回放位」；同一会话跨副本同时只允许一轮（Redis 轮次坑位 + CAS 兜底）；
-  跨实例重连**降级为「等本轮结束再整段补」**（有窗口上限、超时如实收尾）；实例硬挂时那一轮在历史与实时流里都有
+  跨实例重连先追共享总线实时续看，读不到时降级为「等本轮结束再整段补」（有窗口上限、超时如实收尾）；实例硬挂时那一轮在历史与实时流里都有
   「没跑完，请重发」的说明；共享单例 agent（键 = 工具面 + 模型 + 迭代上限，每轮注入提示词与回调、每轮结束清 slot 缓存）
 - §19.4 stop：`POST /v1/agent/sessions/{id}/stop`（停**单轮**、已产出保留、幂等；请求落到非持有实例也能生效——
   停止信号走共享存储；持有那一轮的实例上还会**实时**收到一条总线推送（H-09），所以它是当场取消，不用等下一个流事件。推送跟着 `agent-service.live-bus` 走，没有额外开关。
@@ -496,7 +495,7 @@ GET    /v1/admin/audit/data-access | permission | config | reads | trace | overv
   改一条绑定要重打包 + 重走评审，等于逼着人手工改 zip。
 ## 尚未实现（按规格顺序）
 
-1. `skill-execution-service`（S0–S7，骨架期内嵌 agent-service，§19.11）+ `sandbox-runner`（`network("none")`）
+1. 完整 `skill-execution-service`（S0–S7）及通用技能/脚本工具执行面尚未完成；已有技能内容下发、默认关闭的 AgentScope Docker 沙箱装配，以及 `tools/sandbox-runner/` 下的示例宿主代理和容器脚本。两条沙箱路径不能等同于完整技能执行服务。
 2. agent-service 可观测性（指标/链路导出，`AGENT_EVENT_LOG_DIR` 目前只落 append-only 事件日志）与 agent-service 侧 Flyway 接入
    —— 指标那一格**目前是空壳**（`EventQueueMetrics.noop()` / `LogFirstEventMetrics`），用户 2026-09-26 明确先不做，台账记在 **H-14**
 3. RocketMQ 版队列：`EventQueue` 端口已就位（`pg-outbox` / `redis-stream` 两套实现已落地），
@@ -515,9 +514,9 @@ GET    /v1/admin/audit/data-access | permission | config | reads | trace | overv
    更稳的做法在投影层而不是提示词：
    把「首次工具调用之前的正文」归到步骤卡、不进答案气泡（§12.2 的 `step` 语义）
 10. **数据可见范围过滤**（§19.1 的落地部分）：`role_api.scope` 已经删了，范围过滤目前是接口服务里的
-   `TODO`（`DoctorPerformanceApi` 里有位置注释）——**现在各账号看到的数据相同**，别把「alice 也看到财务科」
-   当成 bug。要做的是：接口按 `body.caller().userId()` 查出可看范围，把它变成自己 SQL 里的 `where` 条件，
-   并把实际用到的条件写进 `data_access_audit`（那一栏现在为空，不要理解成"没有范围限制"）
+   `TODO`（`DoctorPerformanceApi` 里有位置注释）——**现在各账号看到的数据相同**。不建设数据范围配置管理：接入真实业务时，接口按可信的 `body.caller().userId()`、业务规则及业务数据自行推导范围，把它变成自己 SQL 里的 `where` 条件；无法推导时拒绝访问，
+   并把实际用到的条件写进 `data_access_audit`（当前演示接口未做按用户范围过滤，审计中的该栏为空）
+11. 数字台账端到端接线：领域组件已有，但尚未发现对话链路调用它校验最终答案；不能把组件单测通过当成回答数字已受校验。
 
 ## 数据库迁移：已在本地 PostgreSQL 实测
 
@@ -689,7 +688,7 @@ $env:AGENT_TCK_PASSED = "noop,agentscope"
 | `AGENT_SANDBOX_IMAGE` | `ubuntu:22.04` | 容器镜像；本地没有时 `docker run` 会自己拉 |
 | `AGENT_SANDBOX_WORKSPACE_ROOT` | `/workspace` | 容器里的工作区根目录；**命令的工作目录就是它**（所以容器侧一律用工作区相对路径，见 L-18） |
 | `AGENT_SANDBOX_MEMORY_BYTES` / `AGENT_SANDBOX_CPU_COUNT` | `0` | 单容器资源上限；**0 = 不限制** |
-| `AGENT_SANDBOX_NETWORK` | 空 | 容器接入的 Docker 网络；空 = Docker 默认 |
+| `AGENT_SANDBOX_NETWORK` | 空 | 容器接入的 Docker 网络；空 = 框架传入 `--network=none`，显式设置时使用指定网络 |
 | `AGENT_SANDBOX_SHARED_PREFIXES` | `skills/` | 仍然读写**共享库**（PG）的工作区前缀，逗号分隔。必须**目录边界写法、逐个枚举**：写成 `/` 一条都匹配不上（L-15） |
 | `AGENT_SANDBOX_DISTRIBUTED_LOCK` | `true` | 跨实例执行锁（H-11）：**同一个用户同时只放一轮进容器**。锁的后端跟着数据库方言走（生产 PG = advisory lock、进程崩了自动松；测试 H2 = 一张锁表）。单实例试跑可以关掉 |
 | `AGENT_SANDBOX_LOCK_TIMEOUT` | `5m` | 等锁上限；等不到就让这一轮失败并报错（不无限挂着）。只在 `AGENT_SANDBOX_DISTRIBUTED_LOCK=true` 时有用 |
