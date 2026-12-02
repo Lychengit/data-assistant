@@ -37,7 +37,7 @@ async function submit(): Promise<void> {
 <template>
   <div class="login">
     <form class="panel" @submit.prevent="submit">
-      <h1>医生数据智能助理</h1>
+      <h1>数据助手</h1>
       <p class="muted">请使用院内账号登录。令牌只保存在本标签页，关闭即失效。</p>
       <label>
         <span class="muted">账号</span>

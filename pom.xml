@@ -8,8 +8,8 @@
   <artifactId>doctor-data-assistant</artifactId>
   <version>0.1.0-SNAPSHOT</version>
   <packaging>pom</packaging>
-  <name>doctor-data-assistant</name>
-  <description>医生数据智能助理（骨架期 Phase 0）</description>
+  <name>数据助手</name>
+  <description>数据助手（骨架期 Phase 0）</description>
 
   <modules>
     <module>common</module>

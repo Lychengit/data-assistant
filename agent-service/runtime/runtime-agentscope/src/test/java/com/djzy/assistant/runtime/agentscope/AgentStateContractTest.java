@@ -77,7 +77,7 @@ class AgentStateContractTest {
                 .toolInvoker(invocation -> null)
                 .deadlineEpochMs(System.currentTimeMillis() + 30_000)
                 .maxIters(3)
-                .systemPromptPrefix("你是医生数据智能助理。")
+                .systemPromptPrefix("你是数据助手。")
                 .build();
         AgentSession session = runtime.start(request);
         List<AgentEvent> events = new ArrayList<>();

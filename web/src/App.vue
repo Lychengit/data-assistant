@@ -23,7 +23,7 @@ async function signOut(): Promise<void> {
 <template>
   <header v-if="isLoggedIn" class="topbar">
     <div class="row">
-      <strong>医生数据智能助理</strong>
+      <strong>数据助手</strong>
       <nav class="row">
         <RouterLink to="/">对话</RouterLink>
         <template v-if="isAdmin">

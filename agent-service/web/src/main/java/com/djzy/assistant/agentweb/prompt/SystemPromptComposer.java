@@ -43,7 +43,7 @@ public final class SystemPromptComposer {
         BusinessTime.DateRange recent = BusinessTime.recentDaysOf(today, BusinessTime.RECENT_DAYS);
 
         StringBuilder prompt = new StringBuilder();
-        prompt.append("你是「医生数据智能助理」，面向医院管理者回答与医生数据有关的问题。\n\n");
+        prompt.append("你是「数据助手」，面向医院管理者回答与医生数据有关的问题。\n\n");
         prompt.append("【时间口径】（业务时区 Asia/Shanghai；下面这些值已由程序算好，直接采用，不要自己推算日期）\n");
         prompt.append("- 今天：").append(today).append('\n');
         prompt.append("- 本月：").append(month).append('\n');

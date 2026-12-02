@@ -352,7 +352,7 @@ tasks:
     depends_on: ["T1-01"]
     notes: "规格书里凡是写自研 JdbcAgentStateStore、表 agent_state、RuntimeStatePort 的地方全部改掉；新增 ADR-36 记录多副本运行时组件选型（框架 DistributedStore 聚合 + 框架 SessionTurnGate 接口 + 现成扩展实现）。README 的 19.5 条目与真库验过那一段同步。"
     acceptance: "文档口径与实际实现一致（表名 agentscope_sessions、存储实现来自框架扩展、组件选型）"
-    files: ["doc/医生数据智能助理-系统设计规格说明书-harness-v1.0.md", "README.md"]
+    files: ["doc/数据助手-系统设计规格说明书-harness-v1.0.md", "README.md"]
   - id: "T1-12"
     phase: "P1"
     title: "确认 PlatformToolAdapter 是否为框架 ToolBase 子类（结论：不是）"
@@ -392,7 +392,7 @@ tasks:
     depends_on: []
     notes: "口径按用户拍板定稿：数据范围由接口服务基于登录人自行推导；网关只判定接口可用性（apiSet）并下发身份（userId + requestId）与签名，不算也不下发范围；列级没有白名单，返回哪些列由接口自己的 SQL 与返回类型写死。规格书全量对齐（40 余处）并新增 ADR-37（同时修订 ADR-23 ② / ADR-26 ① / ADR-22 / ADR-20 的网关下发 scope 表述），文档版本升到 v3.5。实现侧证据：V13 迁移已 DROP role_api.scope 与 sys_api.column_whitelist。"
     acceptance: "规格书与 V13 迁移、代码三者口径一致；全库检索 role_api.scope / column_whitelist / 下发身份与范围 / RuntimeStatePort 只剩「已 DROP / 已修订」的说明性引用；mvn -B clean install 与前端 typecheck 仍全绿（本轮只动文档）"
-    files: ["doc/医生数据智能助理-系统设计规格说明书-harness-v1.0.md", "deploy/migrations/V13__api_route_identity.sql"]
+    files: ["doc/数据助手-系统设计规格说明书-harness-v1.0.md", "deploy/migrations/V13__api_route_identity.sql"]
 
   - id: "T1-17"
     phase: "P1"

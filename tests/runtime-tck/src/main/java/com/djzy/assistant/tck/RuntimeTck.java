@@ -238,7 +238,7 @@ public final class RuntimeTck {
                 .userId(USER)
                 .sessionId(SESSION)
                 .requestId("r-1")
-                .systemPromptPrefix("你是医生数据智能助理。")
+                .systemPromptPrefix("你是数据助手。")
                 .tools(catalog)
                 .toolInvoker(invoker)
                 .deadlineEpochMs(System.currentTimeMillis() + 10_000)
