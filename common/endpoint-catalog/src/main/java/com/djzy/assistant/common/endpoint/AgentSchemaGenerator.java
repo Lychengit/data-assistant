@@ -1,4 +1,4 @@
-package com.djzy.assistant.iface.doctor.catalog;
+package com.djzy.assistant.common.endpoint;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;

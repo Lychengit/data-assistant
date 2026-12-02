@@ -45,14 +45,14 @@ class HttpInterfaceCatalogClientTest {
             var router = new ServiceRouter("http://127.0.0.1:" + server.getAddress().getPort());
             var client = new HttpInterfaceCatalogClient(router, new ServiceCredential("gateway", secret));
             var descriptor = new ApiDescriptor(7, "医生", "interface-doctor", "POST", "/doctor/list",
-                    ApiKind.READ, "doctor", Map.of(), true, null, Map.of());
+                    ApiKind.READ, true, null);
             assertEquals("doctor.list", client.snapshot(descriptor).get("doctor.list").code());
             assertEquals(Map.of("type", "array"), client.snapshot(descriptor).get("doctor.list").resultSchema());
             assertEquals("doctor.list", client.snapshot(descriptor).get("doctor.list").code());
             assertTrue(!client.snapshot(descriptor).containsKey("doctor.missing"));
             assertThrows(UnsupportedOperationException.class, () -> client.snapshot(descriptor).clear());
             var differentPath = new ApiDescriptor(8, "医生", "interface-doctor", "POST", "/another",
-                    ApiKind.READ, "doctor", Map.of(), true, null, Map.of());
+                    ApiKind.READ, true, null);
             assertEquals("doctor.list", client.snapshot(differentPath).get("doctor.list").code());
             assertEquals(1, calls.get());
             var bad = new HttpInterfaceCatalogClient(router, new ServiceCredential("gateway", "wrong"));

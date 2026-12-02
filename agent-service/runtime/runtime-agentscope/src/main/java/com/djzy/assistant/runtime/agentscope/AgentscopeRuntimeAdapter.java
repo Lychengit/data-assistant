@@ -92,10 +92,7 @@ import reactor.core.publisher.Flux;
  * 而需要跨实例共享的前缀继续走共享库（见 {@link SandboxSharedRoutes}）。
  * 两件事分开的理由：容器负责**隔离**，共享库负责**一致**，谁都不兼任对方。
  *
- * <p><b>容器里的技能是"投影"进去的</b>（H-06b）：路由让模型**读**得到技能（读的是共享库那份），
- * 投影让容器**跑**得动技能里的脚本（每轮把共享库里的 {@code skills/} 抄到本机、再交给框架灌进容器，
- * 见 {@link #prepareSandbox} 与 {@link SandboxSkillStaging}）。两者缺一不可：只路由不投影的话，
- * 框架提示词里写给模型的 {@code /workspace/skills/<技能>} 在容器里根本不存在，模型会照着一个空路径去跑脚本。
+ * <p>技能附件由平台受控工具在沙箱中运行，模型不能使用通用 Shell 工具。
  */
 public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
 
@@ -120,15 +117,6 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
      */
     private static final int MAX_CACHED_AGENTS = 32;
 
-    /**
-     * 框架的技能读取工具名（{@code DynamicSkillMiddleware} 注册的那个）。
-     *
-     * <p>模型靠它把 {@code SKILL.md} 读出来——技能清单只是「有哪些技能」，正文要按需取。
-     * 名字是从框架的提示词模板里读出来的（{@code load_skill_through_path(skillId="..", path="..")}）。
-     * 框架哪天改了这个名字，{@link #buildAgent} 里的那条告警会喊出来，不会静默失效。
-     */
-    private static final String SKILL_READ_TOOL = "load_skill_through_path";
-
     private final ModelProvider modelProvider;
     private final AgentStateStore stateStore;
     private final Path workspace;
@@ -145,28 +133,12 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
     private final BaseStore workspaceStore;
 
     /**
-     * 技能下发钩子（H-06a）：每一轮开始前把「这个用户可见的技能」同步进他的工作区。
-     *
-     * <p>{@code NONE} = 不装（默认）。装上它同时会打开框架的技能发现——两者必须成对，
-     * 只写文件不打开发现，模型看不见；只打开发现不写文件，技能目录是空的。
-     */
-    private final SkillProvisioner skillProvisioner;
-
-    /**
      * 沙箱设置（H-05）：命令是在容器里跑，还是根本没有执行面。
      *
      * <p>默认 {@link SandboxSettings#disabled()}，也就是**这台实例不开沙箱**：没有容器、没有壳工具，
      * 开着的时候容器当主文件系统、共享前缀走路由（见 {@link SandboxSharedRoutes}）；模型不能直接调用通用壳工具。
      */
     private final SandboxSettings sandbox;
-
-    /**
-     * 技能落盘（H-06b）：把共享库里的技能抄到本机，供框架投影进容器。
-     *
-     * <p>只有开了沙箱才建（关着的时候这条路上什么都没有，连目录都不会出现）；
-     * 目录落在平台自己的 {@code workspace-dir} 下，切环境时跟着它走。
-     */
-    private final SandboxSkillStaging skillStaging;
 
     /**
      * 沙箱工件目录（2026-09-27）：容器里的 {@code <workspaceRoot>/out} 绑在宿主机的
@@ -205,7 +177,7 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
 
     /** 工作区不共享（默认）：工作区文件只落在这台实例的本地磁盘上。 */
     public AgentscopeRuntimeAdapter(ModelProvider modelProvider, AgentStateStore stateStore, Path workspace) {
-        this(modelProvider, stateStore, workspace, null, SkillProvisioner.NONE, SandboxSettings.disabled());
+        this(modelProvider, stateStore, workspace, null, SandboxSettings.disabled());
     }
 
     /**
@@ -215,21 +187,7 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
      */
     public AgentscopeRuntimeAdapter(
             ModelProvider modelProvider, AgentStateStore stateStore, Path workspace, BaseStore workspaceStore) {
-        this(modelProvider, stateStore, workspace, workspaceStore, SkillProvisioner.NONE, SandboxSettings.disabled());
-    }
-
-    /**
-     * 带技能下发的构造器（H-06a）。
-     *
-     * @param skillProvisioner 技能内容下发；{@code SkillProvisioner.NONE} = 不装（等同上面那个构造器）
-     */
-    public AgentscopeRuntimeAdapter(
-            ModelProvider modelProvider,
-            AgentStateStore stateStore,
-            Path workspace,
-            BaseStore workspaceStore,
-            SkillProvisioner skillProvisioner) {
-        this(modelProvider, stateStore, workspace, workspaceStore, skillProvisioner, SandboxSettings.disabled());
+        this(modelProvider, stateStore, workspace, workspaceStore, SandboxSettings.disabled());
     }
 
     /**
@@ -242,9 +200,8 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
             AgentStateStore stateStore,
             Path workspace,
             BaseStore workspaceStore,
-            SkillProvisioner skillProvisioner,
             SandboxSettings sandbox) {
-        this(modelProvider, stateStore, workspace, workspaceStore, skillProvisioner, sandbox, ConfirmRegistrar.NONE);
+        this(modelProvider, stateStore, workspace, workspaceStore, sandbox, ConfirmRegistrar.NONE);
     }
 
     /**
@@ -257,7 +214,6 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
             AgentStateStore stateStore,
             Path workspace,
             BaseStore workspaceStore,
-            SkillProvisioner skillProvisioner,
             SandboxSettings sandbox,
             ConfirmRegistrar confirmRegistrar) {
         this.confirmRegistrar = confirmRegistrar == null ? ConfirmRegistrar.NONE : confirmRegistrar;
@@ -265,11 +221,7 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
         this.stateStore = stateStore;
         this.workspace = workspace;
         this.workspaceStore = workspaceStore;
-        this.skillProvisioner = skillProvisioner == null ? SkillProvisioner.NONE : skillProvisioner;
         this.sandbox = sandbox == null ? SandboxSettings.disabled() : sandbox;
-        this.skillStaging = this.sandbox.enabled()
-                ? new SandboxSkillStaging(workspace.resolve("sandbox-skills"))
-                : null;
         this.artifactMount = this.sandbox.enabled()
                 ? new SandboxArtifactMount(workspace.resolve("sandbox-artifacts"))
                 : null;
@@ -293,13 +245,6 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
     @Override
     public AgentSession start(AgentRunRequest request) {
         HarnessAgent agent = agentFor(request);
-        // 新会话开场就先同步一次技能：不等第一轮跑起来，工作区里就已经是这一轮该有的那份。
-        // 与 stream() 里那一次是同一个动作、同一份语义（幂等），两处都留着是因为「新会话」
-        // 与「接着聊」走的是两条不同的代码路径。
-        provisionSkills(agent, request, RuntimeContext.builder()
-                .userId(request.userId())
-                .sessionId(request.sessionId())
-                .build());
         return new AgentscopeSession(request.sessionId(), agent, request);
     }
 
@@ -375,11 +320,7 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
         }
         // 模型不得直接拼任意命令；技能脚本只能通过平台注册的受控工具执行。
         builder.disableShellTool();
-        if (skillProvisioner == SkillProvisioner.NONE) {
-            // 不装技能下发时，技能也不许被发现：技能内容来自平台的注册表与对象存储，
-            // 不是「工作区里恰好有什么文件」。不关掉的话，任何能往工作区写文件的东西都能变出一个技能。
-            builder.disableDynamicSkills().disableDefaultWorkspaceSkills();
-        }
+        builder.disableDynamicSkills().disableDefaultWorkspaceSkills();
         if (sandbox.enabled()) {
             // 沙箱模式（H-05）：**容器当主文件系统**——模型跑命令、写临时文件都在容器里，碰不到这台机器。
             //
@@ -400,7 +341,7 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
             } else {
                 // 开了沙箱却没开共享库：能跑，但「甲机器容器里写的技能乙机器看不见」——这是配置问题，不是 bug。
                 log.warn("沙箱已启用，但 agent-service.workspace-store 仍是 none：工作区只在容器里，"
-                        + "多副本之间不共享（技能下发也会各写各的）");
+                        + "多副本之间不共享");
             }
         } else if (workspaceStore != null) {
             // 工作区搬到共享存储（H-04）：任意实例写、任意实例读，看到的是同一份文件。
@@ -426,18 +367,13 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
         // 于是也就绕开了 DENY 判定、确认闸口与审计（§18.11.3），对医生助手还是一条
         // 「把提示词里的患者信息发到公网」的现成通道。
         // 规则取最强的一条：**平台没注册的，一律移掉**——这样将来框架升级偷偷加工具也进不来。
-        // 例外是已装配的工作区技能读取工具和共享工作区的 read_file；脚本执行由平台工具控制。
+        // 例外是共享工作区的 read_file；脚本执行由平台工具控制。
         for (String foreign : new ArrayList<>(toolkit.getToolNames())) {
-            if (!platformToolNames.contains(foreign) && !allowedBuiltinTool(foreign)
+            if (!platformToolNames.contains(foreign)
                     && !(sharedResults && "read_file".equals(foreign))) {
                 toolkit.removeTool(foreign);
                 log.info("已移除运行时内建工具（不在平台工具清单内）：{}", foreign);
             }
-        }
-        if (skillProvisioner != SkillProvisioner.NONE && !toolkit.getToolNames().contains(SKILL_READ_TOOL)) {
-            // 技能发现打开了、读取工具却不在：要么框架换了工具名，要么这个版本的框架没注册它。
-            // 这时模型能看到技能清单却读不到正文，属于「静默半残」——喊出来。
-            log.warn("技能发现已打开，但没有看到技能读取工具 {}（框架可能改了名字）：技能正文将读不到", SKILL_READ_TOOL);
         }
         log.info("已装配共享 agent：工具面 {} 个，模型 {}，maxIters={}", platformToolNames.size(),
                 modelProvider.modelKeyFor(request), request.maxIters());
@@ -467,13 +403,7 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
             contextBuilder.put(CallAttributes.CONFIRM_ID, confirmIdForTurn);
         }
         RuntimeContext context = contextBuilder.build();
-        // 技能下发：**在提示词拼装之前**把这一轮可见的技能同步进工作区。
-        // 为什么每轮都做：技能的可见性来自网关的授权，随时会被收走；而模型每一轮都要看当前这份。
-        // 代价可控——没变的技能不会重写（见 WorkspaceSkillProvisioner 的类注释）。
-        provisionSkills(agentscope.agent, request, context);
-        // 技能投影（H-06b）：容器里也要有一份技能，技能里的脚本才跑得动。
-        // 必须排在技能下发**之后**——下发的就是这一轮该有的那份，投影抄的正是它。
-        prepareSandbox(agentscope.agent, context);
+        prepareSandbox(context);
         mountSandboxArtifactReader(agentscope.agent, context);
         Msg message = buildMessage(agentscope, turn);
         return agentscope.agent
@@ -492,27 +422,6 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
                 .doFinally(signal -> forgetSandboxState(context));
     }
 
-    /** 把这一轮可见的技能同步进这个用户的工作区（H-06a）；没装下发时什么都不做。 */
-    private void provisionSkills(HarnessAgent agent, AgentRunRequest request, RuntimeContext ctx) {
-        if (skillProvisioner == SkillProvisioner.NONE) {
-            return;
-        }
-        skillProvisioner.provision(agent.getWorkspaceManager().getFilesystem(), ctx, request.visibleSkills());
-    }
-
-    /**
-     * 让容器这一轮也有一份技能（H-06b）。沙箱没开就什么都不做。
-     *
-     * <p>两件事，顺序不能反：
-     * <ol>
-     *   <li>先把上一轮留下的沙箱状态清掉（{@link #clearStaleSandboxState}）——容器一轮一个，
-     *       旧状态只会让框架以为「投影早就做过了」；</li>
-     *   <li>再把技能抄到本机（{@link SandboxSkillStaging}），并把「用这个目录当投影源」的沙箱上下文
-     *       放进这一轮的 {@link RuntimeContext}——框架的调用链会带着它走，容器启动时照着投影。
-     *       为什么走上下文而不是改 agent：agent 是所有用户共用的，投影源却是每个用户、每一轮都不同
-     *       （技能授权随时会变），只有「每次调用」的地方才放得下它。</li>
-     * </ol>
-     */
     /**
      * 把「读沙箱产物」的口子挂到这一轮的 {@link RuntimeContext} 上（§18.5.3）。
      *
@@ -580,19 +489,12 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
         }
     }
 
-    void prepareSandbox(HarnessAgent agent, RuntimeContext ctx) {
-        if (!sandbox.enabled() || skillStaging == null) {
+    void prepareSandbox(RuntimeContext ctx) {
+        if (!sandbox.enabled()) {
             return;
         }
         resetSandboxStateIfContainerGone(ctx);
-        SandboxContext context;
-        if (skillProvisioner == SkillProvisioner.NONE) {
-            // 不再把历史工作区技能复制到容器；工件目录仍按原方式挂载。
-            context = sandbox.toFilesystemSpec().toSandboxContext(workspace);
-        } else {
-            Path stagingRoot = skillStaging.stage(agent.getWorkspaceManager().getFilesystem(), ctx);
-            context = sandbox.toProjectingFilesystemSpec().toSandboxContext(stagingRoot);
-        }
+        SandboxContext context = sandbox.toFilesystemSpec().toSandboxContext(workspace);
         ctx.put(SandboxContext.class, withArtifactMount(context, ctx));
     }
 
@@ -601,7 +503,7 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
      *
      * <p>为什么要在框架造好的 {@link SandboxContext} 上再改一手、而不是让 {@code SandboxSettings} 直接带上它：
      * 挂载点是**按用户**分的，而且宿主目录必须真实存在——只有轮到这一轮、知道是谁在跑的时候才算得出来
-     * （与技能投影源同一个理由，见 {@code SandboxSettings#toProjectingFilesystemSpec}）。
+     * 。
      *
      * <p>挂不上（建目录失败之类）不打挂这一轮：报表照样能生成、照样能上传，只是「确认后再执行」那一轮
      * 会因为容器里没有这个文件而失败——日志里写明原因，比让整轮起不来强。
@@ -756,24 +658,6 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
             return null;
         }
     }
-    /**
-     * 框架内建工具里，哪些**允许留下**（其余一律移除，见 {@link #buildAgent} 里那段说明）。
-     *
-     * <p>仅在装配技能下发时保留框架技能读取工具，不放行通用壳工具。
-     */
-    private boolean allowedBuiltinTool(String toolName) {
-        return isSkillReadTool(toolName);
-    }
-
-    /**
-     * 是不是平台要放行的那个技能读取工具。
-     *
-     * <p>只有**装了技能下发**（{@code agent-service.workspace-skills=workspace}）时才放行。
-     */
-    private boolean isSkillReadTool(String toolName) {
-        return skillProvisioner != SkillProvisioner.NONE && SKILL_READ_TOOL.equals(toolName);
-    }
-
     /**
      * 把模型侧的 HTTP 失败翻译成「能照着做」的说明。
      *

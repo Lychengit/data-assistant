@@ -40,6 +40,6 @@ class ServiceRouterTest {
 
     private static ApiDescriptor descriptor(String service, String httpMethod, String httpPath) {
         return new ApiDescriptor(
-                1L, "医生绩效", service, httpMethod, httpPath, ApiKind.READ, "doctor", Map.of(), true, null, Map.of());
+                1L, "医生绩效", service, httpMethod, httpPath, ApiKind.READ, true, null);
     }
 }

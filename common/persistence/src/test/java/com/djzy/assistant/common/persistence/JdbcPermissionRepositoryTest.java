@@ -36,11 +36,11 @@ class JdbcPermissionRepositoryTest {
         jdbc.update("INSERT INTO sys_user (id, username, status) VALUES (1,'alice','active'),(2,'bob','active'),(3,'carol','disabled')");
         jdbc.update("INSERT INTO sys_role (id, role_code) VALUES (10,'dept_a'),(11,'dept_b'),(12,'finance')");
         jdbc.update("INSERT INTO sys_user_role (user_id, role_id) VALUES (1,10),(1,11),(2,12),(3,12)");
-        jdbc.update("INSERT INTO sys_api (id, name, service, http_method, http_path, kind, resource, param_schema, enabled) VALUES "
-                + "(100,'医生绩效','interface-doctor','POST','/doctor/performance','read','doctor','{\"month\":\"string\"}',TRUE),"
-                + "(101,'医生清单','interface-doctor','POST','/doctor/list','read','doctor','{}',TRUE),"
-                + "(102,'导出报表','interface-doctor','POST','/report/export','write','report','{}',TRUE),"
-                + "(103,'停用接口','interface-doctor','POST','/doctor/disabled','read','doctor','{}',FALSE)");
+        jdbc.update("INSERT INTO sys_api (id, name, service, http_method, http_path, kind, resource, enabled) VALUES "
+                + "(100,'医生绩效','interface-doctor','POST','/doctor/performance','read','doctor',TRUE),"
+                + "(101,'医生清单','interface-doctor','POST','/doctor/list','read','doctor',TRUE),"
+                + "(102,'导出报表','interface-doctor','POST','/report/export','write','report',TRUE),"
+                + "(103,'停用接口','interface-doctor','POST','/doctor/disabled','read','doctor',FALSE)");
         jdbc.update("INSERT INTO sys_skill (id, skill_code, owner_type, owner_id) VALUES "
                 + "(20,'perf_report','platform',NULL),(21,'my_skill','personal',1)");
         jdbc.update("INSERT INTO skill_definition_published (skill_code, revision) VALUES ('perf_report',1),('my_skill',1)");

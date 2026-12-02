@@ -1,4 +1,4 @@
-package com.djzy.assistant.iface.doctor.catalog;
+package com.djzy.assistant.common.endpoint;
 
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;

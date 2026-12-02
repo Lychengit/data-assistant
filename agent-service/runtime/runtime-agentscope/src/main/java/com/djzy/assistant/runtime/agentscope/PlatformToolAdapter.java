@@ -88,22 +88,7 @@ final class PlatformToolAdapter extends ToolBase {
         this.spec = spec;
     }
 
-    /**
-     * 模型面的入参 schema：把「宿主代理会替模型填」的字段从 {@code required} 里摘掉。
-     *
-     * <p>为什么非摘不可：接口的**注册契约**（{@code sys_api.param_schema}）里 {@code content_base64}
-     * 是必填——对接口服务来说它确实是必填（宿主代理一定会填上）。但模型面照抄这份契约，
-     * 就出现了自相矛盾：技能文档让模型「只给路径、不要抄 base64」，框架的入参校验却要求
-     * {@code content_base64}。实测（2026-09-27）模型照文档只给路径，调用在**平台管线之前**
-     * 就被框架校验打回（{@code 未找到所需属性"content_base64"}），写操作一次都没发出去——
-     * 用户看到的是「点了确认还是失败」，还会被逼着再确认第二次（模型重试）。
-     *
-     * <p>为什么只摘 {@code required}、不删属性：删了属性、又带着 {@code additionalProperties:false}，
-     * 模型一旦顺手填了它就会被判非法——比放宽要求更糟。同时改写两个字段的说明，让模型不必猜。
-     *
-     * <p>只改模型看到的这一份，不动注册契约：接口服务对 {@code content_base64} 的非空校验照旧，
-     * 注册表与 DTO 的对账（启动自检）也因此不受影响。
-     */
+    /** 调整传入工具定义的模型视图；业务接口仍以自身 DTO 校验参数。 */
     static Map<String, Object> modelFacingSchema(Map<String, Object> schema) {
         if (schema == null || schema.isEmpty()) {
             return schema == null ? Map.of() : schema;

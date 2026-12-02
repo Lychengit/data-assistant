@@ -84,7 +84,7 @@ class SandboxStateReuseTest {
         String seeded = fixture.seedState("sbx-1", "c-1");
         fixture.probeReturns("exited");
 
-        fixture.runtime.prepareSandbox(fixture.agent, fixture.ctx);
+        fixture.runtime.prepareSandbox(fixture.ctx);
 
         assertEquals(List.of("c-1"), fixture.probed, "探的必须是状态里记着的那台容器");
         assertEquals(
@@ -100,7 +100,7 @@ class SandboxStateReuseTest {
         fixture.seedState("sbx-1", "c-1");
         fixture.probeReturns(null); // docker inspect 查不到这台容器
 
-        fixture.runtime.prepareSandbox(fixture.agent, fixture.ctx);
+        fixture.runtime.prepareSandbox(fixture.ctx);
 
         assertTrue(
                 fixture.stateStore.load(fixture.key).isEmpty(),
@@ -111,7 +111,7 @@ class SandboxStateReuseTest {
     void 没有上一轮的状态时_什么都不用做() throws IOException {
         Fixture fixture = fixture("alice");
 
-        fixture.runtime.prepareSandbox(fixture.agent, fixture.ctx);
+        fixture.runtime.prepareSandbox(fixture.ctx);
 
         assertTrue(fixture.probed.isEmpty(), "没有状态就没有容器可探：不该去叫 docker");
         assertTrue(fixture.stateStore.load(fixture.key).isEmpty());
@@ -124,7 +124,7 @@ class SandboxStateReuseTest {
         fixture.probeReturns("running"); // 容器还在：这一轮开头不该清状态
 
         // 前提：本轮开头只探不改（容器活着，状态留着）。
-        fixture.runtime.prepareSandbox(fixture.agent, fixture.ctx);
+        fixture.runtime.prepareSandbox(fixture.ctx);
         assertFalse(
                 fixture.stateStore.load(fixture.key).isEmpty(),
                 "前提：容器还在的时候，本轮开头不清状态");
@@ -163,7 +163,7 @@ class SandboxStateReuseTest {
                 states,
                 WORKSPACE,
                 new InMemoryStore(),
-                SkillProvisioner.NONE,
+
                 enabledSandbox());
         RuntimeContext ctx = RuntimeContext.builder().userId(userId).sessionId(sessionId).build();
         AgentSession session = runtime.start(request(userId, sessionId));

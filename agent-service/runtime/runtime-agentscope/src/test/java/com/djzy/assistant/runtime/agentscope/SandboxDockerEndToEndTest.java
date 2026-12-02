@@ -235,24 +235,12 @@ class SandboxDockerEndToEndTest {
         BaseStore store = new InMemoryStore();
         RuntimeContext alice = RuntimeContext.builder().userId("alice").sessionId("s1").build();
 
-        // 共享库里的技能（等价于 H-06a 下发完的样子）：一份说明书 + 一个脚本。
-        AbstractFilesystem shared = 另一台实例(store);
-        assertTrue(shared.write(alice, "skills/demo/SKILL.md", "技能正文").isSuccess(), "前提：技能在共享库里");
-        assertTrue(
-                shared.uploadFiles(
-                                alice,
-                                List.of(Map.entry(
-                                        "skills/demo/scripts/run.sh",
-                                        "echo HELLO_FROM_SKILL\n".getBytes(StandardCharsets.UTF_8))))
-                        .get(0)
-                        .isSuccess(),
-                "前提：脚本在共享库里");
-
-        // 平台每一轮的装配（与 AgentscopeRuntimeAdapter#prepareSandbox 同一套调用）：
-        // ① 技能抄到本机；② 用这份当投影源交给框架。
-        Path stagingRoot = WORKSPACE.resolve("sandbox-skills");
-        recreate(stagingRoot);
-        Path userDir = new SandboxSkillStaging(stagingRoot).stage(shared, alice);
+        // 准备附件脚本的本地投影源，验证框架投影和容器重建行为。
+        Path userDir = WORKSPACE.resolve("sandbox-projection-test");
+        recreate(userDir);
+        Path script = userDir.resolve("skills/demo/scripts/run.sh");
+        Files.createDirectories(script.getParent());
+        Files.writeString(script, "echo HELLO_FROM_SKILL\n", StandardCharsets.UTF_8);
         SandboxContext sandboxContext = settings.toProjectingFilesystemSpec().toSandboxContext(userDir);
 
         DockerSandboxClientOptions options = (DockerSandboxClientOptions) sandboxContext.getClientOptions();

@@ -3,8 +3,8 @@ package com.djzy.assistant.iface.doctor.audit;
 import com.djzy.assistant.common.api.ApiEnvelope;
 import com.djzy.assistant.common.api.CallerInfo;
 import com.djzy.assistant.common.web.RequestAttributes;
-import com.djzy.assistant.iface.doctor.catalog.RegisteredRoute;
-import com.djzy.assistant.iface.doctor.catalog.RegisteredRouteCatalog;
+import com.djzy.assistant.common.endpoint.RegisteredRoute;
+import com.djzy.assistant.common.endpoint.RegisteredRouteCatalog;
 import com.djzy.assistant.iface.doctor.service.WriteConfirmationRequiredException;
 import com.djzy.assistant.iface.doctor.service.EndpointIdentityMismatchException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -44,7 +44,7 @@ public class RegisteredApiAspect {
         this.auditor = auditor;
     }
 
-    @Around("@annotation(com.djzy.assistant.iface.doctor.catalog.AgentEndpoint)")
+    @Around("@annotation(com.djzy.assistant.common.endpoint.AgentEndpoint)")
     public Object around(ProceedingJoinPoint joinPoint) throws Throwable {
         HttpServletRequest request = currentRequest();
         if (request == null) {

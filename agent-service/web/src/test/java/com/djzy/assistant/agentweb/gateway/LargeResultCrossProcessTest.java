@@ -9,7 +9,6 @@ import com.djzy.assistant.agentstate.PlatformWorkspaceStore;
 import com.djzy.assistant.agentweb.skill.SkillScriptRunner;
 import com.djzy.assistant.runtime.agentscope.AgentscopeRuntimeAdapter;
 import com.djzy.assistant.runtime.agentscope.SandboxSettings;
-import com.djzy.assistant.runtime.agentscope.SkillProvisioner;
 import com.djzy.assistant.spi.AgentRunRequest;
 import com.djzy.assistant.spi.AgentTurn;
 import com.djzy.assistant.spi.tool.ToolCatalog;
@@ -99,7 +98,7 @@ class LargeResultCrossProcessTest {
                     "print('FIRST_LINE')\nprint('x' * 81000)\nprint('LAST_LINE')\n".getBytes(StandardCharsets.UTF_8)));
             var runner = new SkillScriptRunner(reader, IMAGE);
             var model = new ScenarioModel(null);
-            var runtime = new AgentscopeRuntimeAdapter(request -> model, state, workspace, shared, SkillProvisioner.NONE, sandbox);
+            var runtime = new AgentscopeRuntimeAdapter(request -> model, state, workspace, shared, sandbox);
             var catalog = ToolCatalog.of(List.of(ToolSpec.read("run_script", "运行技能脚本", Map.of("type", "object"), ToolCategory.SKILL)));
             var request = request(user, "write", catalog, invocation -> {
                 try { return Flux.just(ToolInvocationResult.ok(runner.run("token", "long_skill", "long.py", List.of()), Map.of())); }
@@ -119,11 +118,11 @@ class LargeResultCrossProcessTest {
                 throw new IllegalStateException("第二进程未读到完整转存结果");
             }
             var model = new ScenarioModel(path);
-            var runtime = new AgentscopeRuntimeAdapter(request -> model, state, workspace, shared, SkillProvisioner.NONE, sandbox);
+            var runtime = new AgentscopeRuntimeAdapter(request -> model, state, workspace, shared, sandbox);
             runtime.stream(runtime.start(request(user, "read", ToolCatalog.empty(), invocation -> Flux.empty())), turn()).blockLast();
             if (model.readOutput == null || !model.readOutput.contains("FIRST_LINE")) throw new IllegalStateException("同用户未读到原文: " + model.readOutput);
             var otherModel = new ScenarioModel(path);
-            var other = new AgentscopeRuntimeAdapter(request -> otherModel, state, workspace, shared, SkillProvisioner.NONE, sandbox);
+            var other = new AgentscopeRuntimeAdapter(request -> otherModel, state, workspace, shared, sandbox);
             other.stream(other.start(request(user + "-other", "read", ToolCatalog.empty(), invocation -> Flux.empty())), turn()).blockLast();
             if (otherModel.readOutput == null || !otherModel.readOutput.contains("Error:")
                     || otherModel.readOutput.contains("FIRST_LINE")) throw new IllegalStateException("其他用户读取结果异常");

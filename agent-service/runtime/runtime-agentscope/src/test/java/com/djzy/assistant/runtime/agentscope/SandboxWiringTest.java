@@ -88,7 +88,7 @@ class SandboxWiringTest {
                 new InMemoryAgentStateStore(),
                 WORKSPACE,
                 store,
-                SkillProvisioner.NONE,
+
                 sandbox);
     }
 
@@ -341,7 +341,7 @@ class SandboxWiringTest {
         Path stagingRoot = WORKSPACE.resolve("sandbox-skills");
         recreate(stagingRoot);
 
-        runtime.prepareSandbox(agent, ctx);
+        runtime.prepareSandbox(ctx);
 
         Path userDir = stagingRoot.resolve("alice");
         assertFalse(Files.exists(userDir.resolve("skills/demo/SKILL.md")));
@@ -362,7 +362,7 @@ class SandboxWiringTest {
         Path stagingRoot = WORKSPACE.resolve("sandbox-skills");
         recreate(stagingRoot);
 
-        runtime.prepareSandbox(agent, ctx);
+        runtime.prepareSandbox(ctx);
 
         assertNull(ctx.get(SandboxContext.class), "没开沙箱就不该有沙箱上下文");
         assertFalse(
@@ -379,7 +379,7 @@ class SandboxWiringTest {
      */
     @Test
     void 投影的目录名与共享前缀是同一个_否则模型读一个地方_容器里跑的是另一个地方() {
-        assertTrue(enabledSandbox().sharedPrefixes().contains(SandboxSkillStaging.SKILLS_DIR + "/"),
+        assertTrue(enabledSandbox().sharedPrefixes().contains("skills/"),
                 "共享前缀必须包含技能投影目录 skills/");
     }
 

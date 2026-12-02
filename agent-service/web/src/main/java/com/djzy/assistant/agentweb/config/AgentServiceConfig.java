@@ -419,7 +419,6 @@ public class AgentServiceConfig {
                 // 钉到工作目录下，运行时自己的痕迹（若有）只落在平台管得到的地方。
                 java.nio.file.Path.of(properties.getWorkspaceDir(), "agentscope-workspace"),
                 workspaceStore(properties, dataSource),
-                com.djzy.assistant.runtime.agentscope.SkillProvisioner.NONE,
                 sandboxSettings(properties, dataSource),
                 confirmRegistrar(dataSource));
     }

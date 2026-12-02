@@ -116,7 +116,7 @@ class WriteConfirmCredentialTest {
     private static AgentscopeRuntimeAdapter adapter(Path workspace, ConfirmRegistrar registrar) {
         Model model = new ToolThenTextModel();
         return new AgentscopeRuntimeAdapter(
-                request -> model, new InMemoryAgentStateStore(), workspace, null, null, null, registrar);
+                request -> model, new InMemoryAgentStateStore(), workspace, null, null, registrar);
     }
 
     private static String pendingId(AgentscopeRuntimeAdapter runtime, AgentSession session) {

@@ -106,8 +106,7 @@ public class GatewayDataController {
             return error(HttpStatus.NOT_FOUND, UnifiedErrors.NOT_FOUND_OR_FORBIDDEN);
         }
         ApiDescriptor target = new ApiDescriptor(registered.id(), registered.name(), metadata.service(),
-                metadata.httpMethod(), metadata.httpPath(), registered.kind(), registered.resource(),
-                registered.paramSchema(), registered.enabled(), registered.scenario(), registered.resultSchema(), metadata.code());
+                metadata.httpMethod(), metadata.httpPath(), registered.kind(), registered.enabled(), metadata.code());
         return performCall(request, userContext, audit, metadata.code(), metadata.metadataVersion(), target);
     }
 

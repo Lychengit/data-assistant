@@ -17,5 +17,6 @@
     <module>persistence</module>
     <module>object-storage</module>
     <module>web</module>
+    <module>endpoint-catalog</module>
   </modules>
 </project>

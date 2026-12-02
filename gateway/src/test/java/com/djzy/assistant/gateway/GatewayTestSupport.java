@@ -203,10 +203,10 @@ public final class GatewayTestSupport {
         volatile String version = "a".repeat(64);
         @Override public Map<String, InterfaceMetadata> snapshot(ApiDescriptor api) {
             if (unavailable) throw new IllegalStateException("模拟接口目录不可用");
-            return Map.of(api.endpointCode(), new InterfaceMetadata(api.endpointCode(), api.name(), api.scenario() == null ? "测试接口" : api.scenario(),
+            return Map.of(api.endpointCode(), new InterfaceMetadata(api.endpointCode(), api.name(), "测试接口",
                     List.of(), List.of(), api.service(), api.httpMethod(), api.httpPath(),
                     mismatch ? !api.kind().isWrite() : api.kind().isWrite(),
-                    schemaOverride != null ? schemaOverride : Map.of("type", "object", "properties", api.paramSchema()),
+                    schemaOverride != null ? schemaOverride : Map.of("type", "object", "properties", Map.of()),
                     version));
         }
     }
@@ -220,15 +220,11 @@ public final class GatewayTestSupport {
                         "POST",
                         PATH_PERFORMANCE,
                         ApiKind.READ,
-                        "doctor",
-                        Map.of("month", "string"),
-                        true,
-                        "查某月的门诊量/药占比、医生排名或明细时用这个接口；问「有哪些医生」不要用它",
-                        Map.of("metric_value", Map.of("type", "number", "description", "指标值")), "doctor.performance"),
+                        true, "doctor.performance"),
                 new ApiDescriptor(
-                        ID_LIST, "医生清单", SERVICE, "POST", PATH_LIST, ApiKind.READ, "doctor", Map.of(), true, null, Map.of(), "doctor.list"),
+                        ID_LIST, "医生清单", SERVICE, "POST", PATH_LIST, ApiKind.READ, true, "doctor.list"),
                 new ApiDescriptor(
-                        ID_EXPORT, "导出报表", SERVICE, "POST", PATH_EXPORT, ApiKind.WRITE, "report", Map.of(), true, null, Map.of(), "report.export"));
+                        ID_EXPORT, "导出报表", SERVICE, "POST", PATH_EXPORT, ApiKind.WRITE, true, "report.export"));
         return new ApiRegistry() {
             @Override
             public Optional<ApiDescriptor> findByCode(String code) {

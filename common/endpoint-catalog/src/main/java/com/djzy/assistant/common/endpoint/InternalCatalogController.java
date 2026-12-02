@@ -1,4 +1,4 @@
-package com.djzy.assistant.iface.doctor.catalog;
+package com.djzy.assistant.common.endpoint;
 
 import com.djzy.assistant.common.api.EndpointCatalogProtocol;
 import java.util.List;

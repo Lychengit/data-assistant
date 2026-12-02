@@ -1,4 +1,4 @@
-package com.djzy.assistant.iface.doctor.catalog;
+package com.djzy.assistant.common.endpoint;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;

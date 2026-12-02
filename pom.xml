@@ -90,6 +90,11 @@
       </dependency>
       <dependency>
         <groupId>com.djzy.assistant</groupId>
+        <artifactId>common-endpoint-catalog</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.djzy.assistant</groupId>
         <artifactId>common-web</artifactId>
         <version>${project.version}</version>
       </dependency>

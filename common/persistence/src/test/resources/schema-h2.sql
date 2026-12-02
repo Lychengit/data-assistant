@@ -39,9 +39,6 @@ CREATE TABLE sys_api (
     http_path        VARCHAR(255) NOT NULL,
     kind             VARCHAR(8) NOT NULL DEFAULT 'read',
     resource         VARCHAR(128),
-    param_schema     VARCHAR(4000),
-    scenario         VARCHAR(2000),
-    result_schema    VARCHAR(4000),
     enabled          BOOLEAN NOT NULL DEFAULT TRUE
 );
 

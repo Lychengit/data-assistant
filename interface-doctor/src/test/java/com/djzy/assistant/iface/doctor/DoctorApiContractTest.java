@@ -6,9 +6,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.djzy.assistant.common.api.CallerInfo;
 import com.djzy.assistant.common.error.UnifiedErrors;
 import com.djzy.assistant.iface.doctor.InterfaceDoctorTestSupport.HttpResult;
-import com.djzy.assistant.iface.doctor.catalog.RegisteredRouteCatalog;
-import com.djzy.assistant.iface.doctor.catalog.InternalCatalogController;
-import com.djzy.assistant.iface.doctor.catalog.AgentEndpoint;
+import com.djzy.assistant.common.endpoint.RegisteredRouteCatalog;
+import com.djzy.assistant.common.endpoint.InternalCatalogController;
+import com.djzy.assistant.common.endpoint.AgentEndpoint;
 import com.djzy.assistant.common.security.ServiceSigner;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -106,16 +106,12 @@ class DoctorApiContractTest {
 
     @Test
     void 参数契约由代码生成不依赖数据库中的旧配置() {
-        String original = jdbc.queryForObject("SELECT param_schema FROM sys_api WHERE endpoint_code = ?",
-                String.class, "doctor.performance");
-        jdbc.update("UPDATE sys_api SET param_schema = ? WHERE endpoint_code = ?", "not-json", "doctor.performance");
-        try {
-            catalog.run(null);
-            assertEquals(List.of("month", "metric_key"),
-                    catalog.metadata("doctor.performance").orElseThrow().paramSchema().get("required"));
-        } finally {
-            jdbc.update("UPDATE sys_api SET param_schema = ? WHERE endpoint_code = ?", original, "doctor.performance");
-        }
+        Integer oldColumns = jdbc.queryForObject("SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS "
+                + "WHERE TABLE_NAME = 'SYS_API' AND COLUMN_NAME IN ('PARAM_SCHEMA', 'RESULT_SCHEMA', 'SCENARIO')", Integer.class);
+        assertEquals(0, oldColumns);
+        catalog.run(null);
+        assertEquals(List.of("month", "metric_key"),
+                catalog.metadata("doctor.performance").orElseThrow().paramSchema().get("required"));
     }
 
     @Test

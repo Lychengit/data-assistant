@@ -2,6 +2,7 @@ package com.djzy.assistant.runtime.agentscope;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -65,7 +66,7 @@ class SandboxArtifactMountTest {
         Fixture fixture = fixture("alice");
 
         SandboxContext context = fixture.ctx.get(SandboxContext.class);
-        assertNotNull(context, "沙箱开着就必须有沙箱上下文（否则容器里连技能都没有）");
+        assertNotNull(context, "沙箱开着就必须有沙箱上下文");
 
         WorkspaceSpec spec = context.getWorkspaceSpec();
         Object entry = spec.getEntries().get(SandboxArtifactMount.CONTAINER_DIR);
@@ -75,16 +76,16 @@ class SandboxArtifactMountTest {
                 "工作区清单里必须有一条 out/ 的挂载项，实际是：" + (entry == null ? "没有" : entry.getClass()));
 
         BindMountEntry mount = (BindMountEntry) entry;
-        Path expected = WORKSPACE.resolve("sandbox-artifacts").resolve(SandboxSkillStaging.dirNameFor("alice"))
+        Path expected = WORKSPACE.resolve("sandbox-artifacts").resolve(SandboxUserDirectory.dirNameFor("alice"))
                 .toAbsolutePath().normalize();
         assertEquals(
                 expected.toString(),
                 Path.of(mount.getHostPath()).toAbsolutePath().normalize().toString(),
                 "挂载点必须是「这台机器上这个用户的」目录：挂到共用目录等于把甲的报表暴露给乙");
         assertTrue(Files.isDirectory(expected), "宿主挂载点必须真实存在，否则 docker 会把它当成要新建的匿名卷");
-        assertTrue(
+        assertFalse(
                 spec.getEntries().keySet().stream().anyMatch(k -> k.contains("workspace_projection")),
-                "加挂载不能把技能投影挤掉：投影项与挂载项要同时在（技能脚本得在容器里跑得起来）");
+                "Agent 工作区不再投影旧技能；附件脚本由独立受控工具准备投影");
     }
 
     @Test
@@ -92,7 +93,7 @@ class SandboxArtifactMountTest {
         Fixture fixture = fixture("alice");
         // 模拟「上一轮在容器里写 /workspace/out/perf.xlsx」的结果：字节落在宿主机这个用户的目录里。
         byte[] expected = "假装这是一份 xlsx（PK 开头的 zip）".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        Path hostFile = WORKSPACE.resolve("sandbox-artifacts").resolve(SandboxSkillStaging.dirNameFor("alice"))
+        Path hostFile = WORKSPACE.resolve("sandbox-artifacts").resolve(SandboxUserDirectory.dirNameFor("alice"))
                 .resolve("perf.xlsx");
         Files.createDirectories(hostFile.getParent());
         Files.write(hostFile, expected);
@@ -122,7 +123,7 @@ class SandboxArtifactMountTest {
     @Test
     void 相对写法与绝对写法都认_技能说明书里给的是绝对路径() {
         SandboxArtifactMount mount = new SandboxArtifactMount(WORKSPACE.resolve("sandbox-artifacts"));
-        Path userDir = WORKSPACE.resolve("sandbox-artifacts").resolve(SandboxSkillStaging.dirNameFor("alice"))
+        Path userDir = WORKSPACE.resolve("sandbox-artifacts").resolve(SandboxUserDirectory.dirNameFor("alice"))
                 .toAbsolutePath().normalize();
 
         assertEquals(
@@ -140,12 +141,12 @@ class SandboxArtifactMountTest {
                 new InMemoryAgentStateStore(),
                 WORKSPACE,
                 new InMemoryStore(),
-                SkillProvisioner.NONE,
+
                 enabledSandbox());
         RuntimeContext ctx = RuntimeContext.builder().userId(userId).sessionId("s1").build();
         AgentSession session = runtime.start(request(userId));
         HarnessAgent agent = ((AgentscopeRuntimeAdapter.AgentscopeSession) session).agent;
-        runtime.prepareSandbox(agent, ctx);
+        runtime.prepareSandbox(ctx);
         runtime.mountSandboxArtifactReader(agent, ctx);
         return new Fixture(ctx);
     }

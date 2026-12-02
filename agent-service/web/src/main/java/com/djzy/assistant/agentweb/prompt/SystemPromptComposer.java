@@ -68,6 +68,9 @@ public final class SystemPromptComposer {
         prompt.append("- 直接给结论，不要写「我先去查询…」这类过程旁白。\n");
         prompt.append('\n');
         prompt.append("【工具使用】（入参契约见工具 schema，§4.8 节点 A）\n");
+        if (catalog != null && catalog.find(GatewayToolPlane.SKILL_DETAILS_TOOL).isPresent()) {
+            prompt.append("- 用户需求匹配本轮可用技能时，先用 skill_details 读取所选技能的完整步骤，再按步骤选择接口；没有匹配技能时可直接选择接口。\n");
+        }
         prompt.append("- 过滤参数（dept_code / doctor_id）只在用户明确给出时才传；用户没说就不要自行添加。\n");
         prompt.append("- 编码一律不许猜：不要把「心内科」自行翻成 cardiology 这类英文编码，也不要凭印象编造 id。\n");
         prompt.append("  需要确定过滤编码时，先从本轮可用接口中选择合适的查询接口取得真实取值；没有合适接口时向用户询问。\n");

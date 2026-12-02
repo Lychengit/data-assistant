@@ -182,57 +182,19 @@ Windows PowerShell 5.1 读没有 BOM 的 `.ps1` 会按 GBK 解，中文注释被
 
 前置条件补充（H-04）：这个脚本会把两台实例的 `AGENT_WORKSPACE_STORE` 设成 `jdbc`，也就是工作区落共享 PG 表 `agentscope_store`；**表不存在时实例会直接启动失败**（这正是我们要的失败方式）。所以跑冒烟之前必须先 `apply-migrations.ps1`，让 `V17__workspace_store.sql` 跑过。
 
-## 技能下发（H-06a）怎么在本机打开
+## 技能与沙箱
 
-默认是**关着**的（`agent-service.workspace-skills=none`，日志会打「技能下发：关闭」）。要打开：
+技能名称、说明、正文和接口绑定由管理端维护；管理员可上传 PY 或 ZIP 脚本附件并发布。旧的 manifest 技能包与 `AGENT_WORKSPACE_SKILLS` 配置不再使用。
 
-```powershell
-# 1) 工作区必须是共享的：技能要写进「用户的工作区」，而工作区在多副本下就是那张共享表
-AGENT_WORKSPACE_STORE = 'jdbc'      # 表 agentscope_store（V17）
-AGENT_WORKSPACE_SKILLS = 'workspace' # 打开技能下发
-
-# 2) 内容从哪来：管理端发布时放进去的那个对象存储（本机就是 D:\minio，provider=s3）
-#    object-storage.provider / root-dir / s3.* 见 agent-service 的 application.yml，与 management-service 同名同默认
-```
-
-打开之后，每一轮对话开始前会做一次「同步」：读工作区里的索引 → 一次批量 SQL 问「这些技能现在算数的是哪一版」→
-**只有版本变了的技能**才去对象存储取包、解包、写进 `skills/<技能编码>/`。所以稳定的情况下它很便宜（一次读 + 一次查，不进对象存储）。
-
-两个前提，缺一个就等于「模型看不见技能」：
-
-- **网关上这个人得能看到技能**（能力清单里的技能编码就是这里要下发的清单）——本机没有真网关时，模型自然看不到任何技能；
-- **管理端得真发布过那个技能**（`sys_skill_version.status = 'published'`）。只上传没发布 = 这次不下发，这是刻意的口径。
-
-**版本口径：一个技能只认一个版本。** agent 侧每次都取「该技能下最新一条 `status = 'published'`」的那一版，
-历史版本行只作留档、不参与下发；**发布新版本 = 旧版本自动不再下发**，不做版本并存、不做回滚。
-（配套约束：包内单个文件 ≤ 256KB、整包 ≤ 5MB，且 `content_sha256` 唯一——内容没变不会产生第二个版本。）
-
-冒烟脚本**验不到这一条**：它跑的是 `noop` 运行时（本机没有模型服务），而技能下发挂在 AgentScope 运行时的每一轮开始处。
-用例这一层有 `SkillProvisioningIntegrationTest`（真表 + 真对象存储 Bean + 共享工作区表）兜着，见仓库根 `README.md`。
-
-## 沙箱（H-05）怎么在本机打开试一次
-
-默认**关着**：命令不在容器里跑（没有沙箱、没有壳工具），因为脚本跑在宿主机上等于没有隔离。想试一次：
+运行脚本需要 Docker 和包含 Python 的镜像。启动前可设置：
 
 ```powershell
-AGENT_SANDBOX_ENABLED = 'true'
-# 其余可选：AGENT_SANDBOX_IMAGE（默认 ubuntu:22.04）/ AGENT_SANDBOX_MEMORY_BYTES / AGENT_SANDBOX_CPU_COUNT（0 = 不限制）
-#           AGENT_SANDBOX_NETWORK（空 = Docker 默认）/ AGENT_SANDBOX_SHARED_PREFIXES（默认 skills/）
+$env:AGENT_SANDBOX_ENABLED = 'true'
+$env:AGENT_SANDBOX_IMAGE = 'doctor-assistant/sandbox-python:3.12'
 ```
 
-打开后三件事同时发生：容器变成 agent 的主文件系统（命令在容器里跑）、`skills/` 这类共享前缀照旧读写共享库（多副本看到同一份）、
-壳工具被放行（模型能跑命令了，只是场所变成了容器）。
+Agent 通过受控工具读取已授权附件并在沙箱运行；模型不能使用通用 Shell 工具。管理服务与 Agent 必须使用同一对象存储，多实例部署应使用共享对象存储。共享工作区使用 `AGENT_WORKSPACE_STORE=jdbc`；默认共享路由包含 `skills/,large_tool_results/`。Docker 不可用时启用沙箱会拒绝启动。
 
-**打开后技能也进容器**（H-06b）：每一轮先把共享库里的 `skills/` 抄一份到本机、再交给框架投影进容器，所以技能里的脚本
-（例如 `sh skills/<技能>/scripts/run.sh`，路径相对工作区根）在容器里跑得动。前提是**技能下发也开着**（`AGENT_WORKSPACE_SKILLS=workspace`）：
-只开沙箱不开下发，容器里就没有技能可投影。
-
-**先确认 Docker 在跑**：启动时会探一次 `docker version`，拿不到就**拒绝启动**（不会偷偷退回本机执行）。
-自检通过时启动日志长这样：`沙箱：开（Docker 27.0.3，镜像 ubuntu:22.04，工作区 /workspace，共享前缀 [skills/]）`。
-
-**Windows 上的已知限制**（台账 L-19）：`docker exec` 会吃掉双引号分组，所以框架「往容器里写文件」在 Windows 上会失败
-（`write` 的检查命令里有 `mkdir -p "$(dirname <路径>)"`，进容器就成语法错误）；只读 / 执行类命令不受影响。
-真实环境请在 Linux 上跑，本机 Windows 只适合验证「命令确实跑在容器里」——真容器用例就是这么设计的。
 ## 常见问题
 
 **日志是空的？**

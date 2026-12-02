@@ -541,7 +541,6 @@ public final class ChatService {
                 .sessionId(session.sessionId())
                 .requestId(turnId)
                 .tools(tools)
-                .visibleSkills(List.of())
                 .toolInvoker(toolPlane.invokerFor(bearerToken))
                 .deadlineEpochMs(System.currentTimeMillis() + properties.getTurnDeadline().toMillis())
                 .maxIters(properties.getMaxIters())

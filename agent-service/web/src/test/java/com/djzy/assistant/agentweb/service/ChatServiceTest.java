@@ -571,7 +571,7 @@ class ChatServiceTest {
 
         service.attach(issued.ticket(), -1).collectList().block(Duration.ofSeconds(5));
 
-        assertThat(runtime.lastRequest.visibleSkills()).isEmpty();
+        assertThat(runtime.lastRequest.tools().all()).isEmpty();
     }
 
     /** 会把这一轮的请求记下来的运行时：用来断言「平台往运行时里塞了什么」。 */

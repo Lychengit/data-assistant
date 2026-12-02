@@ -20,9 +20,9 @@ class JdbcApiRegistryTest {
     void setUp() {
         DataSource dataSource = PersistenceTestSupport.dataSource();
         jdbc = PersistenceTestSupport.template(dataSource);
-        jdbc.update("INSERT INTO sys_api (id, name, service, http_method, http_path, kind, resource, param_schema, scenario, result_schema, enabled) VALUES "
-                + "(1,'医生绩效','interface-doctor','POST','/doctor/performance','read','doctor','{\"month\":\"string\"}','查某月门诊量时用它','{\"metric_value\":{\"type\":\"number\",\"description\":\"指标值\"}}',TRUE),"
-                + "(2,'导出报表','interface-doctor','post','/report/export','write','report',NULL,NULL,NULL,FALSE)");
+        jdbc.update("INSERT INTO sys_api (id, name, service, http_method, http_path, kind, resource, enabled) VALUES "
+                + "(1,'医生绩效','interface-doctor','POST','/doctor/performance','read','doctor',TRUE),"
+                + "(2,'导出报表','interface-doctor','post','/report/export','write','report',FALSE)");
         jdbc.update("UPDATE sys_api SET endpoint_code = ? WHERE id = ?", "doctor.performance", 1);
         registry = new JdbcApiRegistry(jdbc);
     }
@@ -36,10 +36,7 @@ class JdbcApiRegistryTest {
         assertEquals("POST", descriptor.httpMethod());
         assertEquals("/doctor/performance", descriptor.httpPath());
         assertEquals(ApiKind.READ, descriptor.kind());
-        assertEquals("string", descriptor.paramSchema().get("month"));
         assertTrue(descriptor.enabled());
-        assertEquals("查某月门诊量时用它", descriptor.scenario());
-        assertEquals("指标值", ((java.util.Map<?, ?>) descriptor.resultSchema().get("metric_value")).get("description"));
     }
 
     @Test

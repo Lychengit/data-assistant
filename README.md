@@ -3,7 +3,7 @@
 设计依据为本仓库的 `doc/数据助手-系统设计规格说明书-harness-v1.0.md`；其中目标设计与当前实现的区别见文首说明。
 本仓库已实现对话、接口授权、服务间验签、审计、管理后台及演示业务接口等骨架能力。数据范围过滤尚未实现，真实业务接口与数据接入仍待完成；规格书包含目标设计，实际能力以代码和本文现状为准。
 
-> 2026-12-01：旧版 ZIP 技能包上传、评审与工作区下发已移除，下文此前的 H-06 技能包及旧脚本演示说明属于历史记录。新技能使用数据库草稿和发布；新的 PY/ZIP 脚本附件仍待实现。历史技能包数据未自动删除，但不再参与技能授权。部署新代码前需先执行 V21、V22 数据库迁移。
+> 2026-12-02：旧版技能包上传、评审和工作区下发已退出主链；新技能使用数据库草稿与发布，可上传 PY/ZIP 脚本附件。旧包样例及旧数据库表已清理，当前进度见 `doc/refactor/TASKS.md`；其他环境部署时须按序执行迁移。
 
 ## 模块地图
 
@@ -143,7 +143,7 @@ $env:MANAGEMENT_DB_PASSWORD = "assistant"
 $env:MANAGEMENT_READONLY_DB_URL = "jdbc:postgresql://localhost:5432/doctor_assistant"
 $env:MANAGEMENT_READONLY_DB_USER = "assistant_ro"
 $env:MANAGEMENT_READONLY_DB_PASSWORD = "<只读账号口令>"
-# M3 技能包等共享文件的存放位置（内容哈希寻址）。
+# 技能脚本附件与工件等共享文件的存放位置。
 # 单副本本机开发用 local（默认，落 ./data/object-storage）；多副本部署必须用 s3（MinIO / 云 OSS / COS）。
 $env:OBJECT_STORAGE_PROVIDER = "s3"
 $env:OBJECT_STORAGE_S3_ENDPOINT = "http://127.0.0.1:9000"
@@ -317,7 +317,7 @@ GET    /v1/admin/audit/data-access | permission | config | reads | trace | overv
 - H-04 工作区共享（2026-09-26）：会话状态之外的第二块「不能跟进程走」的东西——agent 的工作区（技能 `SKILL.md` 与配套脚本、被写下的文件）。
   `agent-service.workspace-store=jdbc` 时接到共享 PG 表 `agentscope_store`（框架 `RemoteFilesystemSpec` + 框架自带的 `JdbcStore`，平台不写一行存储逻辑），
   隔离粒度是**用户**（`IsolationScope.USER`）；默认 `none` 与改造前逐字一致，真正用上它的是 H-06a（技能下发）。
-- 技能发现：管理员发布数据库技能并授予角色后，网关按当前授权提供摘要；Agent 通过 `skill_details` 按需读取正文。旧 ZIP 技能包上传与工作区下发已移除，历史记录保留但不参与授权。新的 PY/ZIP 脚本附件尚未接入。
+- 技能发现：管理员发布数据库技能并授予角色后，网关按当前授权提供摘要；Agent 通过 `skill_details` 按需读取正文。旧技能包上传与工作区下发已移除；新技能支持上传并执行 PY/ZIP 脚本附件。
 - H-05 沙箱装配（2026-09-26，**默认关着**）：把「命令在哪儿跑」变成一个开关（`agent-service.sandbox.enabled`）。开着时容器当 agent 的
   主文件系统（`DockerFilesystemSpec`），`skills/` 这类**必须跨实例看到同一份**的前缀仍走共享库（路由表复用框架的 `RemoteFilesystemSpec`，
   键位与 H-04 远端模式逐字相同），壳工具随之放行；关着时与改造前**逐字一致**（没有容器、没有壳工具）。打开后启动期自检探 `docker version`，
@@ -420,16 +420,14 @@ GET    /v1/admin/audit/data-access | permission | config | reads | trace | overv
   取数与上传都由**容器外的宿主代理**持令牌经网关代调。上传**不带 `skillCode`**，网关因此按「角色直配接口」判定；
   这正是「沙箱永远拿不到凭据」那条边界。（技能现在也能绑写接口了——2026-09-27 取消旧 ADR-19 ② 的绑定禁令；
   宿主代理这条路保持不变，绑不绑都不影响它。）
-- §18.6.2 端到端用例落地：技能 `doctor_perf_excel_report`（源 `samples/skills/`、包 `samples/skill-packages/`）
-  = 当月医生名单（`/doctor/list`）→ 逐人绩效（`/doctor/performance`，循环按网关 5 QPS 节拍让行）→ 沙箱内
-  `scripts/gen_perf_excel.py`（openpyxl）生成 Excel（**本月无数据如实留空、不补 0**，另附「口径说明」页）→
-  宿主代理上传 → 下载链接；`§19.9` 的一次性 `confirmId` 由网关消费，`role_skill(admin)` 赋予执行权。
+- 旧版 manifest 技能包及其演示样例已移除；当前技能通过管理端维护正文、绑定接口，并可上传 PY 或 ZIP 脚本附件。
+
 - 管理端一张页管住「角色 × 技能 / 角色 × 接口」（`/admin/role-grant`，旧地址 `/admin/role-api` 留重定向）：
   角色下拉由新增的只读端点 `GET /v1/admin/role` 提供——此前没有任何端点能列出角色，配置只能靠背编码，
   填错的表现不是报错而是「这个角色一条授权都没有」，看着像没配过、实际是查错了人。技能与接口各一张勾选表，
   勾选即落库（`role_skill` / `role_api`，零缓存、下一轮对话就生效），写失败时勾自动弹回，
   不留「界面勾着、库里没有」的中间态。页面上把并集口径（§4.6 / ADR-19）直说：技能是独立授权单元，
-  配了就既"这一轮看得到这个技能包"、**也顺带拿到它绑定并评审通过的接口**，不必再逐个接口授一遍；
+  配了就既能看到该技能、**也能使用它绑定且当前获授权的接口**，不必再逐个接口授一遍；
   技能表因此多一列「自带接口」，接口表多一列「实际来源」（技能带的 / 仅直配 / 两者都有），
   没勾但已被技能覆盖的行也照实标出来。「接口授权」只用补**没绑进技能**的那些
   （写接口也能绑进技能了，2026-09-27 取消旧 ADR-19 ②；直配留给"只授给某个角色"的接口）。
@@ -516,19 +514,8 @@ M3 上传 → 重复上传同内容只有一行 → 评审发布 → `config_aud
 为什么不看接口：工作区平面现在还关着（技能与子代理都没开），没有任何接口会去读写它，能观察到的只有装配日志。
 接线是否真的生效，则由 `SharedWorkspaceTest` 在**真 `HarnessAgent`** 上验：甲实例写进工作区的文件，乙实例读得到（同一个人换会话仍可见、换个人看不见）。
 
-技能下发（H-06a，2026-09-26）的证据分两层。**用例这一层**：`WorkspaceSkillProvisionerTest` 9 例（下发 / 不重写 / 撤销删干净 / 版本升级覆盖写…）、
-`RegistrySkillPackageSourceTest` 8 例（「最新一条 `published`」的各种边界）、`SharedWorkspaceTest` 与 `ChatServiceTest` 各 2 例（接线与开关）、
-以及 `SkillProvisioningIntegrationTest` 2 例——它把三样都换成**生产那一套**（真表 + 部署时装的对象存储 Bean + 共享工作区表），
-下发一个已发布的技能之后，**另一个存储对象 / 文件系统**读得到同样的文件；顺带钉住「打开 `workspace-skills=workspace` 应用照样起得来」。
-**真进程这一层还没做**：`two-instance-smoke.ps1` 跑的是 `noop` 运行时（本机没有可用的模型服务），技能下发挂在 AgentScope 运行时的每一轮开始处，
-所以它不会被那个脚本碰到。要补这一层，需要一台能跑模型的环境 + 先在管理端真发布一个技能包。
-技能**投影进容器**（H-06b，2026-09-26）的证据也分两层。**用例这一层**（不需要 Docker）：`SandboxSkillStagingTest` 3 例
-（按用户抄到本机、共享库删了本地也删、身份里的特殊字符不互相撞也跳不出暂存根、没技能时不造空目录）＋`SandboxWiringTest` 11 例
-（开关关着时行为逐字不变；开着时每轮落盘并把「用这个目录当投影源」的 `SandboxContext` 交给框架；投影目录名与共享前缀一致；
-H-11 的执行锁确实挂在**两层**装配对象上、沙箱关着时即使传了锁也被归一化成不带锁）。
-**真容器这一层**：`SandboxDockerEndToEndTest` 2 例真起 `ubuntu:22.04`，钉住「技能投影进容器后 `sh /workspace/skills/demo/scripts/run.sh` 真的打出预期输出」，
-以及「**每轮必须先清沙箱状态**」——容器是一轮一个，而框架按内容哈希记「投影做过一次」，不清的话第二轮容器里就没有脚本文件了（见 TASKS.md L-20）。
-打开方式与限制见上面「沙箱（H-05）」。
+旧版工作区技能包下发和投影实现已退出当前主链。现有技能通过网关按需读取，脚本附件由受控工具授权后在沙箱执行；具体验证范围见 `doc/refactor/TASKS.md`。
+
 模型供应商配置（V10 的 `sys_llm_provider`）也在真库上验过：写入的是密文、明文在库外解出、
 页面与审计只出现 `keyHint`、启用新的会自动关掉旧的（部分唯一索引兜底）、非法适配器在写入期就被 400 挡下。
 
@@ -618,38 +605,13 @@ $env:AGENT_TCK_PASSED = "noop,agentscope"
 不是配置项。切换后每轮按**当前启用中的供应商**解析模型（引用串形如 `deepseek:deepseek-flash`），
 **每轮直查、零缓存**，所以换模型 / 改端点不必重启。
 
-### 沙箱（H-05）：命令在哪儿跑，是一个开关（默认关）
+### 技能脚本沙箱
 
-`HarnessAgent` 自带 `shell_execute`，而它**默认**的文件系统是「本机 + 壳」——命令直接跑在应用服务器上。
-平台的做法不是「关掉就完事」，而是把这个能力接到**容器**上，再用一个开关决定要不要开（默认 `false`）：
+技能脚本执行默认关闭。启用时设置 `AGENT_SANDBOX_ENABLED=true`，并将 `AGENT_SANDBOX_IMAGE` 指向包含 Python 的镜像，例如 `doctor-assistant/sandbox-python:3.12`。Docker 不可用时启动检查失败，不退回宿主机执行。
 
-| 变量 | 默认 | 含义 |
-| --- | --- | --- |
-| `AGENT_SANDBOX_ENABLED` | `false` | `true` = 容器当 agent 的主文件系统（命令在容器里跑）。默认档与改造前逐字一致：没有容器、没有壳工具 |
-| `AGENT_SANDBOX_IMAGE` | `ubuntu:22.04` | 容器镜像；本地没有时 `docker run` 会自己拉 |
-| `AGENT_SANDBOX_WORKSPACE_ROOT` | `/workspace` | 容器里的工作区根目录；**命令的工作目录就是它**（所以容器侧一律用工作区相对路径，见 L-18） |
-| `AGENT_SANDBOX_MEMORY_BYTES` / `AGENT_SANDBOX_CPU_COUNT` | `0` | 单容器资源上限；**0 = 不限制** |
-| `AGENT_SANDBOX_NETWORK` | 空 | 容器接入的 Docker 网络；空 = 框架传入 `--network=none`，显式设置时使用指定网络 |
-| `AGENT_SANDBOX_SHARED_PREFIXES` | `skills/` | 仍然读写**共享库**（PG）的工作区前缀，逗号分隔。必须**目录边界写法、逐个枚举**：写成 `/` 一条都匹配不上（L-15） |
-| `AGENT_SANDBOX_DISTRIBUTED_LOCK` | `true` | 跨实例执行锁（H-11）：**同一个用户同时只放一轮进容器**。锁的后端跟着数据库方言走（生产 PG = advisory lock、进程崩了自动松；测试 H2 = 一张锁表）。单实例试跑可以关掉 |
-| `AGENT_SANDBOX_LOCK_TIMEOUT` | `5m` | 等锁上限；等不到就让这一轮失败并报错（不无限挂着）。只在 `AGENT_SANDBOX_DISTRIBUTED_LOCK=true` 时有用 |
+管理员上传 PY 或 ZIP 脚本附件并发布技能；Agent 按需读取技能正文，调用受控的 `run_skill_script`，程序经网关校验当前授权并获取附件。模型不获得通用 Shell 工具。
 
-打开后三件事同时发生：①容器当主（模型跑脚本碰不到宿主机）；②`shared-prefixes` 里那些路径照旧走共享库，多副本看到同一份；
-③壳工具被放行——**这是唯一故意偏离 ADR-31 基线的地方**，所以它必须显式打开，而且白名单那一步会再挡一次：没开沙箱时框架就算把它塞进来也会被移掉。
-
-还有一道**跟着沙箱开关一起走的**保护（H-11，上表最后两行）：**同一个用户同时只放一轮进容器**。因为沙箱槽位按用户分，
-而「这个槽位上现在是哪个容器」就记在槽位里——两轮几乎同时开始时，两边都还看不到对方，于是各起一个容器、后写的状态把先写的覆盖掉，
-**而且不报任何错**。所以沙箱一开锁默认就开：后到的那一轮等一会儿，等不到就按超时失败（不无限挂着）。
-
-**打开前必须确认 Docker 可用**：启动期自检探一次 `docker version`，拿不到就**拒绝启动**。为什么不是「起不来就退回本机跑」——
-那样最坏的情况是运维以为脚本被隔离了，实际它以 agent 服务的身份跑在宿主机上。关着的时候**连探测都不做**（不给不相关的部署加前置条件）。
-
-两条边界要知道：**①容器里的技能是「投影」进去的**（H-06b）——技能正文留在共享库（`skills/` 走路由）、模型按需读，
-技能脚本则由平台每轮抄到本机后交给框架投影进容器，所以脚本在容器里跑得动。投影的落点必须与模型看到的路径一致
-（`<工作区根>/skills/<技能>`，工作区根默认 `/workspace`），否则模型会照着一个容器里不存在的路径去跑脚本。
-想跑脚本的话，光开沙箱还不够：技能下发（`AGENT_WORKSPACE_SKILLS=workspace`）也要开着——没有技能就没有可投影的东西。
-**②本机是 Windows 时另有一条环境限制**——`docker exec` 会吃掉双引号分组（L-19），框架「往容器里写文件」在 Windows 上会失败，
-真实使用请在 Linux 上跑（本机只用来验证「命令确实在容器里执行」，真容器用例就是这么做的）。
+共享工作区通过 `AGENT_WORKSPACE_STORE=jdbc` 配置；沙箱共享路径默认包含 `skills/,large_tool_results/`。其他沙箱配置及当前验证边界见 `agent-service/web/src/main/resources/application.yml` 和 `doc/refactor/TASKS.md`。
 
 ### 运行时基线（ADR-31）：四条「不写就一定会悄悄坏掉」的规矩
 

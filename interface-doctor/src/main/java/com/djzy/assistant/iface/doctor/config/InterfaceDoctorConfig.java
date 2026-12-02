@@ -2,6 +2,11 @@ package com.djzy.assistant.iface.doctor.config;
 
 import com.djzy.assistant.common.audit.DataAccessAuditWriter;
 import com.djzy.assistant.common.api.EndpointCatalogProtocol;
+import com.djzy.assistant.common.endpoint.RegisteredRouteCatalog;
+import com.djzy.assistant.common.endpoint.InternalCatalogController;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 import com.djzy.assistant.common.persistence.JdbcDataAccessAuditWriter;
 import com.djzy.assistant.common.persistence.RedisNonceStore;
 import com.djzy.assistant.common.security.InMemoryNonceStore;
@@ -37,8 +42,14 @@ import org.springframework.data.redis.core.StringRedisTemplate;
  * 新编码自动登记但不会自动授权。
  */
 @Configuration
-@Import(ObjectStorageConfig.class)
+@Import({ObjectStorageConfig.class, InternalCatalogController.class})
 public class InterfaceDoctorConfig {
+    @Bean
+    public RegisteredRouteCatalog registeredRouteCatalog(RequestMappingHandlerMapping mappings, JdbcTemplate jdbc,
+            DoctorInterfaceProperties properties, @Value("${spring.application.name}") String serviceName) {
+        return new RegisteredRouteCatalog(mappings, jdbc, properties.getApiPrefix(), serviceName);
+    }
+
 
     /**
      * §20.1.4-3：默认内存实现只适用于单实例；多副本必须显式选 interface-doctor.nonce-store=redis，

@@ -116,7 +116,7 @@ class HttpDownstreamClientTest {
             respond(exchange, 500, "{\"error\":\"boom\"}");
         });
         var write = new ApiDescriptor(2L, "更新", "interface-doctor", "PUT", PATH,
-                ApiKind.WRITE, "doctor", Map.of(), true, null, Map.of());
+                ApiKind.WRITE, true, null);
         assertEquals(500, client().send(envelope(), write).status());
         assertEquals(1, calls.get());
     }
@@ -176,6 +176,6 @@ class HttpDownstreamClientTest {
 
     private static ApiDescriptor descriptor() {
         return new ApiDescriptor(
-                1L, "医生绩效", "interface-doctor", "POST", PATH, ApiKind.READ, "doctor", Map.of(), true, null, Map.of());
+                1L, "医生绩效", "interface-doctor", "POST", PATH, ApiKind.READ, true, null);
     }
 }

@@ -159,4 +159,14 @@ class SystemPromptComposerTest {
         assertThat(SystemPromptComposer.turnReminder(catalog)).contains("本轮没有挂任何数据接口", "本轮可用技能")
                 .doesNotContain("本轮可用接口 = skill_details");
     }
+
+    @Test
+    void 仅有技能时提示先按需读取步骤_无技能仍可直接选择接口() {
+        ToolSpec skill = ToolSpec.read("skill_details", "选择技能后读取步骤", Map.of("type", "object"), ToolCategory.SKILL);
+        String withSkill = SystemPromptComposer.compose(NOW, ToolCatalog.of(List.of(skill)));
+        String withoutSkill = SystemPromptComposer.compose(NOW, ToolCatalog.empty());
+        assertThat(withSkill).contains("先用 skill_details 读取所选技能的完整步骤")
+                .contains("没有匹配技能时可直接选择接口");
+        assertThat(withoutSkill).doesNotContain("先用 skill_details 读取所选技能的完整步骤");
+    }
 }

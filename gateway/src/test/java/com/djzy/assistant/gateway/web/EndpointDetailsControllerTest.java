@@ -21,7 +21,7 @@ import org.junit.jupiter.api.Test;
 
 class EndpointDetailsControllerTest {
     private final ApiDescriptor api = new ApiDescriptor(7, "医生", "interface-doctor", "POST", "/doctor/list",
-            ApiKind.READ, "doctor", Map.of(), true, null, Map.of(), "doctor.list");
+            ApiKind.READ, true, "doctor.list");
     private final InterfaceMetadata metadata = new InterfaceMetadata("doctor.list", "医生名单", "查医生",
             List.of("查名单"), List.of(), "interface-doctor", "POST", "/doctor/list", false,
             Map.of("type", "object"), Map.of("type", "object", "properties", Map.of("name", Map.of("type", "string"))), "a".repeat(64));

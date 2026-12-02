@@ -134,19 +134,6 @@ class SharedWorkspaceTest {
     }
 
     @Test
-    void 技能下发钩子拿得到这一轮可见的技能清单() {
-        // 装了下发（agent-service.workspace-skills=workspace）时，每轮开始前平台要把它同步进工作区。
-        // 这里验的是「接线」：清单从请求里到了钩子上，没掉在半路。
-        List<List<String>> seen = new ArrayList<>();
-        AgentscopeRuntimeAdapter adapter = new AgentscopeRuntimeAdapter(
-                NO_MODEL, stateStore, workspaceDir("provision"), storeForA, (fs, context, skills) -> seen.add(skills));
-
-        agent(adapter, "u-1", "s-1", List.of("doctor_income"));
-
-        assertEquals(List.of(List.of("doctor_income")), seen, "钩子该拿到这一轮网关给的技能清单");
-    }
-
-    @Test
     void 没装技能下发时_技能读取工具不在工具面里() {
         // 没装下发时工作区里没有任何技能，那个「读技能说明」的工具必须一起关掉：
         // 留着一个永远读不到东西的工具，模型只会拿它瞎试；而且它绕开平台的 ToolInvoker，是多开的一个口子。
@@ -154,7 +141,7 @@ class SharedWorkspaceTest {
                 new AgentscopeRuntimeAdapter(NO_MODEL, stateStore, workspaceDir("no-skills"), storeForA);
 
         assertFalse(
-                agent(adapter, "u-1", "s-1", List.of())
+                agent(adapter, "u-1", "s-1")
                         .getToolkit()
                         .getToolNames()
                         .contains("load_skill_through_path"),
@@ -168,12 +155,12 @@ class SharedWorkspaceTest {
     /** 从真实 agent 上拿它的工作区文件系统——这正是「接线生效了没有」的观察点。 */
     private static AbstractFilesystem filesystem(
             AgentscopeRuntimeAdapter adapter, String userId, String sessionId) {
-        return agent(adapter, userId, sessionId, List.of()).getWorkspaceManager().getFilesystem();
+        return agent(adapter, userId, sessionId).getWorkspaceManager().getFilesystem();
     }
 
     /** 起一个会话、拿到这次装配出来的那个共享 agent（技能工具面就挂在它上面）。 */
     private static HarnessAgent agent(
-            AgentscopeRuntimeAdapter adapter, String userId, String sessionId, List<String> visibleSkills) {
+            AgentscopeRuntimeAdapter adapter, String userId, String sessionId) {
         AgentRunRequest request = AgentRunRequest.builder()
                 .userId(userId)
                 .sessionId(sessionId)
@@ -182,7 +169,6 @@ class SharedWorkspaceTest {
                 .toolInvoker(invocation -> null)
                 .deadlineEpochMs(System.currentTimeMillis() + 10_000)
                 .maxIters(1)
-                .visibleSkills(visibleSkills)
                 .build();
         AgentscopeRuntimeAdapter.AgentscopeSession session =
                 (AgentscopeRuntimeAdapter.AgentscopeSession) adapter.start(request);

@@ -21,9 +21,7 @@ import java.util.List;
  *   <li><b>容器变成 agent 的主文件系统</b>：命令与临时文件都在容器里，模型跑脚本不再碰宿主机；</li>
  *   <li><b>共享的那些工作区前缀照旧走共享库</b>（默认 {@code skills/} 和 {@code large_tool_results/}，见 {@link #sharedPrefixes}）：
  *       容器只是执行场所，技能正文这类**要跨实例看到同一份**的内容仍然在共享库里，由路由分流；</li>
- *   <li><b>技能被投影进容器</b>（H-06b，见 {@link #toProjectingFilesystemSpec()}）：路由让模型**读**得到
- *       技能，投影让容器**跑**得动技能里的脚本——框架的提示词已经把技能目录写成了容器里的路径
- *       （{@code /workspace/skills/<技能>}），容器里就必须真有这份文件，否则模型会照着一个不存在的路径去跑脚本；</li>
+ *   <li><b>脚本附件按需投影</b>：受控脚本工具准备附件，并使用投影配置提供给容器；</li>
  *   <li><b>通用壳工具不向模型开放</b>：技能脚本通过平台受控工具执行。</li>
  * </ol>
  *
@@ -133,27 +131,11 @@ public record SandboxSettings(
         return spec;
     }
 
-    /**
-     * 翻译成「**带技能投影**」的沙箱装配对象：容器里也要有一份技能，技能里的脚本才能在容器里跑（H-06b）。
-     *
-     * <p>投影的来源由平台给：调用方把「这个用户本轮的技能暂存目录」交给
-     * {@code spec.toSandboxContext(暂存目录)}，框架启动容器时就把那个目录下的 {@code skills/}
-     * 打 tar 灌进容器——于是容器里的 {@code /workspace/skills/<技能>/} 与共享库里的那份同内容，
-     * 而框架提示词里给模型看的 {@code <files-root>} 正好就是 {@code /workspace/skills/<技能>}
-     * （见框架的 {@code ShellPathPolicy}）。两处对得上，模型才真的能把脚本跑起来。
-     *
-     * <p><b>只投影技能目录</b>：容器要的是「能跑的脚本」，工作区里别的东西（比如下发的索引文件）
-     * 没有进容器的理由；真需要别的共享内容时，往这里加一条 {@code includeRoots} 就行（与
-     * {@link #sharedPrefixes()} 一样，要写目录边界）。
-     *
-     * <p>为什么每轮都要新建一个 spec：投影源是**每个用户、每一轮**都可能不一样的本地目录，
-     * 而这个 spec 里就写着投影源，所以它没法在装配 agent 时定死（见
-     * {@link AgentscopeRuntimeAdapter} 里每轮调用前那一段）。
-     */
+    /** 为受控附件脚本提供技能目录投影。 */
     public DockerFilesystemSpec toProjectingFilesystemSpec() {
         DockerFilesystemSpec spec = toFilesystemSpec();
         spec.workspaceProjectionEnabled(true);
-        spec.workspaceProjectionRoots(List.of(SandboxSkillStaging.SKILLS_DIR));
+        spec.workspaceProjectionRoots(List.of("skills"));
         return spec;
     }
 

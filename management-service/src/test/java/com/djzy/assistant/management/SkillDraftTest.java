@@ -135,7 +135,7 @@ class SkillDraftTest {
                 .file(new MockMultipartFile("file", "skill.zip", "application/zip", bytes.toByteArray()))
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin)).andReturn().getResponse().getStatus();
         assertTrue(uploadStatus == 404 || uploadStatus == 405);
-        assertEquals(0L, jdbc.queryForObject("SELECT count(*) FROM sys_skill_version WHERE skill_code=?", Long.class, code));
+        assertEquals(0L, jdbc.queryForObject("SELECT count(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME=?", Long.class, "SYS_SKILL_VERSION"));
         var permissions = new AuthorizationService(new JdbcPermissionRepository(jdbc));
         assertFalse(permissions.canTrigger("alice", code));
         assertEquals(200, mvc.perform(put("/v1/admin/role-skill").header(HttpHeaders.AUTHORIZATION, "Bearer " + admin)

@@ -8,7 +8,7 @@ import static org.mockito.Mockito.when;
 
 import com.djzy.assistant.common.api.ApiEnvelope;
 import com.djzy.assistant.common.api.CallerInfo;
-import com.djzy.assistant.iface.doctor.catalog.RegisteredRouteCatalog;
+import com.djzy.assistant.common.endpoint.RegisteredRouteCatalog;
 import com.djzy.assistant.iface.doctor.service.EndpointIdentityMismatchException;
 import java.util.Map;
 import java.util.Optional;

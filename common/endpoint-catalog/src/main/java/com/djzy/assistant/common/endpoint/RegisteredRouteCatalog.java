@@ -1,8 +1,7 @@
-package com.djzy.assistant.iface.doctor.catalog;
+package com.djzy.assistant.common.endpoint;
 
 import com.djzy.assistant.common.api.ApiEnvelope;
 import com.djzy.assistant.common.security.Hmac;
-import com.djzy.assistant.iface.doctor.config.DoctorInterfaceProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Method;
@@ -16,14 +15,12 @@ import java.util.Set;
 import jakarta.validation.Valid;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.core.MethodParameter;
 import org.springframework.core.ResolvableType;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -38,7 +35,6 @@ import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandl
  * 扫描 Spring 的实际路由及接口注解，生成内存元数据，并为新编码建立不含授权的注册行。
  * 保留已有授权和启停状态；跨服务编码冲突或副作用等级变更时拒绝启动。
  */
-@Component
 public class RegisteredRouteCatalog implements ApplicationRunner {
 
     private static final Logger log = LoggerFactory.getLogger(RegisteredRouteCatalog.class);
@@ -49,7 +45,7 @@ public class RegisteredRouteCatalog implements ApplicationRunner {
 
     private final RequestMappingHandlerMapping handlerMapping;
     private final JdbcTemplate jdbc;
-    private final DoctorInterfaceProperties properties;
+    private final String apiPrefix;
     private final String serviceName;
 
     private volatile Map<String, RegisteredRoute> routes = Map.of();
@@ -58,11 +54,11 @@ public class RegisteredRouteCatalog implements ApplicationRunner {
     public RegisteredRouteCatalog(
             RequestMappingHandlerMapping handlerMapping,
             JdbcTemplate jdbc,
-            DoctorInterfaceProperties properties,
-            @Value("${spring.application.name}") String serviceName) {
+            String apiPrefix,
+            String serviceName) {
         this.handlerMapping = handlerMapping;
         this.jdbc = jdbc;
-        this.properties = properties;
+        this.apiPrefix = apiPrefix;
         this.serviceName = serviceName;
     }
 
@@ -231,7 +227,7 @@ public class RegisteredRouteCatalog implements ApplicationRunner {
     }
 
     private void verifyProtected(java.util.Collection<RegisteredRoute> declared) {
-        String prefix = properties.getApiPrefix();
+        String prefix = apiPrefix;
         List<String> uncovered = new ArrayList<>();
         for (RegisteredRoute route : declared) {
             if (!route.httpPath().startsWith(prefix + "/")) {

@@ -84,7 +84,7 @@ class BoundWriteFlowTest {
                 }
             };
             ConfirmRegistrar registrar = (user, session, turn, summary, endpoint) -> store.register(user, session, turn, endpoint, summary, null);
-            var runtime = new AgentscopeRuntimeAdapter(req -> model, new InMemoryAgentStateStore(), workspace, null, null, null, registrar);
+            var runtime = new AgentscopeRuntimeAdapter(req -> model, new InMemoryAgentStateStore(), workspace, null, null, registrar);
             var req = AgentRunRequest.builder().userId("u").sessionId("s").requestId("req")
                     .tools(plane.catalogFor("token")).toolInvoker(plane.invokerFor("token"))
                     .deadlineEpochMs(System.currentTimeMillis() + 30000).maxIters(3).build();

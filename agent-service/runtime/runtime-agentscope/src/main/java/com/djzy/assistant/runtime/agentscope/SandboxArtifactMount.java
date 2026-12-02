@@ -27,8 +27,8 @@ import java.util.Optional;
  * 而那个时机在框架的 {@code FluxUsing} 清理里，平台拿不到。能站在框架的地上就别自己造。
  *
  * <h2>按用户分开</h2>
- * 挂载点是 {@code <工件根>/<用户目录>}，用户目录名的算法与 {@link SandboxSkillStaging} 同源
- * （{@link SandboxSkillStaging#dirNameFor}）：甲看不到乙的产物——沙箱本来就是「一个用户一个槽位」（L-21）。
+ * 挂载点是 {@code <工件根>/<用户目录>}，用户目录名的算法与 {@link SandboxUserDirectory} 同源
+ * （{@link SandboxUserDirectory#dirNameFor}）：甲看不到乙的产物——沙箱本来就是「一个用户一个槽位」（L-21）。
  */
 final class SandboxArtifactMount {
 
@@ -56,7 +56,7 @@ final class SandboxArtifactMount {
 
     /** 这个用户的工件目录（只算路径，不碰磁盘：读的那条路不该有副作用）。 */
     Path userDir(String userId) {
-        return root.resolve(SandboxSkillStaging.dirNameFor(userId));
+        return root.resolve(SandboxUserDirectory.dirNameFor(userId));
     }
 
     /**
