@@ -43,6 +43,7 @@ class JdbcPermissionRepositoryTest {
                 + "(103,'停用接口','interface-doctor','POST','/doctor/disabled','read','doctor','{}',FALSE)");
         jdbc.update("INSERT INTO sys_skill (id, skill_code, owner_type, owner_id) VALUES "
                 + "(20,'perf_report','platform',NULL),(21,'my_skill','personal',1)");
+        jdbc.update("INSERT INTO skill_definition_published (skill_code, revision) VALUES ('perf_report',1),('my_skill',1)");
         jdbc.update("INSERT INTO role_skill (role_id, skill_id, can_view) VALUES (10,20,TRUE)");
         jdbc.update("INSERT INTO skill_api (skill_id, api_id, approved) VALUES (20,100,TRUE),(20,102,FALSE)");
         // role_api 现在是纯关联表：授权只说"能不能调"，不说"能看多大范围"（§19.1）
@@ -78,9 +79,38 @@ class JdbcPermissionRepositoryTest {
     }
 
     @Test
+    void oldPackageWithoutPublishedDefinitionCannotGrantApis() {
+        jdbc.update("DELETE FROM role_api WHERE api_id=?", PERF);
+        jdbc.update("DELETE FROM skill_definition_published WHERE skill_code='perf_report'");
+        assertFalse(authorization.viewableSkills("alice").contains("perf_report"));
+        assertTrue(authorization.runtimeApis("perf_report").isEmpty());
+        assertFalse(authorization.apiSet("alice").contains(PERF));
+        assertFalse(authorization.decideApiCall("alice", PERF, "perf_report").allowed());
+    }
+
+    @Test
     void disabledApiDropsOutOfUnion() {
         // 只有 finance 被授权 103，但那条接口已停用：停用即失效，不必先撤销授权（§20.3）
         assertFalse(authorization.apiSet("bob").contains(103L));
+    }
+
+    @Test
+    void disabledSkillCannotBeSeenTriggeredOrGrantApis() {
+        jdbc.update("DELETE FROM role_api WHERE api_id = ?", PERF);
+        assertTrue(authorization.apiSet("alice").contains(PERF));
+        jdbc.update("UPDATE sys_skill SET status = 'disabled' WHERE skill_code = 'perf_report'");
+        assertFalse(authorization.viewableSkills("alice").contains("perf_report"));
+        assertFalse(authorization.canTrigger("alice", "perf_report"));
+        assertFalse(authorization.apiSet("alice").contains(PERF));
+        assertTrue(authorization.runtimeApis("perf_report").isEmpty());
+        assertEquals("SKILL_NOT_TRIGGERABLE", authorization.decideApiCall("alice", PERF, "perf_report").reason());
+    }
+
+    @Test
+    void disabledPersonalSkillIsNotVisible() {
+        jdbc.update("UPDATE sys_skill SET status = 'disabled' WHERE skill_code = 'my_skill'");
+        assertFalse(authorization.viewableSkills("alice").contains("my_skill"));
+        assertFalse(authorization.canTrigger("alice", "my_skill"));
     }
 
     @Test

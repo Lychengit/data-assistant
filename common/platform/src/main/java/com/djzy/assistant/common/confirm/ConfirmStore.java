@@ -17,4 +17,9 @@ public interface ConfirmStore {
      * @return true 表示本次消费成功（并发下只有一个调用者能拿到 true）
      */
     boolean consume(String confirmId, String userId);
+
+    /** 仅消费同一用户、会话与接口的确认凭据。 */
+    default boolean consumeForEndpoint(String confirmId, String userId, String sessionId, String endpointCode) {
+        return false;
+    }
 }

@@ -8,10 +8,10 @@ import com.djzy.assistant.management.repo.ApiAdminRepository;
 import com.djzy.assistant.management.repo.JdbcApiAdminRepository;
 import com.djzy.assistant.management.repo.JdbcMetricAdminRepository;
 import com.djzy.assistant.management.repo.JdbcRoleApiAdminRepository;
-import com.djzy.assistant.management.repo.JdbcSkillPackageRepository;
+import com.djzy.assistant.management.repo.JdbcSkillRepository;
 import com.djzy.assistant.management.repo.MetricAdminRepository;
 import com.djzy.assistant.management.repo.RoleApiAdminRepository;
-import com.djzy.assistant.management.repo.SkillPackageRepository;
+import com.djzy.assistant.management.repo.SkillRepository;
 import com.djzy.assistant.common.storage.LocalFileObjectStorage;
 import com.djzy.assistant.common.storage.ObjectStorage;
 import java.io.IOException;
@@ -71,7 +71,7 @@ public final class ManagementTestSupport {
         @Bean
         @Primary
         public ApiAdminRepository h2ApiAdminRepository(DataSource dataSource) {
-            return new JdbcApiAdminRepository(new JdbcTemplate(dataSource), false);
+            return new JdbcApiAdminRepository(new JdbcTemplate(dataSource));
         }
 
         @Bean
@@ -89,8 +89,8 @@ public final class ManagementTestSupport {
         /** M3：H2 没有 jsonb，manifest / exported_columns 按纯文本列处理（{@code jsonbCast=false}）。 */
         @Bean
         @Primary
-        public SkillPackageRepository h2SkillPackageRepository(DataSource dataSource) {
-            return new JdbcSkillPackageRepository(new JdbcTemplate(dataSource), false);
+        public SkillRepository h2SkillRepository(DataSource dataSource) {
+            return new JdbcSkillRepository(new JdbcTemplate(dataSource), false);
         }
 
         /**

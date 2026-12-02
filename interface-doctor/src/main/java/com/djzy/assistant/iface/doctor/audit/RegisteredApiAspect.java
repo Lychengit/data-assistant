@@ -6,6 +6,7 @@ import com.djzy.assistant.common.web.RequestAttributes;
 import com.djzy.assistant.iface.doctor.catalog.RegisteredRoute;
 import com.djzy.assistant.iface.doctor.catalog.RegisteredRouteCatalog;
 import com.djzy.assistant.iface.doctor.service.WriteConfirmationRequiredException;
+import com.djzy.assistant.iface.doctor.service.EndpointIdentityMismatchException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.annotation.Around;
@@ -43,13 +44,11 @@ public class RegisteredApiAspect {
         this.auditor = auditor;
     }
 
-    @Around("within(com.djzy.assistant.iface.doctor.web..*) && ("
-            + "@annotation(org.springframework.web.bind.annotation.PostMapping) || "
-            + "@annotation(org.springframework.web.bind.annotation.GetMapping))")
+    @Around("@annotation(com.djzy.assistant.iface.doctor.catalog.AgentEndpoint)")
     public Object around(ProceedingJoinPoint joinPoint) throws Throwable {
         HttpServletRequest request = currentRequest();
         if (request == null) {
-            return joinPoint.proceed();
+            throw new EndpointIdentityMismatchException();
         }
         String httpMethod = request.getMethod();
         // 用匹配到的路径模板而不是原始 URI：模板才是注册表里的那一份，原始 URI 会带多余斜杠之类的东西
@@ -60,9 +59,20 @@ public class RegisteredApiAspect {
         CallerInfo caller = callerOf(joinPoint.getArgs());
         String callerKeyId = (String) request.getAttribute(RequestAttributes.CALLER_KEY_ID);
         if (route == null || caller == null) {
-            log.error("接口未按约定声明（入参须为 ApiEnvelope<T> 且路径已注册），本次未记账：{} {} 有路由={} 有身份={}",
+            log.error("接口目录或可信身份不可用，拒绝执行：{} {} 有路由={} 有身份={}",
                     httpMethod, httpPath, route != null, caller != null);
-            return joinPoint.proceed();
+            if (caller != null) auditor.deny(caller, callerKeyId, httpMethod, httpPath, "ENDPOINT_IDENTITY_MISMATCH");
+            throw new EndpointIdentityMismatchException();
+        }
+
+        if (caller.endpointCode() != null && !caller.endpointCode().isBlank()) {
+            var metadata = catalog.metadata(caller.endpointCode()).orElse(null);
+            if (metadata == null || !metadata.httpMethod().equalsIgnoreCase(httpMethod)
+                    || !metadata.httpPath().equals(httpPath)
+                    || !metadata.metadataVersion().equals(caller.metadataVersion())) {
+                auditor.deny(caller, callerKeyId, httpMethod, httpPath, "ENDPOINT_IDENTITY_MISMATCH");
+                throw new EndpointIdentityMismatchException();
+            }
         }
 
         // I2：写操作必须带确认凭据。凭据的权威校验在网关（一次性消费），这里只做存在性检查——

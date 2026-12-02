@@ -14,6 +14,8 @@ import com.djzy.assistant.common.security.ServiceVerifier;
 import com.djzy.assistant.gateway.core.CircuitBreakerRegistry;
 import com.djzy.assistant.gateway.core.DownstreamClient;
 import com.djzy.assistant.gateway.core.HttpDownstreamClient;
+import com.djzy.assistant.gateway.core.HttpInterfaceCatalogClient;
+import com.djzy.assistant.gateway.core.InterfaceCatalogClient;
 import com.djzy.assistant.gateway.core.InMemoryUserRateLimiter;
 import com.djzy.assistant.gateway.core.RedisUserRateLimiter;
 import com.djzy.assistant.gateway.core.ResponseTruncator;
@@ -135,6 +137,11 @@ public class GatewayConfig {
     public DownstreamClient downstreamClient(
             ServiceRouter serviceRouter, ServiceCredential outboundCredential, GatewayProperties properties) {
         return new HttpDownstreamClient(serviceRouter, outboundCredential, properties);
+    }
+
+    @Bean
+    public InterfaceCatalogClient interfaceCatalogClient(ServiceRouter router, ServiceCredential outboundCredential) {
+        return new HttpInterfaceCatalogClient(router, outboundCredential);
     }
 
     @Bean

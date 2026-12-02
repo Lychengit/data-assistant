@@ -11,11 +11,11 @@ import java.util.Map;
  * 猜业务表的结构，接口一复杂就必然要改权限库。
  *
  * @param roleCode 角色编码
- * @param apiId 接口注册行 id（{@code sys_api.id}，授权比对的键）
+ * @param endpointCode 接口稳定编码
  * @param httpMethod HTTP 方法
  * @param httpPath 接口路径
  */
-public record RoleApiGrantView(String roleCode, long apiId, String httpMethod, String httpPath) {
+public record RoleApiGrantView(String roleCode, String endpointCode, String httpMethod, String httpPath) {
 
     /** 一行式标识（审计与展示都用它，而不是一个看不懂的 id）。 */
     public String display() {
@@ -26,7 +26,7 @@ public record RoleApiGrantView(String roleCode, long apiId, String httpMethod, S
     public Map<String, Object> toAuditMap() {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("roleCode", roleCode);
-        map.put("apiId", apiId);
+        map.put("endpointCode", endpointCode);
         map.put("httpMethod", httpMethod);
         map.put("httpPath", httpPath);
         return map;

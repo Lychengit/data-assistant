@@ -18,6 +18,8 @@ import com.djzy.assistant.common.security.ServiceCredential;
 import com.djzy.assistant.common.security.ServiceSigner;
 import com.djzy.assistant.gateway.core.DownstreamClient;
 import com.djzy.assistant.gateway.core.DownstreamResponse;
+import com.djzy.assistant.gateway.core.InterfaceCatalogClient;
+import com.djzy.assistant.gateway.core.InterfaceMetadata;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -132,17 +134,21 @@ public final class GatewayTestSupport {
         }
     }
 
-    /** 组装网关数据调用请求体（agent-service 只交接口身份三元组与入参，不交身份与范围）。 */
+    /** 组装按接口编码调用的请求。 */
     public static String callBody(
             String httpPath, String requestId, String skillCode, String confirmId, Map<String, Object> args) {
         Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("service", SERVICE);
-        payload.put("httpMethod", "POST");
-        payload.put("httpPath", httpPath);
+        payload.put("endpointCode", switch (httpPath) {
+            case PATH_PERFORMANCE -> "doctor.performance";
+            case PATH_LIST -> "doctor.list";
+            case PATH_EXPORT -> "report.export";
+            default -> "unknown.endpoint";
+        });
         payload.put("requestId", requestId);
         payload.put("skillCode", skillCode);
         payload.put("confirmId", confirmId);
         payload.put("args", args);
+        payload.put("sessionId", "s-1");
         return InternalCallCodec.toJson(payload);
     }
 
@@ -181,6 +187,30 @@ public final class GatewayTestSupport {
         }
     }
 
+    /** 为旧调用链提供与代码一致的服务目录，测试不依赖真实下游 HTTP。 */
+    @TestConfiguration
+    public static class LegacyCatalogFake {
+        @Bean @Primary
+        public RecordingCatalog legacyCatalog() {
+            return new RecordingCatalog();
+        }
+    }
+
+    public static class RecordingCatalog implements InterfaceCatalogClient {
+        volatile boolean mismatch;
+        volatile boolean unavailable;
+        volatile Map<String, Object> schemaOverride;
+        volatile String version = "a".repeat(64);
+        @Override public Map<String, InterfaceMetadata> snapshot(ApiDescriptor api) {
+            if (unavailable) throw new IllegalStateException("模拟接口目录不可用");
+            return Map.of(api.endpointCode(), new InterfaceMetadata(api.endpointCode(), api.name(), api.scenario() == null ? "测试接口" : api.scenario(),
+                    List.of(), List.of(), api.service(), api.httpMethod(), api.httpPath(),
+                    mismatch ? !api.kind().isWrite() : api.kind().isWrite(),
+                    schemaOverride != null ? schemaOverride : Map.of("type", "object", "properties", api.paramSchema()),
+                    version));
+        }
+    }
+
     public static ApiRegistry standardApiRegistry() {
         List<ApiDescriptor> apis = List.of(
                 new ApiDescriptor(
@@ -194,18 +224,16 @@ public final class GatewayTestSupport {
                         Map.of("month", "string"),
                         true,
                         "查某月的门诊量/药占比、医生排名或明细时用这个接口；问「有哪些医生」不要用它",
-                        Map.of("metric_value", Map.of("type", "number", "description", "指标值"))),
+                        Map.of("metric_value", Map.of("type", "number", "description", "指标值")), "doctor.performance"),
                 new ApiDescriptor(
-                        ID_LIST, "医生清单", SERVICE, "POST", PATH_LIST, ApiKind.READ, "doctor", Map.of(), true, null, Map.of()),
+                        ID_LIST, "医生清单", SERVICE, "POST", PATH_LIST, ApiKind.READ, "doctor", Map.of(), true, null, Map.of(), "doctor.list"),
                 new ApiDescriptor(
-                        ID_EXPORT, "导出报表", SERVICE, "POST", PATH_EXPORT, ApiKind.WRITE, "report", Map.of(), true, null, Map.of()));
+                        ID_EXPORT, "导出报表", SERVICE, "POST", PATH_EXPORT, ApiKind.WRITE, "report", Map.of(), true, null, Map.of(), "report.export"));
         return new ApiRegistry() {
             @Override
-            public Optional<ApiDescriptor> findByRoute(String service, String httpMethod, String httpPath) {
-                ApiRoute route = new ApiRoute(service, httpMethod, httpPath);
-                return apis.stream().filter(api -> api.route().equals(route)).findFirst();
+            public Optional<ApiDescriptor> findByCode(String code) {
+                return apis.stream().filter(api -> code.equals(api.endpointCode())).findFirst();
             }
-
             @Override
             public List<ApiDescriptor> findByIds(Collection<Long> ids) {
                 return apis.stream().filter(api -> ids.contains(api.id())).toList();
@@ -228,10 +256,12 @@ public final class GatewayTestSupport {
 
         private final List<ApiEnvelope<Map<String, Object>>> calls =
                 java.util.Collections.synchronizedList(new ArrayList<>());
+        private final List<ApiDescriptor> descriptors = java.util.Collections.synchronizedList(new ArrayList<>());
 
         @Override
         public DownstreamResponse send(ApiEnvelope<Map<String, Object>> envelope, ApiDescriptor descriptor) {
             calls.add(envelope);
+            descriptors.add(descriptor);
             return new DownstreamResponse(200, "{\"columns\":[\"doctor_id\"],\"rows\":[[7]],\"rowCount\":1}");
         }
 
@@ -245,7 +275,10 @@ public final class GatewayTestSupport {
 
         public void clear() {
             calls.clear();
+            descriptors.clear();
         }
+
+        public ApiDescriptor lastDescriptor() { return descriptors.get(descriptors.size() - 1); }
     }
 
     public static final class RecordingAuditWriter implements PermissionAuditWriter {
@@ -285,7 +318,7 @@ public final class GatewayTestSupport {
                             "s-1",
                             "t-1",
                             userId,
-                            PATH_EXPORT,
+                            "report.export",
                             "导出报表",
                             ConfirmStatus.PENDING,
                             Instant.now().plus(Duration.ofMinutes(10))));
@@ -303,6 +336,13 @@ public final class GatewayTestSupport {
                 return false;
             }
             return consumed.add(confirmId);
+        }
+
+        @Override
+        public boolean consumeForEndpoint(String confirmId, String userId, String sessionId, String endpointCode) {
+            ConfirmRecord record = records.get(confirmId);
+            return record != null && record.userId().equals(userId) && record.sessionId().equals(sessionId)
+                    && endpointCode.equals(record.action()) && consumed.add(confirmId);
         }
     }
 

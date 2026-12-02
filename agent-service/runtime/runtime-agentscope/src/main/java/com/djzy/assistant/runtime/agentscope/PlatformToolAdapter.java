@@ -4,6 +4,7 @@ import com.djzy.assistant.spi.tool.ToolInvocationRequest;
 import com.djzy.assistant.spi.tool.ToolInvocationResult;
 import com.djzy.assistant.spi.tool.ToolInvoker;
 import com.djzy.assistant.spi.tool.ToolSpec;
+import com.djzy.assistant.spi.tool.EndpointToolPolicy;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.message.ContentBlock;
 import io.agentscope.core.message.TextBlock;
@@ -151,6 +152,11 @@ final class PlatformToolAdapter extends ToolBase {
     @Override
     public Mono<PermissionDecision> checkPermissions(
             Map<String, Object> toolInput, PermissionContextState context) {
+        if (EndpointToolPolicy.TOOL_NAME.equals(spec.name())) {
+            var write = EndpointToolPolicy.isWrite(spec.tags(), toolInput == null ? null : toolInput.get("endpointCode"));
+            if (write.isEmpty()) return Mono.just(PermissionDecision.deny("接口不可用"));
+            return Mono.just(write.get() ? PermissionDecision.ask("确认调用接口") : PermissionDecision.passthrough(spec.name()));
+        }
         if (spec.sideEffect().isWrite()) {
             return Mono.just(PermissionDecision.ask(spec.name()));
         }
@@ -177,7 +183,16 @@ final class PlatformToolAdapter extends ToolBase {
             return Mono.just(errorBlock(toolUse, "工具暂不可用，请稍后重试"));
         }
         Map<String, Object> input = param.getInput() == null ? new LinkedHashMap<>() : new LinkedHashMap<>(param.getInput());
-        Optional<String> artifactFailure = fillContentFromSandbox(input, attributes);
+        Map<String, Object> arguments = input;
+        if (EndpointToolPolicy.TOOL_NAME.equals(spec.name()) && input.get("args") instanceof Map<?, ?> raw) {
+            arguments = new LinkedHashMap<>();
+            for (var entry : raw.entrySet()) {
+                if (!(entry.getKey() instanceof String key)) return Mono.just(errorBlock(toolUse, "接口参数无效"));
+                arguments.put(key, entry.getValue());
+            }
+            input.put("args", arguments);
+        }
+        Optional<String> artifactFailure = fillContentFromSandbox(arguments, attributes);
         if (artifactFailure.isPresent()) {
             // 读不到文件就**不要**往下走：放过去只会变成一次"上传成功、内容是空"的写操作，
             // 用户拿到一个打不开的链接，比直接失败更难查（2026-09-27 实测的坏文件就是这个味道）。

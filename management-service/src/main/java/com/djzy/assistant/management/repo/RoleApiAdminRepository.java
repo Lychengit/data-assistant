@@ -8,22 +8,21 @@ import java.util.Optional;
  *
  * <p>写操作由 {@code RoleApiAdminService} 负责「先读原值 → 再写 → 记账」，因此这里只做单表读写。
  *
- * <p>接口用 {@code api_id}（{@code sys_api.id}）指代——授权是"这一行"的授权，不是"某个名字"的授权；
- * 用名字授权会把接口改名变成一次静默的越权或失权。
+ * <p>接口通过稳定的 {@code endpointCode} 标识，数据库内部使用主键关联。
  */
 public interface RoleApiAdminRepository {
 
     List<RoleApiGrantView> listByRole(String roleCode);
 
-    Optional<RoleApiGrantView> find(String roleCode, long apiId);
+    Optional<RoleApiGrantView> find(String roleCode, String endpointCode);
 
     /**
      * 新增授权（已存在则无操作，天然幂等）。
      *
      * @throws IllegalArgumentException 角色或接口不存在
      */
-    void grant(String roleCode, long apiId);
+    void grant(String roleCode, String endpointCode);
 
     /** @return 是否真的删掉了一行（用于判断「撤销」是不是空操作）。 */
-    boolean delete(String roleCode, long apiId);
+    boolean delete(String roleCode, String endpointCode);
 }

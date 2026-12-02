@@ -1,6 +1,5 @@
 package com.djzy.assistant.gateway.web;
 
-import com.djzy.assistant.common.api.ApiCallRequest;
 import com.djzy.assistant.common.permission.AuthorizationService;
 import com.djzy.assistant.common.permission.PermissionAuditEntry;
 import com.djzy.assistant.common.permission.PermissionAuditWriter;
@@ -64,26 +63,16 @@ public class PermissionAuditAspect {
         if (recorder == null) {
             return;
         }
-        ApiCallRequest call = firstOf(args, ApiCallRequest.class);
+        GatewayDataController.CodeCallRequest codeCall = firstOf(args, GatewayDataController.CodeCallRequest.class);
         UserContext user = firstOf(args, UserContext.class);
         String userId = user == null ? null : user.userId();
-        String requestId = call == null ? null : call.requestId();
+        String requestId = codeCall == null ? null : codeCall.requestId();
         // 链路 id 由拦截器保证非空；兜底用 requestId，别再生成一个（同一个请求要能串起来）
         String traceId = user == null || user.traceId() == null ? requestId : user.traceId();
-        String routeLabel = routeLabel(call);
+        String routeLabel = codeCall == null ? null : codeCall.endpointCode();
         for (PermissionAuditRecorder.Decision decision : recorder.decisions()) {
             write(requestId, traceId, userId, routeLabel, decision);
         }
-    }
-
-    /**
-     * 审计里的接口标识。
-     *
-     * <p>用请求里的三元组而不是注册行的工具名：拒绝的请求（未注册 / 停用）根本没有注册行可读，
-     * 而恰恰是这些请求最需要留痕。这串值来自请求体，只进日志与审计、绝不参与路由或判定。
-     */
-    private static String routeLabel(ApiCallRequest call) {
-        return call == null ? null : call.httpMethod() + " " + call.httpPath();
     }
 
     private void write(

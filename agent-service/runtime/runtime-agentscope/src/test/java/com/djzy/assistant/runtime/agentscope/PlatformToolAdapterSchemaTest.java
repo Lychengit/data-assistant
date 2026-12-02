@@ -102,4 +102,42 @@ class PlatformToolAdapterSchemaTest {
         assertFalse(required.contains("content_base64"), "校验用的是这一份 schema，放宽必须落在它身上");
         assertTrue(required.contains("file_name"), "别的必填项不能被顺手删掉");
     }
+
+    @Test
+    void 用户确认后的沙箱文件按既有方式交给上传接口() {
+        var spec = new ToolSpec("iface_doctor_export_upload", "上传", uploadSchema(), SideEffect.WRITE, ToolCategory.IFACE, Set.of("api"));
+        var adapter = new PlatformToolAdapter(spec);
+        var seen = new java.util.concurrent.atomic.AtomicReference<com.djzy.assistant.spi.tool.ToolInvocationRequest>();
+        com.djzy.assistant.spi.tool.ToolInvoker invoker = request -> {
+            seen.set(request);
+            return reactor.core.publisher.Mono.just(com.djzy.assistant.spi.tool.ToolInvocationResult.ok("ok", Map.of()));
+        };
+        var context = io.agentscope.core.agent.RuntimeContext.builder().userId("u").sessionId("s")
+                .put(CallAttributes.TOOL_INVOKER, invoker)
+                .put(CallAttributes.CONFIRM_ID, "confirm-1")
+                .put(CallAttributes.SANDBOX_ARTIFACT_READER,
+                        (SandboxArtifactReader) path -> java.util.Optional.of("abc".getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+                .build();
+        var input = Map.<String, Object>of("sandbox_path", "/workspace/out/report.xlsx");
+        var call = new io.agentscope.core.message.ToolUseBlock("call", spec.name(), input);
+        adapter.callAsync(io.agentscope.core.tool.ToolCallParam.builder().toolUseBlock(call).input(input).runtimeContext(context).build()).block();
+        assertEquals("confirm-1", seen.get().confirmId());
+        assertEquals("YWJj", seen.get().arguments().get("content_base64"));
+        assertEquals("report.xlsx", seen.get().arguments().get("file_name"));
+        assertFalse(seen.get().arguments().containsKey("sandbox_path"));
+    }
+
+    @Test
+    void 统一工具按可信编码动态判断确认_未知编码拒绝() {
+        var spec = new ToolSpec("call_interface", "调用", Map.of("type", "object"), SideEffect.WRITE, ToolCategory.IFACE,
+                Set.of("endpoint-read:read.one", "endpoint-write:write.one"));
+        var adapter = new PlatformToolAdapter(spec);
+        var context = io.agentscope.core.permission.PermissionContextState.builder().build();
+        assertEquals(io.agentscope.core.permission.PermissionBehavior.PASSTHROUGH,
+                adapter.checkPermissions(Map.of("endpointCode", "read.one", "write", true), context).block().getBehavior());
+        assertEquals(io.agentscope.core.permission.PermissionBehavior.ASK,
+                adapter.checkPermissions(Map.of("endpointCode", "write.one", "readOnly", true), context).block().getBehavior());
+        assertEquals(io.agentscope.core.permission.PermissionBehavior.DENY,
+                adapter.checkPermissions(Map.of("endpointCode", "unknown"), context).block().getBehavior());
+    }
 }

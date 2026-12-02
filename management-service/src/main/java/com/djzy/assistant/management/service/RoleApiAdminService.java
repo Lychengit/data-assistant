@@ -15,7 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <p>三条口径：
  * <ul>
- *   <li>**授权只回答"能不能调"**：接口用 {@code api_id} 指代，不配数据范围——范围由接口服务
+ *   <li>**授权只回答"能不能调"**：接口用 {@code endpointCode} 指代，不配数据范围——范围由接口服务
  *       基于登录人自己推导（§19.1）。权限库因此完全不认识业务表结构，接口变复杂也不用动它；
  *   <li>**改动立即生效**：零缓存直查 PG（§0.3-4），不存在缓存漂移；
  *   <li>**改动本身要记账**：一次变更一条 {@code config_audit}（谁 / 何时 / 从什么 / 改成什么），
@@ -48,25 +48,27 @@ public class RoleApiAdminService {
      * @throws IllegalArgumentException 角色或接口不存在
      */
     @Transactional
-    public RoleApiGrantView grant(String roleCode, long apiId, String who, String requestId) {
+    public RoleApiGrantView grant(String roleCode, String endpointCode, String who, String requestId) {
         String role = requireText(roleCode, "角色编码");
-        RoleApiGrantView before = repository.find(role, apiId).orElse(null);
-        repository.grant(role, apiId);
-        RoleApiGrantView after = repository.find(role, apiId).orElseThrow();
+        String code = requireText(endpointCode, "接口编码");
+        RoleApiGrantView before = repository.find(role, code).orElse(null);
+        repository.grant(role, code);
+        RoleApiGrantView after = repository.find(role, code).orElseThrow();
         if (before == null) {
-            audit(who, field(role, after.display()), null, after.toAuditMap(), requestId);
+            audit(who, field(role, after.endpointCode()), null, after.toAuditMap(), requestId);
         }
         return after;
     }
 
     /** 撤销授权（删除整行）：撤销后该角色对该接口不再有权限，网关判定侧 403（§19.7）。 */
     @Transactional
-    public boolean revoke(String roleCode, long apiId, String who, String requestId) {
+    public boolean revoke(String roleCode, String endpointCode, String who, String requestId) {
         String role = requireText(roleCode, "角色编码");
-        RoleApiGrantView before = repository.find(role, apiId).orElse(null);
-        boolean deleted = repository.delete(role, apiId);
+        String code = requireText(endpointCode, "接口编码");
+        RoleApiGrantView before = repository.find(role, code).orElse(null);
+        boolean deleted = repository.delete(role, code);
         if (deleted && before != null) {
-            audit(who, field(role, before.display()), before.toAuditMap(), null, requestId);
+            audit(who, field(role, before.endpointCode()), before.toAuditMap(), null, requestId);
         }
         return deleted;
     }

@@ -72,4 +72,26 @@ class JdbcConfirmStoreTest {
         assertFalse(store.consume("c-4", "alice"));
         assertFalse(store.consume("c-1", "bob"));
     }
+
+    @Test
+    void 确认只允许对应用户会话和接口使用() {
+        String id = store.register("alice", "s-9", "t-9", "doctor.export.upload", "上传", null);
+        assertFalse(store.consumeForEndpoint(id, "bob", "s-9", "doctor.export.upload"));
+        assertFalse(store.consumeForEndpoint(id, "alice", "other", "doctor.export.upload"));
+        assertFalse(store.consumeForEndpoint(id, "alice", "s-9", "other"));
+        assertTrue(store.consumeForEndpoint(id, "alice", "s-9", "doctor.export.upload"));
+        assertFalse(store.consumeForEndpoint(id, "alice", "s-9", "doctor.export.upload"));
+    }
+
+    @Test
+    void 并发消费同一个确认只有一次成功() throws Exception {
+        String id = store.register("alice", "s-9", "t-9", "doctor.write", "写入", null);
+        var start = new java.util.concurrent.CountDownLatch(1);
+        try (var executor = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var first = executor.submit(() -> { start.await(); return store.consumeForEndpoint(id, "alice", "s-9", "doctor.write"); });
+            var second = executor.submit(() -> { start.await(); return store.consumeForEndpoint(id, "alice", "s-9", "doctor.write"); });
+            start.countDown();
+            assertEquals(1, (first.get() ? 1 : 0) + (second.get() ? 1 : 0));
+        }
+    }
 }

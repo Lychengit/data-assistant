@@ -8,11 +8,7 @@ import java.util.Optional;
  *
  * <p>写操作由 {@code RoleSkillAdminService} 负责「先读原值 → 再写 → 记账」，因此这里只做单表读写。
  *
- * <p><b>为什么用 {@code skill_code} 指代技能而不是 {@code skill_id}</b>（与
- * {@link RoleApiAdminRepository} 用 {@code api_id} 的理由正好相反）：接口的"身份"是注册行
- * （同名不同行是两回事），而技能的"身份"就是编码本身——包的清单、工作区的目录名、
- * 网关算能力集时用的键，全都是 {@code skill_code}；{@code sys_skill.name} 才是可改的展示名。
- * 拿展示名授权会变成一次静默的越权或失权，而编码不会。
+ * <p>技能使用稳定的 {@code skill_code} 标识，数据库主键只用于内部关联。
  */
 public interface RoleSkillAdminRepository {
 

@@ -101,6 +101,26 @@ class HttpDownstreamClientTest {
         assertNotEquals(firstNonce.get(), secondNonce.get());
     }
 
+    @Test
+    void 按代码路由的方法转发和签名_写操作不自动重试() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        ServiceVerifier verifier = new ServiceVerifier(
+                StaticSecretResolver.of(Map.of("gateway", SECRET)), new InMemoryNonceStore());
+        server = startServer(exchange -> {
+            calls.incrementAndGet();
+            String body = readBody(exchange);
+            boolean valid = verifier.verify(headersOf(exchange), "PUT", PATH, Map.of(), body,
+                    Instant.now().getEpochSecond()).verified();
+            assertEquals("PUT", exchange.getRequestMethod());
+            assertTrue(valid);
+            respond(exchange, 500, "{\"error\":\"boom\"}");
+        });
+        var write = new ApiDescriptor(2L, "更新", "interface-doctor", "PUT", PATH,
+                ApiKind.WRITE, "doctor", Map.of(), true, null, Map.of());
+        assertEquals(500, client().send(envelope(), write).status());
+        assertEquals(1, calls.get());
+    }
+
     private HttpDownstreamClient client() {
         return new HttpDownstreamClient(
                 new ServiceRouter("http://localhost:" + server.getAddress().getPort()),

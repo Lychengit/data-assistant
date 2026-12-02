@@ -339,7 +339,6 @@ try {
                 # 它依赖 V17 建的表 agentscope_store——表不在就会直接启动失败（这是刻意的失败方式）。
                 AGENT_WORKSPACE_STORE  = 'jdbc'
                 # 把「这个用户可见的技能」下发到他的工作区，模型才看得到技能。
-                AGENT_WORKSPACE_SKILLS = 'workspace'
                 # 跨副本实时总线：Redis（多实例续看本轮靠它；单实例也照跑同一份代码）。
                 AGENT_LIVE_BUS         = 'redis'
             } + $storageEnv
@@ -414,7 +413,7 @@ try {
     Write-Host '   agent 建会话        OK（令牌三边一致）' -ForegroundColor Green
 
     # 3) 网关与接口服务：不带服务间签名时必须被拒（401）。能返回 401 才说明它们真的在服务。
-    $gatewayProbe = Invoke-Api -Method GET -Url "http://127.0.0.1:$GatewayPort/v1/permission/capabilities"
+    $gatewayProbe = Invoke-Api -Method GET -Url "http://127.0.0.1:$GatewayPort/v1/permission/catalog"
     if ($gatewayProbe.Status -ne 401) { throw "网关探活异常：不带签名应为 401，实际 $($gatewayProbe.Status)。" }
     Write-Host '   网关验签           OK（无签名即 401）' -ForegroundColor Green
 

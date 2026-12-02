@@ -1,7 +1,10 @@
 package com.djzy.assistant.iface.doctor.web;
 
 import com.djzy.assistant.common.api.ApiEnvelope;
+import com.djzy.assistant.common.api.ApiKind;
 import com.djzy.assistant.iface.doctor.config.DoctorInterfaceProperties;
+import com.djzy.assistant.iface.doctor.catalog.AgentEndpoint;
+import com.djzy.assistant.iface.doctor.catalog.AgentField;
 import com.djzy.assistant.iface.doctor.core.DoctorQuery;
 import com.djzy.assistant.iface.doctor.repo.DoctorQueryExecutor;
 import com.djzy.assistant.iface.doctor.repo.MetricDictionary;
@@ -27,11 +30,7 @@ import org.springframework.web.bind.annotation.RestController;
  * 是因为真实业务的查询会长出连接、窗口函数、按维度分组的复杂形态——模板一旦要"够用"，
  * 就会长成一个谁也改不动的动态 SQL 构造器，而且每个接口的差异都会变成模板里的开关。
  *
- * <p>约定（由启动自检强制，改了会对不上就不让服务启动）：
- * <ul>
- *   <li>路径常量与 {@code @PostMapping} 一致，且已登记在 {@code sys_api}；
- *   <li>{@link Args} 的字段与 {@code sys_api.param_schema.properties} 完全一致。
- * </ul>
+ * <p>启动时根据实际 Spring 路由、接口注解和入参 DTO 生成目录，业务编码自动登记但不自动授予权限。
  */
 @RestController
 public class DoctorPerformanceApi {
@@ -50,6 +49,9 @@ public class DoctorPerformanceApi {
     }
 
     @PostMapping(path = PATH, produces = MediaType.APPLICATION_JSON_VALUE)
+    @AgentEndpoint(code = "doctor.performance", name = "医生绩效明细", summary = "查询指定月份的医生绩效指标。",
+            whenToUse = "查询医生或科室的绩效指标时", whenNotToUse = "尚需确定医生或科室编码时先查询医生名单",
+            sideEffect = ApiKind.READ)
     public DoctorQueryResult performance(@Valid @RequestBody ApiEnvelope<Args> body) {
         Args args = body.args();
 
@@ -103,12 +105,15 @@ public class DoctorPerformanceApi {
         return value != null && !value.isBlank();
     }
 
-    /** 入参：字段名必须与 {@code sys_api.param_schema.properties} 一致（启动自检会对账）。 */
+    /** 入参 DTO 与字段说明是生成契约的来源。 */
     public record Args(
-            @NotBlank(message = "month 必填")
+            @AgentField(description = "统计月份", example = "2026-08") @NotBlank(message = "month 必填")
                     @Pattern(regexp = "\\d{4}-(0[1-9]|1[0-2])", message = "month 格式应为 YYYY-MM，月份 01-12")
                     String month,
+            @AgentField(description = "指标编码", example = "outpatient_visits")
             @NotBlank(message = "metric_key 必填") @JsonProperty("metric_key") String metricKey,
+            @AgentField(description = "医生 ID，必须来自可信查询结果", source = "doctor.list")
             @JsonProperty("doctor_id") String doctorId,
+            @AgentField(description = "科室编码，必须来自可信查询结果", source = "doctor.list")
             @JsonProperty("dept_code") String deptCode) {}
 }

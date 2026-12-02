@@ -77,10 +77,6 @@ agent-service:
   # 工作区（agent 的文件空间：技能与配套脚本）落在哪儿：none（默认，本机磁盘，多副本各是各的）或
   # jdbc（放共用的库，表 agentscope_store，多副本看到同一份）。改这一项不用改代码，见 PlatformWorkspaceStore。
   workspace-store: ${AGENT_WORKSPACE_STORE:none}
-  # 技能下发（H-06a）：none（默认，模型看不到任何技能）或 workspace（把「这个用户可见的技能」的最新
-  # 已发布版本同步进他的工作区，框架自带的工作区技能仓库据此把它们列给模型；技能按人隔离）。
-  # 开了它一般也要把 workspace-store 设成 jdbc，否则多副本下「哪台下发过」全看运气。
-  workspace-skills: ${AGENT_WORKSPACE_SKILLS:none}
   # 沙箱（H-05）：命令要不要放到容器里跑。默认**关着**——关着时没有执行面（没有容器、也没有壳工具），
   # 模型能用的只有平台注册的工具，与改造前行为一致。
   # 打开后：容器成为 agent 的主文件系统（命令在容器里跑，碰不到宿主机），下面 shared-prefixes 那些
@@ -99,7 +95,7 @@ agent-service:
     network: "${AGENT_SANDBOX_NETWORK:}"
     # 仍然读写共享库（PG）的工作区前缀：目录边界写法、逐个枚举、逗号分隔。
     # 写成单个斜杠不会匹配任何路径（框架按前缀逐条比对），这是实测过的坑，见 TASKS.md L-15。
-    shared-prefixes: "${AGENT_SANDBOX_SHARED_PREFIXES:skills/}"
+    shared-prefixes: "${AGENT_SANDBOX_SHARED_PREFIXES:skills/,large_tool_results/}"
     # 跨实例执行锁（H-11）：同一个用户同时只允许一轮真的在容器里跑。沙箱的隔离槽是按用户分的，
     # 关掉它则「同一个用户的两轮并发」会各起一个容器、后写的状态覆盖先写的（L-21 记的就是这个行为）。
     # 锁的后端跟着数据库方言走：生产 PG = advisory lock（进程挂了自动松），测试 H2 = 一张锁表。

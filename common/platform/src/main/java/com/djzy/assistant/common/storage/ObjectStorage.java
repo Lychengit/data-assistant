@@ -2,6 +2,7 @@ package com.djzy.assistant.common.storage;
 
 import java.util.List;
 import java.util.Optional;
+import java.io.InputStream;
 
 /**
  * 对象存储端口（§19.2 M3 技能包，后续多实例共享文件也走它）：按 key 存/取一段字节。
@@ -22,6 +23,19 @@ public interface ObjectStorage {
 
     /** 读；对象不存在返回空（「没有」是正常情况，不是异常）。 */
     Optional<byte[]> get(String key);
+
+    /**
+     * 流式条件写入，键已存在则不能覆盖；输入流由调用方关闭，长度须由调用方准确提供。
+     * 对象权限、生命周期和后续读取由业务处理。
+     */
+    default boolean putStreamIfAbsent(String key, InputStream content, long length) {
+        throw new UnsupportedOperationException("该存储不支持流式不可覆盖写入");
+    }
+
+    /** 流式读取；调用方负责关闭返回的流。 */
+    default Optional<InputStream> openStream(String key) {
+        throw new UnsupportedOperationException("该存储不支持流式读取");
+    }
 
     boolean exists(String key);
 

@@ -18,11 +18,13 @@ import io.agentscope.core.message.Msg;
 import io.agentscope.core.message.MsgRole;
 import io.agentscope.core.message.TextBlock;
 import io.agentscope.core.message.ToolUseBlock;
+import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.model.ChatResponse;
 import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.model.ToolSchema;
 import io.agentscope.core.state.InMemoryAgentStateStore;
+import io.agentscope.harness.agent.filesystem.remote.store.InMemoryStore;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -75,6 +77,56 @@ class SharedAgentTest {
     }
 
     @Test
+    void 共享工作区使用框架转存并用原生工具读取() {
+        var calls = new ArrayList<List<Msg>>();
+        String text = "first line\n" + "x".repeat(81000) + "\nlast line";
+        Model model = new Model() {
+            @Override public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+                calls.add(List.copyOf(messages));
+                if (calls.size() == 1) return Flux.just(reply(List.of(new ToolUseBlock("call-long", "iface_ping", Map.of()))));
+                if (calls.size() == 2) {
+                    String context = toolResults(messages);
+                    var matcher = java.util.regex.Pattern.compile("`(large_tool_results/[^`]+)`").matcher(context);
+                    assertTrue(matcher.find(), "框架未提供转存路径：" + context);
+                    String path = matcher.group(1);
+                    return Flux.just(reply(List.of(new ToolUseBlock("call-read", "read_file",
+                            Map.of("path", path, "offset", 0, "limit", 1),
+                            "{\"path\":\"" + path + "\",\"offset\":0,\"limit\":1}", null))));
+                }
+                return Flux.just(reply(List.of(TextBlock.builder().text("完成").build())));
+            }
+            @Override public String getModelName() { return "eviction-test"; }
+        };
+        // 测试代理只用于绕过框架对具体内存状态库类型的装配检查；不代表分布式状态存储验收。
+        var memoryState = new InMemoryAgentStateStore();
+        var testState = (io.agentscope.core.state.AgentStateStore) java.lang.reflect.Proxy.newProxyInstance(
+                io.agentscope.core.state.AgentStateStore.class.getClassLoader(),
+                new Class<?>[] {io.agentscope.core.state.AgentStateStore.class},
+                (proxy, method, args) -> method.invoke(memoryState, args));
+        var runtime = new AgentscopeRuntimeAdapter(request -> model, testState, WORKSPACE, new InMemoryStore());
+        var session = runtime.start(request("alice", "s-large", catalogWith("iface_ping"), "p",
+                invocation -> Flux.just(ToolInvocationResult.ok(text, Map.of()))));
+        var names = agentOf(session).getToolkit().getToolNames();
+        assertTrue(names.contains("read_file"));
+        assertTrue(!names.contains("write_file") && !names.contains("edit_file"));
+        runTurn(runtime, session, "t-large", "读取结果");
+        assertEquals(3, calls.size());
+        String received = calls.get(2).stream().flatMap(m -> m.getContentBlocks(ToolResultBlock.class).stream())
+                .filter(result -> "call-read".equals(result.getId())).flatMap(result -> result.getOutput().stream())
+                .filter(TextBlock.class::isInstance).map(TextBlock.class::cast).map(TextBlock::getText)
+                .collect(java.util.stream.Collectors.joining());
+        assertTrue(received.contains("first line"), "读取结果：" + received);
+        assertTrue(!received.contains("x".repeat(1000)));
+    }
+
+    private static String toolResults(List<Msg> messages) {
+        StringBuilder text = new StringBuilder();
+        for (Msg message : messages) for (ToolResultBlock result : message.getContentBlocks(ToolResultBlock.class))
+            for (ContentBlock block : result.getOutput()) if (block instanceof TextBlock part) text.append(part.getText());
+        return text.toString();
+    }
+
+    @Test
     void 同一个工具面_多个用户多个会话共用同一个_agent_实例() {
         AgentscopeRuntimeAdapter runtime =
                 new AgentscopeRuntimeAdapter(request -> TEXT_MODEL, new InMemoryAgentStateStore(), WORKSPACE);
@@ -101,6 +153,20 @@ class SharedAgentTest {
         assertEquals(
                 List.of("iface_other"),
                 agentOf(bob).getToolkit().getToolNames().stream().sorted().toList());
+    }
+
+    @Test
+    void 工具定义哈希碰撞时不能共用错误的工具面() {
+        AgentscopeRuntimeAdapter runtime =
+                new AgentscopeRuntimeAdapter(request -> TEXT_MODEL, new InMemoryAgentStateStore(), WORKSPACE);
+        ToolSpec first = ToolSpec.read("iface_ping", "Aa", Map.of("type", "object"), ToolCategory.IFACE);
+        ToolSpec second = ToolSpec.read("iface_ping", "BB", Map.of("type", "object"), ToolCategory.IFACE);
+        assertEquals(first.hashCode(), second.hashCode(), "测试必须实际构造哈希碰撞");
+        AgentSession alice = runtime.start(request("alice", "s-a", ToolCatalog.of(List.of(first)), "p", null));
+        AgentSession bob = runtime.start(request("bob", "s-b", ToolCatalog.of(List.of(second)), "p", null));
+        assertNotSame(agentOf(alice), agentOf(bob));
+        assertEquals("Aa", agentOf(alice).getToolkit().getTool("iface_ping").getDescription());
+        assertEquals("BB", agentOf(bob).getToolkit().getTool("iface_ping").getDescription());
     }
 
     @Test

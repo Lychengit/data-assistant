@@ -13,6 +13,7 @@ import com.djzy.assistant.spi.RuntimeMismatchException;
 import com.djzy.assistant.spi.RuntimeMisconfiguredException;
 import com.djzy.assistant.spi.Snapshot;
 import com.djzy.assistant.spi.tool.ToolSpec;
+import com.djzy.assistant.spi.tool.EndpointToolPolicy;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.event.ConfirmResult;
 import io.agentscope.core.event.RequireUserConfirmEvent;
@@ -38,7 +39,6 @@ import io.agentscope.harness.agent.sandbox.WorkspaceSpec;
 import io.agentscope.harness.agent.sandbox.impl.docker.DockerSandboxClient;
 import io.agentscope.harness.agent.sandbox.impl.docker.DockerSandboxState;
 import io.agentscope.harness.agent.sandbox.layout.WorkspaceEntry;
-import io.agentscope.harness.agent.tool.ShellExecuteTool;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -60,12 +60,11 @@ import reactor.core.publisher.Flux;
 /**
  * 默认运行时实现（ADR-18 二次修订 / ADR-31 基线 / ADR-32）。
  *
- * <p>装配外壳用 {@link HarnessAgent}，内包 core {@code ReActAgent}；**ADR-31 基线**：
- * {@code disableFilesystemTools()} + {@code disableShellTool()} + {@code disableMemoryTools()}，
- * 运行时不执行任何工具（工具执行一律回到平台 {@code ToolInvoker}）。
+ * <p>装配外壳用 {@link HarnessAgent}，内包 core {@code ReActAgent}；业务工具通过平台调用，
+ * 配置共享工作区时保留框架的只读文件工具，其余文件和壳工具不开放。
  *
  * <p>危险默认值提醒（ADR-33 ①）：{@code HarnessAgent} 默认文件系统是 {@code LocalFilesystemWithShell}
- * （{@code sh -c} 直接跑在应用服务器上），因此本适配器**必须**显式关闭文件与命令能力，
+ * （{@code sh -c} 直接跑在应用服务器上），因此本适配器必须关闭命令能力，
  * 不得以默认配置对外提供脚本执行。要执行用户脚本时，唯一的正路是把它交给容器沙箱（H-05）：
  * {@code agent-service.sandbox.enabled=true} 打开后，命令的执行场所是容器，不是这台机器。
  *
@@ -90,7 +89,7 @@ import reactor.core.publisher.Flux;
  * 开与不开由 {@code agent-service.workspace-store} 决定，见 {@link #workspaceStore}。
  *
  * <p><b>执行面是可选的</b>（H-05，默认关闭）：开了沙箱之后，容器变成 agent 的主文件系统（命令在容器里跑），
- * 而"必须跨实例看到同一份"的那些前缀继续走共享库（默认只有 {@code skills/}，见 {@link SandboxSharedRoutes}）。
+ * 而需要跨实例共享的前缀继续走共享库（见 {@link SandboxSharedRoutes}）。
  * 两件事分开的理由：容器负责**隔离**，共享库负责**一致**，谁都不兼任对方。
  *
  * <p><b>容器里的技能是"投影"进去的</b>（H-06b）：路由让模型**读**得到技能（读的是共享库那份），
@@ -101,6 +100,7 @@ import reactor.core.publisher.Flux;
 public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
 
     private static final Logger log = LoggerFactory.getLogger(AgentscopeRuntimeAdapter.class);
+    private static final com.fasterxml.jackson.databind.ObjectMapper TOOL_KEY_MAPPER = new com.fasterxml.jackson.databind.ObjectMapper();
 
     public static final String RUNTIME_ID = "agentscope";
     private static final String RUNTIME_VERSION = "2.0.3";
@@ -156,8 +156,7 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
      * 沙箱设置（H-05）：命令是在容器里跑，还是根本没有执行面。
      *
      * <p>默认 {@link SandboxSettings#disabled()}，也就是**这台实例不开沙箱**：没有容器、没有壳工具，
-     * 与改造前的行为逐字一致。开着的时候容器当主文件系统、共享前缀走路由（见 {@link SandboxSharedRoutes}），
-     * 并且壳工具会被放行——那是开关打开后唯一故意偏离 ADR-31 基线的地方。
+     * 开着的时候容器当主文件系统、共享前缀走路由（见 {@link SandboxSharedRoutes}）；模型不能直接调用通用壳工具。
      */
     private final SandboxSettings sandbox;
 
@@ -322,8 +321,7 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
      * <p>三样东西的取舍：
      * <ul>
      *   <li><b>工具面</b>：工具是注册在 agent 的 Toolkit 上的，看不见的接口不能留在上面（越权）。
-     *       签名用「工具名 + 内容哈希」而不是只留名字：管理端改了某个接口的入参 schema 之后，
-     *       同名工具的定义变了，靠名字就认不出来，会拿旧的 schema 去问模型；</li>
+     *       使用完整工具定义而不是 32 位 hashCode；不同定义不能因哈希碰撞复用同一实例。</li>
      *   <li><b>模型</b>：模型是 agent 级字段，由部署配置决定（ADR-14）。用
      *       {@link ModelProvider#modelKeyFor} 拿它的身份而不是对象本身，管理端换供应商后
      *       下一轮自然用新的（旧键变冷被淘汰）；</li>
@@ -334,15 +332,15 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
      * 框架按它们各自装一份状态）与系统提示词（每轮都变，走中间件注入）。
      */
     private String agentKey(AgentRunRequest request) {
-        StringBuilder key = new StringBuilder(modelProvider.modelKeyFor(request))
-                .append('|')
-                .append(request.maxIters())
-                .append('|');
-        request.tools().all().stream()
-                .map(spec -> spec.name() + "@" + spec.hashCode())
-                .sorted()
-                .forEach(signature -> key.append(signature).append(','));
-        return key.toString();
+        try {
+            List<String> definitions = new ArrayList<>();
+            for (ToolSpec spec : request.tools().all()) definitions.add(TOOL_KEY_MAPPER.writeValueAsString(spec));
+            definitions.sort(String::compareTo);
+            return TOOL_KEY_MAPPER.writeValueAsString(Map.of(
+                    "model", modelProvider.modelKeyFor(request), "maxIters", request.maxIters(), "tools", definitions));
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalStateException("无法安全构造工具面缓存键", e);
+        }
     }
 
     private HarnessAgent buildAgent(AgentRunRequest request) {
@@ -356,15 +354,11 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
                 .workspace(workspace)
                 // 系统提示词按轮注入：它每轮都变（今天/本月 + 本轮接口清单），见 PerCallSystemPrompt。
                 .middleware(new PerCallSystemPrompt())
-                .disableFilesystemTools()
-                // 壳工具见下面沙箱那一段：没开沙箱时它没有可执行的场所，必须关掉（ADR-31 基线）。
-                // 记忆类能力一律关闭（ADR-31 基线）：memory tools 会改模型上下文，
-                // memory hooks / compaction / 结果驱逐会**每轮偷偷多调模型**（实测每轮 2 次调用），
-                // 这些调用既不在平台成本上报里、也不在事件流里，属于「看不见的动作」。
+                // 模型不直接调用通用壳工具。
+                // 记忆与压缩能力仍关闭；工具结果转存按共享工作区配置启用。
                 .disableMemoryTools()
                 .disableMemoryHooks()
                 .disableCompaction()
-                .disableToolResultEviction()
                 // 会话正文的权威是框架自己的状态库，但不另存一份 transcript / session 文件（§19.6）。
                 .disableTranscript()
                 .disableSessionPersistence()
@@ -372,11 +366,15 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
                 // 子代理一律关掉：它们会自己调模型、自己用工具，绕开平台的工具白名单与审计（ADR-31 基线）。
                 .disableSubagents()
                 .disableDynamicSubagents();
-        if (!sandbox.enabled()) {
-            // 没开沙箱 = 这台实例**没有**执行面：模型不能跑命令，工具执行一律回到平台 ToolInvoker（ADR-31 基线）。
-            // 开了沙箱才放行壳工具，那时它的执行场所是容器，不是这台机器（见下面的沙箱装配）。
-            builder.disableShellTool();
+        boolean sharedResults = workspaceStore != null && (!sandbox.enabled()
+                || sandbox.sharedPrefixes().stream().anyMatch(p -> "large_tool_results/".equals(p)
+                        || "large_tool_results".equals(p)));
+        if (!sharedResults) {
+            builder.disableFilesystemTools().disableToolResultEviction();
+            log.warn("共享工作区或大结果共享路由未启用：工具结果转存和读取不可用");
         }
+        // 模型不得直接拼任意命令；技能脚本只能通过平台注册的受控工具执行。
+        builder.disableShellTool();
         if (skillProvisioner == SkillProvisioner.NONE) {
             // 不装技能下发时，技能也不许被发现：技能内容来自平台的注册表与对象存储，
             // 不是「工作区里恰好有什么文件」。不关掉的话，任何能往工作区写文件的东西都能变出一个技能。
@@ -411,9 +409,10 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
             // 你的技能看不见」要的粒度（H-06 的技能按人隔离就架在这个粒度上）。
             // 取 SESSION 会把同一个用户的技能按会话复制很多份，取 GLOBAL 则会让所有用户串在一起。
             //
-            // 注意这里只是把「文件放哪儿」换掉了，**没有**打开任何 agent 侧的文件 / 命令能力：
-            // 上面的 disableFilesystemTools 没动、壳工具也关着，文件工具仍然只在平台手里。
-            builder.filesystem(new RemoteFilesystemSpec(workspaceStore).isolationScope(IsolationScope.USER));
+            // 共享工作区启用后保留框架 read_file；壳、写入和编辑工具仍关闭。
+            builder.filesystem(new RemoteFilesystemSpec(workspaceStore)
+                    .isolationScope(IsolationScope.USER)
+                    .addSharedPrefix("large_tool_results/"));
         }
         HarnessAgent agent = builder.build();
         Toolkit toolkit = agent.getToolkit();
@@ -427,12 +426,10 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
         // 于是也就绕开了 DENY 判定、确认闸口与审计（§18.11.3），对医生助手还是一条
         // 「把提示词里的患者信息发到公网」的现成通道。
         // 规则取最强的一条：**平台没注册的，一律移掉**——这样将来框架升级偷偷加工具也进不来。
-        // 例外只有两类，都是**读工作区 / 在沙箱里跑**这种不碰数据面、不出网的动作：
-        //  ① 技能读取工具（下面的 SKILL_READ_TOOL）：把工作区里那个技能的说明书读出来；
-        //  ② 沙箱里的壳工具（ShellExecuteTool）：只有 agent-service.sandbox.enabled=true 时才存在，
-        //     它的执行场所是容器（不是这台机器），开着沙箱就是要它跑脚本（H-06b）。
+        // 例外是已装配的工作区技能读取工具和共享工作区的 read_file；脚本执行由平台工具控制。
         for (String foreign : new ArrayList<>(toolkit.getToolNames())) {
-            if (!platformToolNames.contains(foreign) && !allowedBuiltinTool(foreign)) {
+            if (!platformToolNames.contains(foreign) && !allowedBuiltinTool(foreign)
+                    && !(sharedResults && "read_file".equals(foreign))) {
                 toolkit.removeTool(foreign);
                 log.info("已移除运行时内建工具（不在平台工具清单内）：{}", foreign);
             }
@@ -588,8 +585,14 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
             return;
         }
         resetSandboxStateIfContainerGone(ctx);
-        Path stagingRoot = skillStaging.stage(agent.getWorkspaceManager().getFilesystem(), ctx);
-        SandboxContext context = sandbox.toProjectingFilesystemSpec().toSandboxContext(stagingRoot);
+        SandboxContext context;
+        if (skillProvisioner == SkillProvisioner.NONE) {
+            // 不再把历史工作区技能复制到容器；工件目录仍按原方式挂载。
+            context = sandbox.toFilesystemSpec().toSandboxContext(workspace);
+        } else {
+            Path stagingRoot = skillStaging.stage(agent.getWorkspaceManager().getFilesystem(), ctx);
+            context = sandbox.toProjectingFilesystemSpec().toSandboxContext(stagingRoot);
+        }
         ctx.put(SandboxContext.class, withArtifactMount(context, ctx));
     }
 
@@ -756,19 +759,10 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
     /**
      * 框架内建工具里，哪些**允许留下**（其余一律移除，见 {@link #buildAgent} 里那段说明）。
      *
-     * <p>两类例外，前提都是"不碰数据面、不出网"：
-     * <ul>
-     *   <li><b>技能读取工具</b>：只有装了技能下发才放行——没装下发的话工作区里根本没有技能，
-     *       放行它等于给模型一个永远读不到东西的工具；</li>
-     *   <li><b>沙箱里的壳工具</b>：只有开了沙箱才存在（框架在"文件系统是沙箱"时才注册它），
-     *       这里是第二道门——就算框架哪天在别的模式下也把它塞进来，没开沙箱一样会被移掉。</li>
-     * </ul>
+     * <p>仅在装配技能下发时保留框架技能读取工具，不放行通用壳工具。
      */
     private boolean allowedBuiltinTool(String toolName) {
-        if (isSkillReadTool(toolName)) {
-            return true;
-        }
-        return sandbox.enabled() && ShellExecuteTool.NAME.equals(toolName);
+        return isSkillReadTool(toolName);
     }
 
     /**
@@ -878,6 +872,10 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
     @Override
     public void confirm(AgentSession session, ConfirmDecision decision) {
         AgentscopeSession agentscope = (AgentscopeSession) session;
+        if (agentscope.pendingConfirmPrompt == null || agentscope.pendingToolCalls.isEmpty() || agentscope.pendingEndpointCode == null
+                || !agentscope.pendingConfirmPrompt.confirmId().equals(decision.confirmId())) {
+            throw new com.djzy.assistant.spi.InvalidConfirmationException();
+        }
         List<ConfirmResult> results = new ArrayList<>();
         for (ToolUseBlock toolCall : agentscope.pendingToolCalls) {
             results.add(new ConfirmResult(decision.approved(), toolCall));
@@ -891,6 +889,7 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
         }
         agentscope.pendingConfirmResults.addAll(results);
         agentscope.pendingToolCalls.clear();
+        agentscope.pendingEndpointCode = null;
         agentscope.markAnswered(agentscope.pendingConfirmPrompt, decision.approved());
         // 这张卡已经答复过了：从「当前挂起」摘掉，避免下一次拦截复用一个前端已经开始怀疑的编号；
         // 但**留一份**给紧随其后的那一轮——框架会回一个 CONFIRM_RESULT 事件，界面上那张卡要凭
@@ -904,7 +903,7 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
         String summary = "用户确认执行写操作：" + toolNamesOf(session.pendingToolCalls);
         try {
             return confirmRegistrar.register(
-                    request.userId(), session.sessionId(), decision.confirmId(), summary);
+                    request.userId(), session.sessionId(), decision.confirmId(), summary, session.pendingEndpointCode);
         } catch (RuntimeException e) {
             log.warn("登记写操作确认凭据失败（这一轮的写调用会被网关拦下）：userId={}", request.userId(), e);
             return null;
@@ -955,6 +954,21 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
         payload.put("agentId", agentscope.agent.getAgentId());
         payload.put("maxIters", agentscope.agent.getMaxIters());
         payload.put("stateStore", stateStore.getClass().getName());
+        if (agentscope.pendingConfirmPrompt != null && !agentscope.pendingToolCalls.isEmpty()) {
+            ConfirmPrompt prompt = agentscope.pendingConfirmPrompt;
+            payload.put("confirmPrompt", Map.of("id", prompt.confirmId(), "action", prompt.action(), "summary", prompt.summary()));
+            payload.put("confirmEndpointCode", agentscope.pendingEndpointCode);
+            payload.put("pendingToolCalls", agentscope.pendingToolCalls.stream().map(call -> {
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("id", call.getId());
+                item.put("name", call.getName());
+                item.put("input", call.getInput());
+                item.put("content", call.getContent());
+                item.put("metadata", call.getMetadata());
+                item.put("state", call.getState() == null ? null : call.getState().name());
+                return item;
+            }).toList());
+        }
         return new Snapshot(RUNTIME_ID, RUNTIME_VERSION, session.sessionId(), System.currentTimeMillis(), payload);
     }
 
@@ -964,7 +978,40 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
             throw new RuntimeMismatchException(sessionId, RUNTIME_ID, snapshot.runtimeId());
         }
         // 状态由 AgentStateStore 按 (userId, sessionId) 寻址；重建会话句柄即恢复（§19.5）。
-        return new AgentscopeSession(sessionId, agentFor(request), request);
+        AgentscopeSession session = new AgentscopeSession(sessionId, agentFor(request), request);
+        if (snapshot != null && snapshot.payload().containsKey("confirmPrompt")) {
+            restoreConfirmation(session, snapshot);
+        }
+        return session;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void restoreConfirmation(AgentscopeSession session, Snapshot snapshot) {
+        try {
+            if (!session.sessionId().equals(snapshot.sessionId())) throw new IllegalArgumentException();
+            Map<String, Object> prompt = (Map<String, Object>) snapshot.payload().get("confirmPrompt");
+            String id = (String) prompt.get("id");
+            String action = (String) prompt.get("action");
+            String summary = (String) prompt.get("summary");
+            String endpoint = (String) snapshot.payload().get("confirmEndpointCode");
+            if (id == null || id.isBlank() || action == null || summary == null || endpoint == null
+                    || !endpoint.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")) throw new IllegalArgumentException();
+            List<Map<String, Object>> calls = (List<Map<String, Object>>) snapshot.payload().get("pendingToolCalls");
+            if (calls == null || calls.isEmpty()) throw new IllegalArgumentException();
+            for (Map<String, Object> call : calls) {
+                String callId = (String) call.get("id");
+                String name = (String) call.get("name");
+                if (callId == null || name == null || !(call.get("input") instanceof Map<?, ?>)) throw new IllegalArgumentException();
+                String state = (String) call.get("state");
+                session.pendingToolCalls.add(new ToolUseBlock(callId, name, (Map<String, Object>) call.get("input"),
+                        (String) call.get("content"), (Map<String, Object>) call.get("metadata"),
+                        state == null ? null : io.agentscope.core.message.ToolCallState.valueOf(state)));
+            }
+            session.setPendingConfirmPrompt(new ConfirmPrompt(id, action, summary));
+            session.pendingEndpointCode = endpoint;
+        } catch (RuntimeException e) {
+            throw new com.djzy.assistant.spi.InvalidConfirmationException();
+        }
     }
 
     /**
@@ -1031,7 +1078,6 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
                 .toList();
         if (!fresh.isEmpty()) {
             registerPendingToolCalls(session, fresh);
-            session.setPendingConfirmPrompt(confirmPromptFor(fresh));
         }
     }
 
@@ -1053,7 +1099,30 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
         String summary = names.isEmpty()
                 ? "即将执行一次写操作，需要您确认后才会真正执行"
                 : "即将执行写操作：" + String.join("、", names) + "；确认后才会真正执行";
+        try {
+            String params = TOOL_KEY_MAPPER.writeValueAsString(confirmPreview(toolCalls.get(0).getInput(), 0));
+            if (params.length() > 600) params = params.substring(0, 600) + "…";
+            summary += "；参数：" + params;
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalArgumentException("确认参数无法展示", e);
+        }
         return new ConfirmPrompt(UUID.randomUUID().toString(), action, summary);
+    }
+
+    private static Object confirmPreview(Object value, int depth) {
+        if (depth > 4) return "…";
+        if (value instanceof String text) return text.length() > 200 ? text.substring(0, 200) + "…" : text;
+        if (value instanceof Map<?, ?> map) {
+            Map<String, Object> result = new LinkedHashMap<>();
+            for (var entry : map.entrySet()) {
+                if (result.size() >= 20) { result.put("…", "…"); break; }
+                String key = String.valueOf(entry.getKey());
+                result.put(key, key.equals("content_base64") ? "（文件内容）" : confirmPreview(entry.getValue(), depth + 1));
+            }
+            return result;
+        }
+        if (value instanceof List<?> list) return list.stream().limit(20).map(item -> confirmPreview(item, depth + 1)).toList();
+        return value;
     }
 
     /**
@@ -1114,7 +1183,20 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
 
     /** 记录待确认项，并暂存框架确认结果（§19.9 的 HITL 通道）。 */
     void registerPendingToolCalls(AgentSession session, List<ToolUseBlock> toolCalls) {
-        ((AgentscopeSession) session).pendingToolCalls.addAll(toolCalls);
+        AgentscopeSession target = (AgentscopeSession) session;
+        if (!target.pendingToolCalls.isEmpty() || toolCalls.size() != 1) {
+            throw new IllegalArgumentException("一次只允许确认一项写操作");
+        }
+        ToolUseBlock call = toolCalls.get(0);
+        var tool = target.request.tools().find(call.getName()).orElseThrow(() -> new IllegalArgumentException("工具不存在"));
+        Object selected = call.getInput().get("endpointCode");
+        if (!EndpointToolPolicy.TOOL_NAME.equals(tool.name()) || !EndpointToolPolicy.isWrite(tool.tags(), selected).orElse(false)) {
+            throw new IllegalArgumentException("接口不需要确认或不可用");
+        }
+        ConfirmPrompt prompt = confirmPromptFor(toolCalls);
+        target.pendingToolCalls.addAll(toolCalls);
+        target.pendingEndpointCode = (String) selected;
+        target.setPendingConfirmPrompt(prompt);
     }
 
     /**
@@ -1134,6 +1216,7 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
         private String confirmIdForTurn;
         /** 当前挂起的那张确认卡（§12.2）；用户答复后清掉——一张卡只对一次拦截负责。 */
         private ConfirmPrompt pendingConfirmPrompt;
+        private String pendingEndpointCode;
 
         /** 刚答复过的那张卡（编号 + 结论）；仅用于给紧随其后的 CONFIRM_RESULT 事件补编号。 */
         private ConfirmPrompt answeredPrompt;

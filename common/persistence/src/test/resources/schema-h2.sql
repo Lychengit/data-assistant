@@ -24,11 +24,15 @@ CREATE TABLE sys_skill (
     id         BIGINT PRIMARY KEY,
     skill_code VARCHAR(64) NOT NULL UNIQUE,
     owner_type VARCHAR(16) NOT NULL DEFAULT 'platform',
-    owner_id   BIGINT
+    owner_id   BIGINT,
+    status     VARCHAR(16) NOT NULL DEFAULT 'active'
 );
+
+CREATE TABLE skill_definition_published (skill_code VARCHAR(64) NOT NULL, revision BIGINT NOT NULL, PRIMARY KEY (skill_code, revision));
 
 CREATE TABLE sys_api (
     id               BIGINT PRIMARY KEY,
+    endpoint_code    VARCHAR(128) UNIQUE,
     name             VARCHAR(128) NOT NULL,
     service          VARCHAR(64) NOT NULL,
     http_method      VARCHAR(8) NOT NULL,

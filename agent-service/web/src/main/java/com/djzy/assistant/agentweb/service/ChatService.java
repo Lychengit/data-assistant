@@ -278,20 +278,32 @@ public final class ChatService {
         ChatSession session = requireSession(userId, sessionId);
         String turnId = UUID.randomUUID().toString();
         AgentSession runtimeSession = session.runtimeSession();
+        boolean restored = runtimeSession == null;
         if (runtimeSession == null) {
             Snapshot snapshot = turnStore
                     .load(userId, sessionId)
                     .orElseThrow(() -> ApiException.conflict(UnifiedErrors.CONFIRM_NOT_UNIQUE));
-            runtimeSession = runtimes.active()
-                    .resume(
-                            sessionId,
-                            snapshot,
-                            runRequest(session, userId, bearerToken, turnId, toolPlane.catalogFor(bearerToken)));
-            session.beginTurn(turnId, runtimeSession);
+            try {
+                runtimeSession = runtimes.active()
+                        .resume(sessionId, snapshot,
+                                runRequest(session, userId, bearerToken, turnId, toolPlane.catalogFor(bearerToken)));
+            } catch (com.djzy.assistant.spi.InvalidConfirmationException e) {
+                throw ApiException.conflict(UnifiedErrors.CONFIRM_NOT_UNIQUE);
+            }
         } else if (!session.suspended()) {
             throw ApiException.conflict(UnifiedErrors.CONFIRM_NOT_UNIQUE);
         }
-        runtimes.active().confirm(runtimeSession, new ConfirmDecision(confirmId, approved, "", System.currentTimeMillis()));
+        Snapshot confirmationSnapshot = runtimes.active().snapshot(runtimeSession);
+        if (confirmationSnapshot.payload().containsKey("confirmPrompt")
+                && !turnStore.claimConfirmation(userId, sessionId, confirmId)) {
+            throw ApiException.conflict(UnifiedErrors.CONFIRM_NOT_UNIQUE);
+        }
+        try {
+            runtimes.active().confirm(runtimeSession, new ConfirmDecision(confirmId, approved, "", System.currentTimeMillis()));
+        } catch (com.djzy.assistant.spi.InvalidConfirmationException e) {
+            throw ApiException.conflict(UnifiedErrors.CONFIRM_NOT_UNIQUE);
+        }
+        if (restored) session.beginTurn(turnId, runtimeSession);
         EntryTicketService.IssuedTicket issued = tickets.issue(userId, sessionId, turnId);
         launch(session, userId, bearerToken, turnId, "", List.of(), true);
         return issued;
@@ -529,7 +541,7 @@ public final class ChatService {
                 .sessionId(session.sessionId())
                 .requestId(turnId)
                 .tools(tools)
-                .visibleSkills(visibleSkills(bearerToken))
+                .visibleSkills(List.of())
                 .toolInvoker(toolPlane.invokerFor(bearerToken))
                 .deadlineEpochMs(System.currentTimeMillis() + properties.getTurnDeadline().toMillis())
                 .maxIters(properties.getMaxIters())
@@ -538,19 +550,6 @@ public final class ChatService {
                 // 模型回答「你有哪些能力」时会照着历史编；提示词里这份清单是它唯一该信的口径。
                 .systemPromptPrefix(SystemPromptComposer.compose(Instant.now(), tools))
                 .build();
-    }
-
-    /**
-     * 这一轮可见的技能编码（H-06a）：技能内容由平台下发进用户工作区，运行时只管用（DR-41）。
-     *
-     * <p>只在技能下发**开着**的时候才去问网关：关着的时候（默认）问来的这份清单没人用，
-     * 而能力清单是每轮都要调一次的接口——白多一次往返。
-     */
-    private List<String> visibleSkills(String bearerToken) {
-        if (!properties.isWorkspaceSkillsEnabled()) {
-            return List.of();
-        }
-        return toolPlane.skillsFor(bearerToken);
     }
 
     /**
@@ -645,7 +644,7 @@ public final class ChatService {
     }
 
     /**
-     * 挂起时把运行时快照落 PG（§19.5）：一次落地同时解决「HITL 恢复 / 重启恢复 / 换 pod 恢复 / 断线续传」。
+     * 挂起时把运行时快照写入共享状态库。确认领取后的崩溃恢复尚未完成。
      *
      * <p>落库失败**不让这一轮炸掉**：用户已经拿到确认卡，进程内确认照样能走完；只是重启后接不回来，所以按 ERROR 告警（§10.2）。
      */

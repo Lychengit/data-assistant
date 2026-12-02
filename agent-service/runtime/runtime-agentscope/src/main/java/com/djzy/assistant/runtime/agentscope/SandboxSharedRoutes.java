@@ -45,9 +45,9 @@ final class SandboxSharedRoutes {
             String agentId,
             IsolationScope scope,
             List<String> prefixes) {
-        AbstractFilesystem shared = new RemoteFilesystemSpec(store)
-                .isolationScope(scope)
-                .toFilesystem(hostWorkspace, agentId, scope.toNamespaceFactory());
+        RemoteFilesystemSpec spec = new RemoteFilesystemSpec(store).isolationScope(scope);
+        prefixes.forEach(spec::addSharedPrefix);
+        AbstractFilesystem shared = spec.toFilesystem(hostWorkspace, agentId, scope.toNamespaceFactory());
         if (!(shared instanceof CompositeFilesystem composite)) {
             throw new IllegalStateException("远端文件系统不再是 CompositeFilesystem（实际是 "
                     + shared.getClass().getName() + "）：无法复用它的共享路径，请重新核对 H-05 的装配");

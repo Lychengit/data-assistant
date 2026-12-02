@@ -29,8 +29,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 /**
  * 导出上传接口（{@code POST /doctor/export/upload}）的行为契约（§18.4.5 W1–W3）。
  *
- * <p>它同时是**启动自检的回归**：这条路由是 {@code kind=write}，入参 DTO 与 {@code sys_api.param_schema}
- * 一旦对不上，接口服务根本起不来（{@code RegisteredRouteCatalog} 会抛错），这个类会直接报上下文启动失败。
+ * <p>该接口的副作用等级来自代码注解，启动时登记接口身份并检查已有注册的副作用类型。
  */
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,

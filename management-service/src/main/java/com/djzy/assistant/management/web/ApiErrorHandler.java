@@ -1,7 +1,6 @@
 package com.djzy.assistant.management.web;
 
 import com.djzy.assistant.common.error.UnifiedErrors;
-import com.djzy.assistant.common.skill.PackageReader;
 import com.djzy.assistant.management.service.ForbiddenException;
 import com.djzy.assistant.management.service.UnauthorizedException;
 import java.util.Map;
@@ -25,6 +24,7 @@ import org.springframework.web.multipart.support.MissingServletRequestPartExcept
 public class ApiErrorHandler {
 
     private static final Logger log = LoggerFactory.getLogger(ApiErrorHandler.class);
+
 
     @ExceptionHandler(UnauthorizedException.class)
     public ResponseEntity<Map<String, String>> unauthorized(UnauthorizedException e) {
@@ -54,18 +54,14 @@ public class ApiErrorHandler {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("error", UnifiedErrors.INVALID_REQUEST));
     }
 
-    /**
-     * 技能包本身不合法（不是 zip / 找不到 manifest.json / 条目路径越界）→ 400，并把**具体原因**说给上传的人。
-     *
-     * <p>为什么不套统一措辞：这是「你传的文件不对」，用户唯一的出路是改包重传。回一句「服务暂不可用，
-     * 请稍后再试」等于让人去重试一个永远不会好的请求（2026-09-27 实测：Windows「压缩文件夹」把
-     * manifest.json 裹进一层目录，被下面的兜底报成 500）。
-     */
-    @ExceptionHandler(PackageReader.InvalidPackageException.class)
-    public ResponseEntity<Map<String, String>> invalidPackage(PackageReader.InvalidPackageException e) {
-        log.warn("技能包不合法（{}）：{}", e.code(), e.getMessage());
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                .body(Map.of("error", "技能包无法上传：" + e.getMessage(), "code", e.code()));
+    @ExceptionHandler(org.springframework.web.HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<Map<String, String>> methodNotAllowed(Exception e) {
+        return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED).body(Map.of("error", UnifiedErrors.INVALID_REQUEST));
+    }
+
+    @ExceptionHandler(org.springframework.web.servlet.resource.NoResourceFoundException.class)
+    public ResponseEntity<Map<String, String>> notFound(Exception e) {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", UnifiedErrors.INVALID_REQUEST));
     }
 
     /** 表单里没有 file 字段（调用方写错了）→ 400，同样不该报成「服务坏了」。 */
@@ -73,6 +69,11 @@ public class ApiErrorHandler {
     public ResponseEntity<Map<String, String>> missingPart(MissingServletRequestPartException e) {
         log.warn("上传缺少文件字段：{}", e.getMessage());
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("error", UnifiedErrors.INVALID_REQUEST));
+    }
+
+    @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
+    public ResponseEntity<Map<String, String>> tooLarge(Exception e) {
+        return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE).body(Map.of("error", UnifiedErrors.INVALID_REQUEST));
     }
 
     @ExceptionHandler(Exception.class)

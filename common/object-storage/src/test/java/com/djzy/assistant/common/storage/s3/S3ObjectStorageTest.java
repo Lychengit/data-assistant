@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.djzy.assistant.common.storage.ObjectStorage;
 import java.net.HttpURLConnection;
+import java.io.ByteArrayInputStream;
 import java.net.URI;
 import java.time.Duration;
 import java.nio.charset.StandardCharsets;
@@ -143,6 +144,30 @@ class S3ObjectStorageTest {
         storage.delete("delete-check/x.bin");
 
         assertFalse(storage.exists("delete-check/x.bin"));
+    }
+
+    @Test
+    void 流式条件写入和读取() throws Exception {
+        byte[] content = bytes("streamed");
+        assertTrue(storage.putStreamIfAbsent("streams/a.bin", new ByteArrayInputStream(content), content.length));
+        assertFalse(storage.putStreamIfAbsent("streams/a.bin", new ByteArrayInputStream(bytes("new")), 3));
+        try (var in = storage.openStream("streams/a.bin").orElseThrow()) {
+            assertArrayEquals(content, in.readAllBytes());
+        }
+        assertTrue(storage.openStream("streams/missing").isEmpty());
+    }
+
+    @Test
+    void 两种写入方式并发竞争时只能创建一次() throws Exception {
+        String key = "streams/race-" + UUID.randomUUID();
+        var start = new java.util.concurrent.CountDownLatch(1);
+        try (var executor = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var a = executor.submit(() -> { start.await(); return storage.putIfAbsent(key, bytes("a")); });
+            var b = executor.submit(() -> { start.await(); return storage.putStreamIfAbsent(key, new ByteArrayInputStream(bytes("b")), 1); });
+            start.countDown();
+            assertEquals(1, (a.get() ? 1 : 0) + (b.get() ? 1 : 0));
+            assertTrue(List.of("a", "b").contains(new String(storage.get(key).orElseThrow(), StandardCharsets.UTF_8)));
+        }
     }
 
     @Test

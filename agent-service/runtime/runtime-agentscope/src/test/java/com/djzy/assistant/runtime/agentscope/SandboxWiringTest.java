@@ -178,7 +178,7 @@ class SandboxWiringTest {
         HarnessAgent agent = agentOf(runtime(enabledSandbox(), new InMemoryStore()), "alice", "s1");
 
         List<String> tools = agent.getToolkit().getToolNames().stream().sorted().toList();
-        assertTrue(tools.contains(ShellExecuteTool.NAME), "沙箱里没有壳工具就等于白开，实际：" + tools);
+        assertFalse(tools.contains(ShellExecuteTool.NAME), "即使启用沙箱也不应向模型开放任意命令：" + tools);
         assertTrue(tools.contains("iface_ping"), "平台注册的工具当然还在");
         assertFalse(tools.contains("web_search"), "框架内建的出网工具必须照旧被移掉，实际：" + tools);
         assertFalse(tools.contains("web_fetch"), "框架内建的出网工具必须照旧被移掉，实际：" + tools);
@@ -214,6 +214,28 @@ class SandboxWiringTest {
         assertNull(
                 context.getWorkspaceSpec().getEntries().get("__workspace_projection__"),
                 "框架默认的「把本机工作目录打 tar 塞进容器」必须关掉：多副本下每台机器目录内容不同，来源不确定");
+    }
+
+    @Test
+    void 大结果默认路由到用户共享空间且跨节点可读取() {
+        InMemoryStore store = new InMemoryStore();
+        RuntimeContext alice = RuntimeContext.builder().userId("alice").sessionId("s1").build();
+        RuntimeContext otherSession = RuntimeContext.builder().userId("alice").sessionId("s2").build();
+        RuntimeContext bob = RuntimeContext.builder().userId("bob").sessionId("s1").build();
+        FakeSandboxFilesystem sandbox = new FakeSandboxFilesystem();
+        RoutedSandboxFilesystem firstNode = new RoutedSandboxFilesystem(sandbox,
+                SandboxSharedRoutes.build(store, WORKSPACE, "doctor-data-assistant", IsolationScope.USER,
+                        SandboxSettings.DEFAULT_SHARED_PREFIXES));
+        AbstractFilesystem secondNode = new RemoteFilesystemSpec(store).isolationScope(IsolationScope.USER)
+                .addSharedPrefix("large_tool_results/")
+                .toFilesystem(WORKSPACE, "doctor-data-assistant", IsolationScope.USER.toNamespaceFactory());
+        String path = "large_tool_results/route-check.txt";
+        String content = "a".repeat(12000);
+
+        assertTrue(firstNode.write(alice, path, content).isSuccess());
+        assertEquals(content, secondNode.read(otherSession, path, 0, 1).fileData().content());
+        assertFalse(secondNode.read(bob, path, 0, 1).isSuccess());
+        assertTrue(sandbox.files.isEmpty(), "大结果不能落到容器文件系统");
     }
 
     @Test
@@ -306,15 +328,9 @@ class SandboxWiringTest {
         assertFalse(anotherNode.exists(ctx, "skills/demo/scripts/run.sh"), "撤销之后脚本在共享库里也该没了");
     }
 
-    /**
-     * 沙箱打开时的**每轮装配**（H-06b）：技能先抄到本机，再把「用这份当投影源」交给框架。
-     *
-     * <p>这一条补的是前面几条盖不到的地方：前面验的是「文件系统的路由」（技能写哪去、读哪来），
-     * 这里验的是「容器里为什么会有技能的副本」——框架的提示词已经把技能目录写成了容器里的路径
-     * （{@code /workspace/skills/<技能>}），容器里就必须真有这份文件，否则模型会照着一个不存在的路径去跑脚本。
-     */
+    /** 旧技能包下发关闭时，即使工作区残留历史文件，也不能投影到容器。 */
     @Test
-    void 沙箱打开时_每轮把技能抄到本机_并交给框架投影进容器() throws IOException {
+    void 未启用技能下发时沙箱不投影历史技能() throws IOException {
         InMemoryStore store = new InMemoryStore();
         RuntimeContext ctx = RuntimeContext.builder().userId("alice").sessionId("s1").build();
         // 技能是先前某一轮下发进共享库的（这里直接写，等价于 WorkspaceSkillProvisioner 干的那件事）。
@@ -327,30 +343,12 @@ class SandboxWiringTest {
 
         runtime.prepareSandbox(agent, ctx);
 
-        // ① 本机有一份：框架的投影源只能是本地目录（它不认共享存储），所以先抄下来。
         Path userDir = stagingRoot.resolve("alice");
-        assertEquals(
-                "技能正文",
-                Files.readString(userDir.resolve("skills/demo/SKILL.md")),
-                "技能要先抄到本机，容器里才有得投影");
-
-        // ② 这一轮的调用上下文里带着「投影源 = 这个用户的本机目录」。
+        assertFalse(Files.exists(userDir.resolve("skills/demo/SKILL.md")));
         SandboxContext sandboxContext = ctx.get(SandboxContext.class);
-        assertNotNull(sandboxContext, "沙箱开着时每轮都要把沙箱上下文交给框架，否则容器里一份技能都没有");
+        assertNotNull(sandboxContext);
         WorkspaceSpec spec = sandboxContext.getWorkspaceSpec();
-        WorkspaceEntry projection = spec.getEntries().get("__workspace_projection__");
-        assertTrue(
-                projection instanceof WorkspaceProjectionEntry,
-                "工作区清单里要有一条投影项，实际是：" + (projection == null ? "没有" : projection.getClass()));
-        WorkspaceProjectionEntry entry = (WorkspaceProjectionEntry) projection;
-        assertEquals(
-                userDir.toAbsolutePath().normalize().toString(),
-                entry.getSourceRoot(),
-                "投影源必须是这个用户本轮的暂存目录（按人分开，甲看不到乙的技能）");
-        assertEquals(
-                List.of(SandboxSkillStaging.SKILLS_DIR),
-                entry.getIncludeRoots(),
-                "只投影技能目录：工作区里别的东西没有进容器的理由");
+        assertTrue(spec.getEntries() == null || !spec.getEntries().containsKey("__workspace_projection__"));
     }
 
     /** 反面：沙箱关着的时候，这条路上什么都不该发生（行为与改造前一致）。 */
@@ -381,10 +379,8 @@ class SandboxWiringTest {
      */
     @Test
     void 投影的目录名与共享前缀是同一个_否则模型读一个地方_容器里跑的是另一个地方() {
-        assertEquals(
-                List.of(SandboxSkillStaging.SKILLS_DIR + "/"),
-                enabledSandbox().sharedPrefixes(),
-                "投影目录（SandboxSkillStaging.SKILLS_DIR）与共享前缀必须都是 skills/");
+        assertTrue(enabledSandbox().sharedPrefixes().contains(SandboxSkillStaging.SKILLS_DIR + "/"),
+                "共享前缀必须包含技能投影目录 skills/");
     }
 
     /** 共享库那一套工作区文件系统（与远端模式同一个形状）：用来往共享库里放/读技能。 */

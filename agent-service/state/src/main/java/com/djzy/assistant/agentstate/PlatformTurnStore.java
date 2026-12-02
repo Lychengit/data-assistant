@@ -51,6 +51,22 @@ public final class PlatformTurnStore {
                         snapshot.payload()));
     }
 
+    /** 以共享状态 CAS 领取确认；失败关闭，避免多个实例对同一张卡各登记一张凭据。 */
+    public boolean claimConfirmation(String userId, String sessionId, String confirmId) {
+        if (!store.supportsVersioning() || confirmId == null || confirmId.isBlank()) return false;
+        var current = store.getVersioned(userId, sessionId, KEY, PlatformTurnState.class);
+        if (!current.isPresent()) return false;
+        PlatformTurnState state = current.value();
+        var payload = new java.util.LinkedHashMap<>(state.getPayload());
+        if (Boolean.TRUE.equals(payload.get("confirmationClaimed"))
+                || !(payload.get("confirmPrompt") instanceof java.util.Map<?, ?> prompt)
+                || !confirmId.equals(prompt.get("id"))) return false;
+        payload.put("confirmationClaimed", true);
+        PlatformTurnState claimed = new PlatformTurnState(state.getRuntimeId(), state.getRuntimeVersion(),
+                state.getSessionId(), state.getCreatedAtEpochMs(), payload);
+        return store.saveIfVersion(userId, sessionId, KEY, claimed, current.version()) != AgentStateStore.UNVERSIONED;
+    }
+
     /** 本轮已经结束（或用户放弃）时清掉，免得下次误以为还在挂起。 */
     public void clear(String userId, String sessionId) {
         store.delete(userId, sessionId, KEY);

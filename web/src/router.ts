@@ -35,7 +35,7 @@ export const router = createRouter({
       path: "/admin/api",
       name: "admin-api",
       component: () => import("@/views/admin/ApiView.vue"),
-      meta: { admin: true, title: "接口注册（M4）" }
+      meta: { admin: true, title: "接口启停" }
     },
     {
       path: "/admin/metric",

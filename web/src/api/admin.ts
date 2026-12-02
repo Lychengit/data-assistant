@@ -10,8 +10,7 @@ import { toQuery, type AuditWindow } from "@/lib/time";
 
 export interface RoleApiGrant {
   roleCode: string;
-  /** 接口注册行 id（`sys_api.id`）：授权比对的键，服务端和网关都用它 */
-  apiId: number;
+  endpointCode: string;
   httpMethod: string;
   httpPath: string;
   /** 展示用的一行式标识，如 `POST /doctor/performance` */
@@ -41,22 +40,9 @@ export interface RoleSkillGrant {
 }
 
 export interface ApiRegistration {
-  /** 行号（`sys_api.id`）；新增时不填，由服务端分配 */
-  id?: number;
+  endpointCode: string;
   service: string;
-  httpMethod: string;
-  httpPath: string;
-  /** 模型侧工具名（如 `iface_doctor_performance`）：**由路径派生、服务端算好回显**，改路径就改工具名 */
-  toolName?: string;
-  name: string;
-  kind: string;
-  resource: string | null;
-  paramSchema: Record<string, any> | null;
   enabled: boolean;
-  /** 适用场景：什么时候该用、什么时候不该用（进模型工具描述，决定它选不选得对接口） */
-  scenario?: string | null;
-  /** 返回字段契约：字段名 → {type, description}（进模型工具描述，决定它编不编字段名） */
-  resultSchema?: Record<string, any> | null;
 }
 
 export interface MetricDefinition {
@@ -90,43 +76,7 @@ export interface SkillSummary {
   latestVersion: string | null;
   latestStatus: string | null;
   updatedAt: string | null;
-}
-
-export interface SkillVersion {
-  id: number;
-  skillCode: string;
-  version: string;
-  contentSha256: string;
-  manifestSha256: string;
-  kind: string;
-  status: string;
-  submittedBy: string;
-  publishedBy: string | null;
-  publishedAt: string | null;
-  createdAt: string | null;
-}
-
-export interface SkillCheck {
-  code: string;
-  severity: string;
-  passed: boolean;
-  detail: string;
-}
-
-export interface SkillUploadResult {
-  version: SkillVersion;
-  checks: SkillCheck[];
-  duplicateContent: boolean;
-}
-
-export interface SkillReview {
-  id: number;
-  skillVersionId: number;
-  decision: string;
-  reviewer: string;
-  reason: string | null;
-  exportedColumns: string[] | null;
-  createdAt: string | null;
+  databaseSkill: boolean;
 }
 
 // ---------- M2 角色 / 接口授权 ----------
@@ -135,12 +85,12 @@ export function listRoleApi(roleCode: string): Promise<RoleApiGrant[]> {
   return request(`/v1/admin/role-api?${new URLSearchParams({ roleCode })}`);
 }
 
-export function upsertRoleApi(roleCode: string, apiId: number): Promise<RoleApiGrant> {
-  return request("/v1/admin/role-api", { method: "PUT", body: { roleCode, apiId } });
+export function upsertRoleApi(roleCode: string, endpointCode: string): Promise<RoleApiGrant> {
+  return request("/v1/admin/role-api", { method: "PUT", body: { roleCode, endpointCode } });
 }
 
-export function revokeRoleApi(roleCode: string, apiId: number): Promise<{ revoked: boolean }> {
-  return request(`/v1/admin/role-api?${new URLSearchParams({ roleCode, apiId: String(apiId) })}`, {
+export function revokeRoleApi(roleCode: string, endpointCode: string): Promise<{ revoked: boolean }> {
+  return request(`/v1/admin/role-api?${new URLSearchParams({ roleCode, endpointCode })}`, {
     method: "DELETE"
   });
 }
@@ -183,16 +133,8 @@ export function listApis(): Promise<ApiRegistration[]> {
   return request("/v1/admin/api");
 }
 
-export function upsertApi(registration: ApiRegistration): Promise<ApiRegistration> {
-  return request("/v1/admin/api", { method: "PUT", body: registration });
-}
-
-export function setApiEnabled(apiId: number, enabled: boolean): Promise<ApiRegistration> {
-  return request(`/v1/admin/api/${apiId}/enabled?enabled=${enabled}`, { method: "PUT" });
-}
-
-export function deleteApi(apiId: number): Promise<{ deleted: boolean }> {
-  return request(`/v1/admin/api/${apiId}`, { method: "DELETE" });
+export function setApiEnabled(endpointCode: string, enabled: boolean): Promise<ApiRegistration> {
+  return request(`/v1/admin/api/${encodeURIComponent(endpointCode)}/enabled?enabled=${enabled}`, { method: "PUT" });
 }
 
 // ---------- M5 口径字典 ----------
@@ -223,66 +165,59 @@ export function upsertUnitConversion(conversion: UnitConversion): Promise<UnitCo
 
 // ---------- M3 技能包 ----------
 
+export interface SkillDraftInput {
+  name: string;
+  description: string;
+  content: string;
+  whenToUse: string[];
+  whenNotToUse: string[];
+  examples: string[];
+  endpointCodes: string[];
+  revision?: number;
+}
+
+export interface SkillDraft extends SkillDraftInput {
+  skillCode: string;
+  revision: number;
+  attachmentName?: string | null;
+}
+
+export type SkillDraftSummary = Pick<SkillDraft, "skillCode" | "name" | "description" | "revision">;
+
+export function listSkillDrafts(): Promise<SkillDraftSummary[]> {
+  return request("/v1/admin/skill-drafts");
+}
+
+export function getSkillDraft(code: string): Promise<SkillDraft> {
+  return request(`/v1/admin/skill-drafts/${encodeURIComponent(code)}`);
+}
+
+export function saveSkillDraft(input: SkillDraftInput, code?: string): Promise<SkillDraft> {
+  return request(code ? `/v1/admin/skill-drafts/${encodeURIComponent(code)}` : "/v1/admin/skill-drafts", {
+    method: code ? "PUT" : "POST", body: input
+  });
+}
+
+export function publishSkillDraft(code: string, revision: number): Promise<{ skillCode: string; revision: number }> {
+  return request(`/v1/admin/skill-drafts/${encodeURIComponent(code)}/publish`, { method: "POST", body: { revision } });
+}
+
+export function uploadSkillAttachment(code: string, revision: number, file: File): Promise<SkillDraft> {
+  const body = new FormData();
+  body.append("file", file);
+  return request(`/v1/admin/skill-drafts/${encodeURIComponent(code)}/attachment?revision=${revision}`, { method: "POST", body });
+}
+
+export function removeSkillAttachment(code: string, revision: number): Promise<SkillDraft> {
+  return request(`/v1/admin/skill-drafts/${encodeURIComponent(code)}/attachment?revision=${revision}`, { method: "DELETE" });
+}
+
 export function listSkills(): Promise<SkillSummary[]> {
   return request("/v1/admin/skill");
 }
 
-export function listPendingSkills(): Promise<SkillVersion[]> {
-  return request("/v1/admin/skill/pending");
-}
-
-/** 技能详情：`boundRoutes` 是该技能**已审核**的绑定接口（`skill_api`），形如 `interface-doctor POST /doctor/list`。 */
-export function skillDetail(
-  skillCode: string
-): Promise<{ skill?: SkillSummary; versions: SkillVersion[]; boundRoutes: string[] }> {
+export function skillDetail(skillCode: string): Promise<{ boundEndpointCodes: string[] }> {
   return request(`/v1/admin/skill/${encodeURIComponent(skillCode)}`);
-}
-
-/**
- * 页面改绑技能绑定的接口（`skill_api`）：**整体替换**，不是增量。
- *
- * <p>此前绑定只有技能包 manifest 的 `boundRoutes` 一个来源——换一个接口就要重建包、重算内容哈希、
- * 重走上传与评审，代价高到没人愿意改。所以管理端把「技能能调哪些接口」也做成可配项：这里提交什么集合，
- * 库里就是什么集合（提交空数组 = 清空绑定）。
- *
- * <p>服务端校验口径与上传时的自动检查逐条一致：接口必须已注册且启用（写接口同样可绑）；
- * 一处不合法就整条拒绝（不会「合法的先绑上」）。改动写 `config_audit`，重新发布该技能的包会按 manifest 重置。
- */
-export function updateSkillBoundApis(
-  skillCode: string,
-  boundRoutes: string[]
-): Promise<{ skillCode: string; boundRoutes: string[]; updated: boolean }> {
-  return request(`/v1/admin/skill/${encodeURIComponent(skillCode)}/apis`, {
-    method: "PUT",
-    body: { boundRoutes }
-  });
-}
-
-export function skillChecks(versionId: number): Promise<SkillCheck[]> {
-  return request(`/v1/admin/skill/versions/${versionId}/checks`);
-}
-
-/**
- * 上传技能包：**内容寻址**，同一个包重复上传不会产生第二版，也不会重跑检查（§19.2）。
- * 包体只走 multipart body，不落 URL、不进日志。
- */
-export function uploadSkillPackage(file: File): Promise<SkillUploadResult> {
-  const form = new FormData();
-  form.append("file", file, file.name);
-  return request("/v1/admin/skill/upload", { method: "POST", body: form });
-}
-
-/** 评审对象**永远是最新包**：批准即发布成不可变版本（§19.2 / §18.4.6 M3）。 */
-export function reviewSkillVersion(
-  versionId: number,
-  approve: boolean,
-  reason: string,
-  exportedColumns: string[]
-): Promise<SkillVersion> {
-  return request(`/v1/admin/skill/versions/${versionId}/review`, {
-    method: "POST",
-    body: { approve, reason, exportedColumns }
-  });
 }
 
 export function setSkillEnabled(skillCode: string, enabled: boolean): Promise<Record<string, any>> {
@@ -290,11 +225,6 @@ export function setSkillEnabled(skillCode: string, enabled: boolean): Promise<Re
     method: "PUT",
     body: { enabled }
   });
-}
-
-/** 停用（不删包：执行记录里的包哈希要一直查得到，§19.2）。 */
-export function disableSkill(skillCode: string): Promise<Record<string, any>> {
-  return request(`/v1/admin/skill/${encodeURIComponent(skillCode)}`, { method: "DELETE" });
 }
 
 // ---------- M6 审计 / 回放 / 监控 ----------

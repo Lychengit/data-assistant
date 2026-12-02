@@ -6,6 +6,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.djzy.assistant.common.api.CallerInfo;
 import com.djzy.assistant.common.error.UnifiedErrors;
 import com.djzy.assistant.iface.doctor.InterfaceDoctorTestSupport.HttpResult;
+import com.djzy.assistant.iface.doctor.catalog.RegisteredRouteCatalog;
+import com.djzy.assistant.iface.doctor.catalog.InternalCatalogController;
+import com.djzy.assistant.iface.doctor.catalog.AgentEndpoint;
+import com.djzy.assistant.common.security.ServiceSigner;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
@@ -18,11 +22,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
- * 一个接口一个端点之后的行为契约（§18.4.5 I3–I5 / §4.7）：
- * 路径就是身份、入参字段由代码写死、返回字段由各自 SQL 写死、审计由切面统一记。
- *
- * <p>这些用例同时也是**启动自检的回归测试**：接口与 {@code sys_api} 的路径、字段、必填约束
- * 一旦对不上，接口服务根本起不来（{@code RegisteredRouteCatalog} 抛错），这些测试会直接报上下文启动失败。
+ * 医生接口的契约、代码元数据、自动身份登记与签名行为。
  */
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
@@ -45,6 +45,140 @@ class DoctorApiContractTest {
 
     @Autowired
     JdbcTemplate jdbc;
+
+    @Autowired
+    RegisteredRouteCatalog catalog;
+
+    @Test
+    void 接口注解和入参生成可按编码查找的契约() {
+        var metadata = catalog.metadata("doctor.performance").orElseThrow();
+        assertEquals("/doctor/performance", metadata.httpPath());
+        assertEquals(false, metadata.write());
+        assertEquals(List.of("month", "metric_key"), metadata.paramSchema().get("required"));
+        @SuppressWarnings("unchecked")
+        Map<String, Map<String, Object>> fields =
+                (Map<String, Map<String, Object>>) metadata.paramSchema().get("properties");
+        assertEquals("医生 ID，必须来自可信查询结果", fields.get("doctor_id").get("description"));
+        assertEquals("\\d{4}-(0[1-9]|1[0-2])", fields.get("month").get("pattern"));
+        assertTrue(catalog.metadata("doctor.export.upload").orElseThrow().write());
+        assertTrue(catalog.metadata("missing").isEmpty());
+    }
+
+    @Test
+    void 每个接口必须显式声明副作用类型() throws Exception {
+        assertEquals(null, AgentEndpoint.class.getDeclaredMethod("sideEffect").getDefaultValue());
+        assertEquals(false, catalog.metadata("doctor.list").orElseThrow().write());
+        assertEquals(true, catalog.metadata("doctor.export.upload").orElseThrow().write());
+    }
+
+    @Test
+    void 新接口自动登记且重启不覆盖已有启停状态() {
+        jdbc.update("DELETE FROM sys_api WHERE endpoint_code = ?", "doctor.list");
+        catalog.run(null);
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM sys_api WHERE endpoint_code = ?",
+                Integer.class, "doctor.list"));
+        Long id = jdbc.queryForObject("SELECT id FROM sys_api WHERE endpoint_code = ?", Long.class, "doctor.list");
+        jdbc.update("UPDATE sys_api SET enabled = FALSE WHERE endpoint_code = ?", "doctor.list");
+        try {
+            catalog.run(null);
+            assertEquals(false, jdbc.queryForObject("SELECT enabled FROM sys_api WHERE endpoint_code = ?",
+                    Boolean.class, "doctor.list"));
+            assertEquals(id, jdbc.queryForObject("SELECT id FROM sys_api WHERE endpoint_code = ?", Long.class, "doctor.list"));
+        } finally {
+            jdbc.update("UPDATE sys_api SET enabled = TRUE WHERE endpoint_code = ?", "doctor.list");
+        }
+    }
+
+    @Test
+    void 路径变化使用代码路由且保留原授权行() {
+        Long id = jdbc.queryForObject("SELECT id FROM sys_api WHERE endpoint_code = ?", Long.class, "doctor.list");
+        jdbc.update("UPDATE sys_api SET http_path = ? WHERE endpoint_code = ?", "/doctor/list-old", "doctor.list");
+        try {
+            catalog.run(null);
+            assertEquals("/doctor/list", catalog.metadata("doctor.list").orElseThrow().httpPath());
+            assertEquals(id, jdbc.queryForObject("SELECT id FROM sys_api WHERE endpoint_code = ?", Long.class, "doctor.list"));
+            assertEquals("/doctor/list-old", jdbc.queryForObject("SELECT http_path FROM sys_api WHERE endpoint_code = ?",
+                    String.class, "doctor.list"));
+        } finally {
+            jdbc.update("UPDATE sys_api SET http_path = ? WHERE endpoint_code = ?", "/doctor/list", "doctor.list");
+        }
+    }
+
+    @Test
+    void 参数契约由代码生成不依赖数据库中的旧配置() {
+        String original = jdbc.queryForObject("SELECT param_schema FROM sys_api WHERE endpoint_code = ?",
+                String.class, "doctor.performance");
+        jdbc.update("UPDATE sys_api SET param_schema = ? WHERE endpoint_code = ?", "not-json", "doctor.performance");
+        try {
+            catalog.run(null);
+            assertEquals(List.of("month", "metric_key"),
+                    catalog.metadata("doctor.performance").orElseThrow().paramSchema().get("required"));
+        } finally {
+            jdbc.update("UPDATE sys_api SET param_schema = ? WHERE endpoint_code = ?", original, "doctor.performance");
+        }
+    }
+
+    @Test
+    void 已有编码属于其他服务或副作用改变时不能自动覆盖() {
+        jdbc.update("UPDATE sys_api SET service = ? WHERE endpoint_code = ?", "other-service", "doctor.list");
+        try {
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> catalog.run(null));
+            assertEquals("other-service", jdbc.queryForObject("SELECT service FROM sys_api WHERE endpoint_code = ?",
+                    String.class, "doctor.list"));
+        } finally {
+            jdbc.update("UPDATE sys_api SET service = ? WHERE endpoint_code = ?", "interface-doctor", "doctor.list");
+        }
+        jdbc.update("UPDATE sys_api SET kind = ? WHERE endpoint_code = ?", "write", "doctor.list");
+        try {
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> catalog.run(null));
+        } finally {
+            jdbc.update("UPDATE sys_api SET kind = ? WHERE endpoint_code = ?", "read", "doctor.list");
+        }
+    }
+
+    @Test
+    void 接口元数据只能由签名通过的网关获取() {
+        String path = InternalCatalogController.PATH;
+        var denied = InterfaceDoctorTestSupport.get(baseUrl(), path, Map.of());
+        assertEquals(401, denied.status());
+        var headers = ServiceSigner.sign(InterfaceDoctorTestSupport.GATEWAY, "GET", path, Map.of(), "");
+        var allowed = InterfaceDoctorTestSupport.get(baseUrl(), path, headers);
+        assertEquals(200, allowed.status(), allowed.body());
+        assertTrue(allowed.body().contains("doctor.performance"));
+        assertTrue(allowed.body().contains("doctor.export.upload"));
+        assertTrue(allowed.body().contains("metric_key"));
+    }
+
+    @Test
+    void 签名信封中的code与当前路由不一致时拒绝查询() {
+        String path = InterfaceDoctorTestSupport.PATH_PERFORMANCE;
+        CallerInfo caller = new CallerInfo("alice", "req-mismatch", "trace", null, null, "doctor.list");
+        String body = InterfaceDoctorTestSupport.wireEnvelope(caller,
+                Map.of("month", "2026-08", "metric_key", "outpatient_visits"));
+        HttpResult result = InterfaceDoctorTestSupport.signedPost(baseUrl(), path, body);
+        assertEquals(409, result.status());
+        assertTrue(!result.body().contains("张医生"));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM data_access_audit WHERE request_id = ? AND reason = ?",
+                Integer.class, "req-mismatch", "ENDPOINT_IDENTITY_MISMATCH"));
+    }
+
+    @Test
+    void 签名信封绑定当前实例的元数据版本() {
+        String path = InterfaceDoctorTestSupport.PATH_PERFORMANCE;
+        String version = catalog.metadata("doctor.performance").orElseThrow().metadataVersion();
+        assertTrue(version.matches("[a-f0-9]{64}"));
+        Map<String, Object> args = Map.of("month", "2026-08", "metric_key", "outpatient_visits");
+        var caller = new CallerInfo("alice", "req-version-ok", "trace", null, null, "doctor.performance", version);
+        HttpResult accepted = InterfaceDoctorTestSupport.signedPost(baseUrl(), path,
+                InterfaceDoctorTestSupport.wireEnvelope(caller, args));
+        assertEquals(200, accepted.status(), accepted.body());
+        var stale = new CallerInfo("alice", "req-version-stale", "trace", null, null, "doctor.performance", "0".repeat(64));
+        HttpResult rejected = InterfaceDoctorTestSupport.signedPost(baseUrl(), path,
+                InterfaceDoctorTestSupport.wireEnvelope(stale, args));
+        assertEquals(409, rejected.status());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM data_access_audit WHERE request_id = ? AND reason = ?",
+                Integer.class, "req-version-stale", "ENDPOINT_IDENTITY_MISMATCH"));
+    }
 
     private String baseUrl() {
         return "http://localhost:" + port;
@@ -134,8 +268,7 @@ class DoctorApiContractTest {
     /**
      * 参数白名单来自代码：DTO 里没有的字段一律 400。
      *
-     * <p>这条以前靠管理端的一份"列白名单/参数清单"兜底，现在靠 {@code fail-on-unknown-properties}
-     * 加启动时的 DTO↔schema 对账——两者都由代码本身决定，不存在"配置说能传、代码不认"的中间态。
+     * <p>未知字段由 {@code fail-on-unknown-properties} 拒绝；模型侧参数契约由同一 DTO 生成。
      */
     @Test
     void undeclaredArgumentIsRejected() {

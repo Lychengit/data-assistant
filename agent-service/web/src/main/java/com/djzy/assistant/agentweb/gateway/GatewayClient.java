@@ -14,7 +14,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * agent-service → 网关的**唯一**出网通道（§19.7 / §20.1.2）。
+ * 服务 → 网关的签名 HTTP 通道（§19.7 / §20.1.2）。
  *
  * <p>签名由 {@link ServiceSigner} 生成（业务代码不得自行拼签名串），
  * 用户身份只以 {@code Authorization} 头透传——网关不接受调用方自带 userId / 角色 / 范围（§20.1.6-5）。

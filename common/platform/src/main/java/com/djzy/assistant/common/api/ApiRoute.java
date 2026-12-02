@@ -4,12 +4,8 @@ import java.util.Objects;
 import java.util.regex.Pattern;
 
 /**
- * 接口身份三元组（§4.7）：{@code (service, http_method, http_path)}。
- *
- * <p>为什么身份是三元组而不是一个接口编码：编码是**第二份清单**——它既不在代码里有约束，
- * 也不参与路由，只能靠人记住"注册表里写的"和"代码里实现的"保持一致。三元组里每一项都能
- * 从代码本身读出来（{@code spring.application.name} 与 {@code @PostMapping} 的路径），
- * 所以它不存在"对不上"的可能：对不上就是启动失败（接口服务启动自检）。
+ * 接口服务的内部执行路由：{@code (service, http_method, http_path)}。
+ * 稳定业务身份是接口代码声明的 {@code endpointCode}；旧工具与技能绑定仍使用路由，等待迁移。
  *
  * <p>{@code toolName()} 是**派生的**，不是独立配置项：{@code /doctor/performance} 派生
  * {@code iface_doctor_performance}。模型需要一个稳定、可读的工具名，但那不意味着要再维护一个名字。

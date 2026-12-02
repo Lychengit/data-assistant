@@ -5,6 +5,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.agentscope.harness.agent.filesystem.remote.store.BaseStore;
+import io.agentscope.harness.agent.IsolationScope;
+import io.agentscope.harness.agent.filesystem.spec.RemoteFilesystemSpec;
+import io.agentscope.core.agent.RuntimeContext;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -87,6 +90,35 @@ class PlatformWorkspaceStorePgTest {
         assertFalse(otherInstance.putIfVersion(dir, "SKILL.md", file("你改的"), version));
 
         assertEquals("我改的", otherInstance.get(dir, "SKILL.md").value().get("content"));
+    }
+
+    @Test
+    void 验证共享工作区的用户与会话隔离粒度() throws Exception {
+        String agent = "scope-test-" + UUID.randomUUID();
+        Path emptyWorkspace = Files.createTempDirectory("scope-test-");
+        var alice1 = RuntimeContext.builder().userId("alice").sessionId("s1").build();
+        var alice2 = RuntimeContext.builder().userId("alice").sessionId("s2").build();
+        var bob1 = RuntimeContext.builder().userId("bob").sessionId("s1").build();
+        var userFs = new RemoteFilesystemSpec(store).isolationScope(IsolationScope.USER).addSharedPrefix("large_tool_results/")
+                .toFilesystem(emptyWorkspace, agent, IsolationScope.USER.toNamespaceFactory());
+        var sessionFs = new RemoteFilesystemSpec(store).isolationScope(IsolationScope.SESSION).addSharedPrefix("large_tool_results/")
+                .toFilesystem(emptyWorkspace, agent, IsolationScope.SESSION.toNamespaceFactory());
+        String userPath = "large_tool_results/user-test.txt";
+        String sessionPath = "large_tool_results/session-test.txt";
+        try {
+            assertTrue(userFs.write(alice1, userPath, "USER_ONLY").isSuccess());
+            assertEquals("USER_ONLY", userFs.read(alice2, userPath, 0, 10).fileData().content());
+            assertFalse(userFs.read(bob1, userPath, 0, 10).isSuccess());
+            assertTrue(sessionFs.write(alice1, sessionPath, "SESSION_ONLY").isSuccess());
+            assertFalse(sessionFs.read(alice2, sessionPath, 0, 10).isSuccess());
+            assertEquals("SESSION_ONLY", sessionFs.read(bob1, sessionPath, 0, 10).fileData().content());
+        } finally {
+            userFs.delete(alice1, userPath);
+            sessionFs.delete(alice1, sessionPath);
+            try (var paths = Files.walk(emptyWorkspace)) {
+                for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
     }
 
     private void write(String key, String content) {

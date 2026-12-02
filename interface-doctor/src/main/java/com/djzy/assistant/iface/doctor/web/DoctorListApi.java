@@ -1,7 +1,10 @@
 package com.djzy.assistant.iface.doctor.web;
 
 import com.djzy.assistant.common.api.ApiEnvelope;
+import com.djzy.assistant.common.api.ApiKind;
 import com.djzy.assistant.iface.doctor.config.DoctorInterfaceProperties;
+import com.djzy.assistant.iface.doctor.catalog.AgentEndpoint;
+import com.djzy.assistant.iface.doctor.catalog.AgentField;
 import com.djzy.assistant.iface.doctor.core.DoctorQuery;
 import com.djzy.assistant.iface.doctor.repo.DoctorQueryExecutor;
 import com.djzy.assistant.iface.doctor.service.DoctorQueryResult;
@@ -22,7 +25,7 @@ import org.springframework.web.bind.annotation.RestController;
  * （心内科 / 呼吸科 …），模型很容易按直觉翻成拼音或英文去过滤 {@code /doctor/performance}，
  * 那样结果是空的且看不出错在哪。接口的 {@code scenario} 说明了这件事，模型据此先调这里。
  *
- * <p>约定同 {@link DoctorPerformanceApi}：路径与 DTO 字段都由启动自检与 {@code sys_api} 对账。
+ * <p>约定同 {@link DoctorPerformanceApi}：由实际路由、接口注解与 DTO 生成目录。
  */
 @RestController
 public class DoctorListApi {
@@ -38,6 +41,8 @@ public class DoctorListApi {
     }
 
     @PostMapping(path = PATH, produces = MediaType.APPLICATION_JSON_VALUE)
+    @AgentEndpoint(code = "doctor.list", name = "医生名单", summary = "查询医生名单和科室。",
+            whenToUse = "需要查找医生或获取真实科室编码时", sideEffect = ApiKind.READ)
     public DoctorQueryResult list(@Valid @RequestBody ApiEnvelope<Args> body) {
         Args args = body.args();
 
@@ -59,6 +64,7 @@ public class DoctorListApi {
         return DoctorQueryResult.of(PATH, executor.fetch(new DoctorQuery(sql.toString(), params)), maxRows, provenance);
     }
 
-    /** 入参：字段名必须与 {@code sys_api.param_schema.properties} 一致（启动自检会对账）。 */
-    public record Args(@JsonProperty("dept_code") String deptCode) {}
+    /** 入参 DTO 与字段说明是生成契约的来源。 */
+    public record Args(@AgentField(description = "科室编码，仅用户明确要求过滤时传入", source = "doctor.list")
+                       @JsonProperty("dept_code") String deptCode) {}
 }

@@ -26,6 +26,8 @@ param(
   [string]$SharedSecret = "local-agent-service-secret"
 )
 
+throw "此旧演示脚本依赖已移除的三元组网关接口，尚未迁移到 endpointCode；请使用数据助手主流程。"
+
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Net.Http

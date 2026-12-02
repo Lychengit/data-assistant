@@ -33,7 +33,7 @@ import org.springframework.test.web.servlet.MvcResult;
  * M2 角色/接口授权配置（§18.4.6 / §20.7）：只有 admin 可改；每次改动一条 {@code config_audit}；
  * 改动即时生效（零缓存，不重启、不等缓存过期）。
  *
- * <p>授权行现在是**纯关联**：{@code (role_id, api_id)}，接口用 {@code apiId} 指代。
+ * <p>授权行现在是**纯关联**：{@code (role_id, api_id)}，接口用 {@code endpointCode} 指代。
  * 请求体里没有 {@code scope}——数据范围不由授权承载（§19.1：范围由接口服务基于登录人自己推导）。
  */
 @SpringBootTest(
@@ -52,8 +52,8 @@ class RoleApiAdminTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
     /** 演示种子 sys_api.id = 1（interface-doctor POST /doctor/performance）。 */
-    private static final long PERFORMANCE = 1L;
-    private static final long DOCTOR_LIST = 2L;
+    private static final String PERFORMANCE = "doctor.performance";
+    private static final String DOCTOR_LIST = "doctor.list";
 
     @Autowired
     MockMvc mvc;
@@ -89,7 +89,7 @@ class RoleApiAdminTest {
     void grantWritesAuditWithBeforeAndAfterAndIsIdempotent() throws Exception {
         Map<String, Object> created = putGrant("boss", PERFORMANCE, "req-create");
         assertEquals("boss", created.get("roleCode"));
-        assertEquals(PERFORMANCE, ((Number) created.get("apiId")).longValue());
+        assertEquals(PERFORMANCE, created.get("endpointCode"));
         assertEquals("POST", created.get("httpMethod"));
         assertEquals("/doctor/performance", created.get("httpPath"));
         // 展示用的一行式标识：授权行看路径，不用再去猜一个 id
@@ -98,7 +98,7 @@ class RoleApiAdminTest {
         Map<String, Object> firstAudit = lastAudit();
         assertEquals("admin", firstAudit.get("who"));
         assertEquals("role", firstAudit.get("target"));
-        assertEquals("role_api:boss:POST /doctor/performance", firstAudit.get("field"));
+        assertEquals("role_api:boss:doctor.performance", firstAudit.get("field"));
         assertEquals("req-create", firstAudit.get("request_id"));
         assertNull(firstAudit.get("before"));
         assertTrue(String.valueOf(firstAudit.get("after")).contains("/doctor/performance"));
@@ -123,7 +123,7 @@ class RoleApiAdminTest {
 
         Map<String, Object> revoked = read(mvc.perform(delete("/v1/admin/role-api")
                         .param("roleCode", "boss")
-                        .param("apiId", String.valueOf(PERFORMANCE))
+                        .param("endpointCode", PERFORMANCE)
                         .header(HttpHeaders.AUTHORIZATION, bearer(adminToken))
                         .header("X-Request-Id", "req-revoke"))
                 .andReturn());
@@ -139,7 +139,7 @@ class RoleApiAdminTest {
         long audits = count("config_audit");
         Map<String, Object> again = read(mvc.perform(delete("/v1/admin/role-api")
                         .param("roleCode", "boss")
-                        .param("apiId", String.valueOf(PERFORMANCE))
+                        .param("endpointCode", PERFORMANCE)
                         .header(HttpHeaders.AUTHORIZATION, bearer(adminToken)))
                 .andReturn());
         assertEquals(false, again.get("revoked"));
@@ -149,10 +149,10 @@ class RoleApiAdminTest {
     @Test
     void unknownRoleOrApiAreRejectedWithoutSideEffects() throws Exception {
         // 接口未注册
-        assertEquals(400, reject(grant("boss", 999L)));
+        assertEquals(400, reject(grant("boss", "unknown.endpoint")));
         // 角色不存在
         assertEquals(400, reject(grant("no_such_role", PERFORMANCE)));
-        // 缺 apiId：授权必须指向一个具体接口，凭角色名授权等于放开全部
+        // 缺 endpointCode：授权必须指向一个具体接口，凭角色名授权等于放开全部
         assertEquals(400, statusOf(put("/v1/admin/role-api")
                 .header(HttpHeaders.AUTHORIZATION, bearer(adminToken))
                 .contentType(MediaType.APPLICATION_JSON)
@@ -168,16 +168,16 @@ class RoleApiAdminTest {
         List<Long> apiIds = jdbc.queryForList(
                 "SELECT api_id FROM role_api ra JOIN sys_role r ON r.id = ra.role_id WHERE r.role_code = 'boss'",
                 Long.class);
-        assertEquals(List.of(PERFORMANCE), apiIds);
+        assertEquals(List.of(1L), apiIds);
         assertFalse(apiIds.isEmpty());
     }
 
-    private Map<String, Object> putGrant(String roleCode, long apiId, String requestId) throws Exception {
+    private Map<String, Object> putGrant(String roleCode, String endpointCode, String requestId) throws Exception {
         return read(mvc.perform(put("/v1/admin/role-api")
                         .header(HttpHeaders.AUTHORIZATION, bearer(adminToken))
                         .header("X-Request-Id", requestId)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(grant(roleCode, apiId)))
+                        .content(grant(roleCode, endpointCode)))
                 .andReturn());
     }
 
@@ -188,10 +188,10 @@ class RoleApiAdminTest {
                 .content(payload));
     }
 
-    private static String grant(String roleCode, long apiId) throws Exception {
+    private static String grant(String roleCode, String endpointCode) throws Exception {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("roleCode", roleCode);
-        body.put("apiId", apiId);
+        body.put("endpointCode", endpointCode);
         return MAPPER.writeValueAsString(body);
     }
 

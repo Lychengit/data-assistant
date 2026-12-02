@@ -8,6 +8,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.agentscope.harness.agent.filesystem.remote.store.BaseStore;
 import io.agentscope.harness.agent.filesystem.remote.store.StoreItem;
+import io.agentscope.harness.agent.filesystem.remote.store.InMemoryStore;
+import io.agentscope.harness.agent.filesystem.remote.RemoteFilesystem;
+import io.agentscope.core.agent.RuntimeContext;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.util.List;
@@ -102,6 +105,31 @@ class PlatformWorkspaceStoreTest {
         assertTrue(
                 instanceA.search(DIR, 100, 0).stream().noneMatch(item -> item.key().equals("临时.md")),
                 "列目录时也不该再出现");
+    }
+
+    @Test
+    void 文件系统相对路径写入后可通过规范化删除并跨实例确认() {
+        var context = RuntimeContext.builder().userId("u-1").sessionId("s-1").build();
+        var first = new RemoteFilesystem(instanceA, DIR);
+        var second = new RemoteFilesystem(instanceB, DIR);
+        assertTrue(first.write(context, "skills/demo/SKILL.md", "内容").isSuccess());
+        assertTrue(second.read(context, "/skills/demo/SKILL.md", 0, 0).isSuccess());
+        assertTrue(second.delete(context, "skills/demo/SKILL.md").isSuccess());
+        assertFalse(first.read(context, "skills/demo/SKILL.md", 0, 0).isSuccess());
+        assertFalse(first.read(context, "/skills/demo/SKILL.md", 0, 0).isSuccess());
+    }
+
+    @Test
+    void 旧绝对路径保留版本且冲突不静默覆盖() {
+        var raw = new InMemoryStore();
+        raw.put(DIR, "/skills/demo/SKILL.md", file("旧文件"));
+        BaseStore store = new CanonicalWorkspaceStore(raw);
+        long version = store.get(DIR, "skills/demo/SKILL.md").version();
+        assertTrue(store.putIfVersion(DIR, "skills/demo/SKILL.md", file("更新"), version));
+        assertEquals("更新", raw.get(DIR, "/skills/demo/SKILL.md").value().get("content"));
+        raw.put(DIR, "skills/demo/SKILL.md", file("冲突"));
+        assertThrows(IllegalStateException.class, () -> store.get(DIR, "skills/demo/SKILL.md"));
+        assertThrows(IllegalStateException.class, () -> store.delete(DIR, "/skills/demo/SKILL.md"));
     }
 
     @Test

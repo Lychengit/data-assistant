@@ -2,6 +2,7 @@ package com.djzy.assistant.common.storage.s3;
 
 import com.djzy.assistant.common.storage.ObjectStorage;
 import java.net.URI;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -33,8 +34,7 @@ import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignReques
  * <ul>
  *   <li><b>不自动建桶</b>：桶是运维资产（谁建、放哪、什么生命周期策略），由部署时建好；
  *       应用发现桶不存在会明确报错，而不是偷偷建一个可能放错地方的桶。</li>
- *   <li><b>putIfAbsent 先查后写</b>：key 是内容哈希，并发写同一个 key 时写的字节完全一样，
- *       所以不需要分布式锁；最坏情况是同一个内容被写了两遍，值不变。</li>
+ *   <li><b>putIfAbsent 条件写入</b>：服务端原子拒绝覆盖已存在对象。</li>
  *   <li><b>列表分页到底</b>：S3 单次最多返回 1000 个，这里用分页器一次取全。</li>
  * </ul>
  */
@@ -96,20 +96,8 @@ public final class S3ObjectStorage implements ObjectStorage, AutoCloseable {
 
     @Override
     public boolean putIfAbsent(String key, byte[] content) {
-        if (exists(key)) {
-            return false;
-        }
-        PutObjectRequest request = PutObjectRequest.builder()
-                .bucket(bucket)
-                .key(fullKey(key))
-                .contentLength((long) content.length)
-                .build();
-        try {
-            client.putObject(request, RequestBody.fromBytes(content));
-            return true;
-        } catch (S3Exception e) {
-            throw new UnavailableException("对象写入失败：" + key, e);
-        }
+        if (content == null) throw new IllegalArgumentException("对象内容不能为空");
+        return putStreamIfAbsent(key, new java.io.ByteArrayInputStream(content), content.length);
     }
 
     @Override
@@ -124,6 +112,32 @@ public final class S3ObjectStorage implements ObjectStorage, AutoCloseable {
             throw new UnavailableException("对象读取失败：" + key, e);
         } catch (java.io.IOException e) {
             throw new UnavailableException("对象读取失败：" + key, e);
+        }
+    }
+
+    @Override
+    public boolean putStreamIfAbsent(String key, InputStream content, long length) {
+        if (content == null || length < 0 || length > 5L * 1024 * 1024 * 1024) {
+            throw new IllegalArgumentException("对象长度无效或超过单次上传限制");
+        }
+        var request = PutObjectRequest.builder().bucket(bucket).key(fullKey(key))
+                .contentLength(length).ifNoneMatch("*").build();
+        try {
+            client.putObject(request, RequestBody.fromInputStream(content, length));
+            return true;
+        } catch (S3Exception e) {
+            if (e.statusCode() == 412) return false;
+            throw new UnavailableException("对象流写入失败：" + key, e);
+        }
+    }
+
+    @Override
+    public Optional<InputStream> openStream(String key) {
+        var request = GetObjectRequest.builder().bucket(bucket).key(fullKey(key)).build();
+        try { return Optional.of(client.getObject(request)); }
+        catch (S3Exception e) {
+            if (isNotFound(e)) return Optional.empty();
+            throw new UnavailableException("对象流读取失败：" + key, e);
         }
     }
 

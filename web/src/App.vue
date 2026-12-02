@@ -8,7 +8,7 @@ const router = useRouter();
 const adminLinks = [
   { to: "/admin/role-grant", label: "角色授权（技能/接口）" },
   { to: "/admin/skill", label: "技能包 M3" },
-  { to: "/admin/api", label: "接口注册 M4" },
+  { to: "/admin/api", label: "接口启停" },
   { to: "/admin/metric", label: "口径字典 M5" },
   { to: "/admin/llm", label: "模型供应商" },
   { to: "/admin/audit", label: "审计 M6" }

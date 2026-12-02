@@ -31,14 +31,17 @@ public final class JdbcPermissionRepository implements PermissionRepository {
               FROM role_skill rs
               JOIN sys_role r ON r.id = rs.role_id
               JOIN sys_skill s ON s.id = rs.skill_id
-             WHERE rs.can_view = TRUE AND r.role_code IN (
+             WHERE rs.can_view = TRUE AND s.status = 'active'
+               AND EXISTS (SELECT 1 FROM skill_definition_published p WHERE p.skill_code = s.skill_code)
+               AND r.role_code IN (
             """;
 
     private static final String PERSONAL_SKILLS = """
             SELECT DISTINCT s.skill_code
               FROM sys_skill s
               JOIN sys_user u ON u.id = s.owner_id
-             WHERE s.owner_type = 'personal' AND u.username = ?
+             WHERE s.owner_type = 'personal' AND s.status = 'active' AND u.username = ?
+               AND EXISTS (SELECT 1 FROM skill_definition_published p WHERE p.skill_code = s.skill_code)
              ORDER BY s.skill_code
             """;
 
@@ -47,7 +50,8 @@ public final class JdbcPermissionRepository implements PermissionRepository {
               FROM skill_api sa
               JOIN sys_skill s ON s.id = sa.skill_id
               JOIN sys_api a ON a.id = sa.api_id
-             WHERE s.skill_code = ? AND sa.approved = TRUE AND a.enabled = TRUE
+             WHERE s.skill_code = ? AND s.status = 'active' AND sa.approved = TRUE AND a.enabled = TRUE
+               AND EXISTS (SELECT 1 FROM skill_definition_published p WHERE p.skill_code = s.skill_code)
              ORDER BY a.id
             """;
 

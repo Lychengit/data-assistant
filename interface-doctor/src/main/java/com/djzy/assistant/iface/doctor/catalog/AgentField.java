@@ -1,0 +1,15 @@
+package com.djzy.assistant.iface.doctor.catalog;
+
+import java.lang.annotation.ElementType;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
+
+/** 给模型的字段语义；真正的约束仍由业务 DTO 的校验注解执行。 */
+@Retention(RetentionPolicy.RUNTIME)
+@Target({ElementType.RECORD_COMPONENT, ElementType.FIELD, ElementType.METHOD, ElementType.PARAMETER})
+public @interface AgentField {
+    String description();
+    String example() default "";
+    String source() default "";
+}

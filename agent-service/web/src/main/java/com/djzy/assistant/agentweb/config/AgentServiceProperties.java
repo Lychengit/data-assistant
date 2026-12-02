@@ -144,24 +144,6 @@ public class AgentServiceProperties {
      */
     private String workspaceStore = "none";
 
-    /**
-     * 技能下发开关（H-06a / DR-41）：技能内容放哪儿。
-     *
-     * <ul>
-     *   <li>{@code none}（默认）—— 不下发、也不让框架发现工作区里的技能：模型完全看不到技能，
-     *       与改造前行为一致；</li>
-     *   <li>{@code workspace} —— 每一轮把「这个用户可见的技能」的最新已发布版本同步进他的工作区
-     *       （{@code skills/} 目录），框架自带的工作区技能仓库据此把它们列给模型。</li>
-     * </ul>
-     *
-     * <p>开了它通常也要把 {@code workspace-store} 设成 {@code jdbc}：技能内容写在**工作区**里，
-     * 工作区不共享的话，多副本下「哪台机器下发过、哪台没下发过」就全看运气。
-     *
-     * <p>为什么默认关：它要读对象存储、每轮多一次网关调用与一次库查询，还得有人真的上传并发布技能
-     * 才看得出效果；关着的时候一条代价都不产生。
-     */
-    private String workspaceSkills = "none";
-
     /** 实例标识（日志文件名用）；留空则由启动时生成（主机名 + 随机后缀）。 */
     private String instanceId = "";
 
@@ -405,19 +387,6 @@ public class AgentServiceProperties {
         this.workspaceStore = workspaceStore == null ? "none" : workspaceStore;
     }
 
-    public String getWorkspaceSkills() {
-        return workspaceSkills;
-    }
-
-    public void setWorkspaceSkills(String workspaceSkills) {
-        this.workspaceSkills = workspaceSkills == null ? "none" : workspaceSkills;
-    }
-
-    /** 技能下发是否开着（{@code workspace-skills=workspace}）。 */
-    public boolean isWorkspaceSkillsEnabled() {
-        return "workspace".equalsIgnoreCase(workspaceSkills);
-    }
-
     /** 沙箱（H-05）：技能脚本要不要放到容器里跑。默认关，字段与理由见 {@link Sandbox}。 */
     private Sandbox sandbox = new Sandbox();
 
@@ -532,10 +501,10 @@ public class AgentServiceProperties {
         /**
          * 仍然读写共享库（PG）的工作区前缀：**目录边界写法、逐个枚举**，逗号分隔。
          *
-         * <p>默认只有 {@code skills/}：它是目前唯一"平台写进工作区、且必须跨实例看到同一份"的东西。
+         * <p>默认包括 {@code skills/} 和 {@code large_tool_results/}。
          * 写成单个斜杠不会匹配任何路径（框架的路由按前缀逐条比对，见台账 L-15）。
          */
-        private java.util.List<String> sharedPrefixes = new java.util.ArrayList<>(java.util.List.of("skills/"));
+        private java.util.List<String> sharedPrefixes = new java.util.ArrayList<>(java.util.List.of("skills/", "large_tool_results/"));
 
         /**
          * 沙箱开着时，是否上「跨实例执行锁」（H-11，默认 true）。
@@ -608,7 +577,7 @@ public class AgentServiceProperties {
 
         public void setSharedPrefixes(java.util.List<String> sharedPrefixes) {
             this.sharedPrefixes = (sharedPrefixes == null || sharedPrefixes.isEmpty())
-                    ? new java.util.ArrayList<>(java.util.List.of("skills/"))
+                    ? new java.util.ArrayList<>(java.util.List.of("skills/", "large_tool_results/"))
                     : new java.util.ArrayList<>(sharedPrefixes);
         }
 

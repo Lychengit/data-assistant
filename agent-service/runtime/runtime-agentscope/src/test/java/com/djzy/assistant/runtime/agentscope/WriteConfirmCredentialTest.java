@@ -3,6 +3,7 @@ package com.djzy.assistant.runtime.agentscope;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.djzy.assistant.spi.AgentRunRequest;
 import com.djzy.assistant.spi.AgentSession;
@@ -59,7 +60,7 @@ class WriteConfirmCredentialTest {
             boolean hasToolResult = messages.stream().anyMatch(message -> message.getRole() == MsgRole.TOOL);
             List<ContentBlock> content = hasToolResult
                     ? List.of(TextBlock.builder().text("好的。").build())
-                    : List.of(new ToolUseBlock("call-1", "iface_ping", Map.of("q", "1")));
+                    : List.of(new ToolUseBlock("call-1", "call_interface", input()));
             return Flux.just(ChatResponse.builder()
                     .id("resp")
                     .content(content)
@@ -81,8 +82,8 @@ class WriteConfirmCredentialTest {
         RuntimeException failure;
 
         @Override
-        public String register(String userId, String sessionId, String turnId, String summary) {
-            calls.add(new String[] {userId, sessionId, turnId, summary});
+        public String register(String userId, String sessionId, String turnId, String summary, String endpointCode) {
+            calls.add(new String[] {userId, sessionId, turnId, summary, endpointCode});
             if (failure != null) {
                 throw failure;
             }
@@ -90,18 +91,9 @@ class WriteConfirmCredentialTest {
         }
     }
 
-    private static AgentRunRequest request(ToolInvoker invoker) {
-        return AgentRunRequest.builder()
-                .userId("u-1")
-                .sessionId("s-1")
-                .requestId("r-1")
-                .tools(ToolCatalog.of(
-                        List.of(ToolSpec.read("iface_ping", "测试工具", Map.of("type", "object"), ToolCategory.IFACE))))
-                .toolInvoker(invoker == null ? invocation -> null : invoker)
-                .deadlineEpochMs(System.currentTimeMillis() + 30_000)
-                .maxIters(3)
-                .build();
-    }
+    private static Map<String, Object> input() { return Map.of("endpointCode", "test.ping", "args", Map.of("q", "1")); }
+
+    private static AgentRunRequest request(ToolInvoker invoker) { return writeRequest(invoker); }
 
     /** 写工具的请求：副作用声明成 WRITE，框架才会在执行前拦下来问用户。 */
     private static AgentRunRequest writeRequest(ToolInvoker invoker) {
@@ -110,12 +102,12 @@ class WriteConfirmCredentialTest {
                 .sessionId("s-1")
                 .requestId("r-1")
                 .tools(ToolCatalog.of(List.of(new ToolSpec(
-                        "iface_ping",
+                        "call_interface",
                         "测试写工具",
                         Map.of("type", "object"),
                         SideEffect.WRITE,
                         ToolCategory.IFACE,
-                        Set.of()))))
+                        Set.of("endpoint-write:test.ping")))))
                 .toolInvoker(invoker == null ? invocation -> null : invoker)
                 .deadlineEpochMs(System.currentTimeMillis() + 30_000)
                 .maxIters(3)
@@ -127,43 +119,9 @@ class WriteConfirmCredentialTest {
                 request -> model, new InMemoryAgentStateStore(), workspace, null, null, null, registrar);
     }
 
-    private static void runTurn(AgentscopeRuntimeAdapter runtime, AgentSession session) {
-        Flux.from(runtime.stream(session, new AgentTurn("t-1", "trace-1", "问题", List.of(), Map.of())))
-                .blockLast();
+    private static String pendingId(AgentscopeRuntimeAdapter runtime, AgentSession session) {
+        return (String) ((Map<?, ?>) runtime.snapshot(session).payload().get("confirmPrompt")).get("id");
     }
-
-    @Test
-    void 批准后登记的凭据会随续跑那一轮进入工具调用(@TempDir Path workspace) {
-        RecordingRegistrar registrar = new RecordingRegistrar();
-        registrar.next = "cid-7";
-        List<String> seen = Collections.synchronizedList(new ArrayList<>());
-        AgentscopeRuntimeAdapter runtime = adapter(workspace, registrar);
-        AgentSession session = runtime.start(request(invocation -> {
-            seen.add(invocation.confirmId());
-            return Flux.just(ToolInvocationResult.ok("结果", Map.of()));
-        }));
-
-        // 模拟框架那套 HITL：拦截到写调用、用户点了确认
-        runtime.registerPendingToolCalls(
-                session, List.of(new ToolUseBlock("call-1", "iface_ping", Map.of("q", "1"))));
-        runtime.confirm(session, new ConfirmDecision("fw-1", true, "", System.currentTimeMillis()));
-
-        assertEquals(1, registrar.calls.size(), "批准一次只登记一张凭据");
-        assertEquals("u-1", registrar.calls.get(0)[0]);
-        assertEquals("s-1", registrar.calls.get(0)[1]);
-        assertTrue(
-                registrar.calls.get(0)[3].contains("iface_ping"),
-                () -> "摘要要能看出确认的是哪个写调用，实际：" + registrar.calls.get(0)[3]);
-
-        runTurn(runtime, session);
-
-        assertEquals(
-                List.of("cid-7"),
-                seen,
-                "续跑那一轮的工具调用必须带上刚登记的凭据——不带就是「点了确认还是 403」");
-        assertNull(
-                ((AgentscopeRuntimeAdapter.AgentscopeSession) session).takeConfirmIdForTurn(),
-                "凭据是一次性的：这一轮取走之后不许再留在会话上");    }
 
     @Test
     void 登记失败的凭据_这一轮取不到(@TempDir Path workspace) {
@@ -172,9 +130,9 @@ class WriteConfirmCredentialTest {
         AgentscopeRuntimeAdapter runtime = adapter(workspace, registrar);
         AgentSession session = runtime.start(request(null));
         runtime.registerPendingToolCalls(
-                session, List.of(new ToolUseBlock("call-1", "iface_ping", Map.of("q", "1"))));
+                session, List.of(new ToolUseBlock("call-1", "call_interface", input())));
 
-        runtime.confirm(session, new ConfirmDecision("fw-1", true, "", System.currentTimeMillis()));
+        runtime.confirm(session, new ConfirmDecision(pendingId(runtime, session), true, "", System.currentTimeMillis()));
 
         assertNull(
                 ((AgentscopeRuntimeAdapter.AgentscopeSession) session).takeConfirmIdForTurn(),
@@ -187,9 +145,9 @@ class WriteConfirmCredentialTest {
         AgentscopeRuntimeAdapter runtime = adapter(workspace, registrar);
         AgentSession session = runtime.start(request(null));
         runtime.registerPendingToolCalls(
-                session, List.of(new ToolUseBlock("call-1", "iface_ping", Map.of("q", "1"))));
+                session, List.of(new ToolUseBlock("call-1", "call_interface", input())));
 
-        runtime.confirm(session, new ConfirmDecision("fw-1", false, "", System.currentTimeMillis()));
+        runtime.confirm(session, new ConfirmDecision(pendingId(runtime, session), false, "", System.currentTimeMillis()));
 
         assertEquals(0, registrar.calls.size(), "用户拒绝还敢登记凭据 = 给写操作开后门");
         assertNull(((AgentscopeRuntimeAdapter.AgentscopeSession) session).takeConfirmIdForTurn());
@@ -200,15 +158,16 @@ class WriteConfirmCredentialTest {
      * **续跑那一轮的工具调用带着凭据**。这四步缺任何一步，用户看到的就是「点了确认还是没权限」。
      */
     @Test
-    void 写工具从拦下到批准续跑_凭据跟着续跑那一轮走(@TempDir Path workspace) {
+    void 写工具从拦下到批准续跑_凭据跟着续跑那一轮走(@TempDir Path workspace) throws Exception {
         RecordingRegistrar registrar = new RecordingRegistrar();
         registrar.next = "cid-9";
         List<String> seen = Collections.synchronizedList(new ArrayList<>());
         AgentscopeRuntimeAdapter runtime = adapter(workspace, registrar);
-        AgentSession session = runtime.start(writeRequest(invocation -> {
+        AgentRunRequest runRequest = writeRequest(invocation -> {
             seen.add(invocation.confirmId());
             return Flux.just(ToolInvocationResult.ok("已上传", Map.of()));
-        }));
+        });
+        AgentSession session = runtime.start(runRequest);
 
         // 第一轮：框架应当拦下写调用、发确认事件，且**不执行**工具
         List<com.djzy.assistant.spi.AgentEvent> first = Flux.from(runtime.stream(
@@ -217,12 +176,22 @@ class WriteConfirmCredentialTest {
                 .block();
         long confirms = first.stream().filter(e -> e.type() == AgentEventType.AWAITING_CONFIRM).count();
         assertEquals(1, confirms, "写调用必须产生且只产生一次确认请求");
+        assertTrue(first.stream().filter(e -> e.type() == AgentEventType.AWAITING_CONFIRM)
+                .anyMatch(e -> String.valueOf(e.payload().get("summary")).contains("\"q\":\"1\"")),
+                "确认卡必须展示用户将要批准的参数");
         assertTrue(seen.isEmpty(), "用户还没确认，工具就不该被执行");
 
         assertEquals(0, registrar.calls.size(), "用户还没点确认，平台就不该登记凭据");
 
+        // 模拟丢失本机句柄后，从共享状态和平台快照重新接上。
+        var snapshot = runtime.snapshot(session);
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        @SuppressWarnings("unchecked")
+        Map<String, Object> payload = mapper.readValue(mapper.writeValueAsBytes(snapshot.payload()), Map.class);
+        session = runtime.resume("s-1", new com.djzy.assistant.spi.Snapshot(snapshot.runtimeId(),
+                snapshot.runtimeVersion(), snapshot.sessionId(), snapshot.createdAtEpochMs(), payload), runRequest);
         // 用户点确认
-        runtime.confirm(session, new ConfirmDecision("fw-1", true, "", System.currentTimeMillis()));
+        runtime.confirm(session, new ConfirmDecision(pendingId(runtime, session), true, "", System.currentTimeMillis()));
         assertEquals(1, registrar.calls.size(), "被拦下的调用要记在会话上，否则用户点确认时平台不知道该确认哪一次调用");
 
         // 续跑：这一次工具真的执行，并且带着刚登记的凭据
@@ -256,8 +225,35 @@ class WriteConfirmCredentialTest {
         AgentscopeRuntimeAdapter runtime = adapter(workspace, registrar);
         AgentSession session = runtime.start(request(null));
 
-        runtime.confirm(session, new ConfirmDecision("fw-1", true, "", System.currentTimeMillis()));
+        assertThrows(com.djzy.assistant.spi.InvalidConfirmationException.class,
+                () -> runtime.confirm(session, new ConfirmDecision("fw-1", true, "", System.currentTimeMillis())));
 
         assertEquals(0, registrar.calls.size(), "没有待确认的东西还登记凭据 = 凭据会落到不相干的调用上");
+    }
+
+    @Test
+    void 挂起快照可恢复确认并拒绝错误编号(@TempDir Path workspace) {
+        RecordingRegistrar registrar = new RecordingRegistrar();
+        AgentscopeRuntimeAdapter runtime = adapter(workspace, registrar);
+        AgentRunRequest req = writeRequest(null);
+        AgentSession original = runtime.start(req);
+        runtime.registerPendingToolCalls(original, List.of(new ToolUseBlock("call-1", "call_interface", input())));
+        String id = pendingId(runtime, original);
+        AgentSession restored = runtime.resume("s-1", runtime.snapshot(original), req);
+        assertThrows(com.djzy.assistant.spi.InvalidConfirmationException.class,
+                () -> runtime.confirm(restored, ConfirmDecision.approve("wrong", "")));
+        assertTrue(registrar.calls.isEmpty());
+        runtime.confirm(restored, ConfirmDecision.approve(id, ""));
+        assertEquals(1, registrar.calls.size());
+        assertThrows(com.djzy.assistant.spi.InvalidConfirmationException.class,
+                () -> runtime.confirm(restored, ConfirmDecision.approve(id, "")));
+    }
+
+    @Test
+    void 文件参数可以进入确认流程(@TempDir Path workspace) {
+        var runtime = adapter(workspace, new RecordingRegistrar());
+        AgentSession session = runtime.start(writeRequest(null));
+        runtime.registerPendingToolCalls(session, List.of(new ToolUseBlock("c", "call_interface", Map.of("endpointCode", "test.ping", "args", Map.of("sandbox_path", "/tmp/a")))));
+        assertTrue(pendingId(runtime, session) != null);
     }
 }

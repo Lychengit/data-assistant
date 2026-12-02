@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -113,4 +114,49 @@ class LocalFileObjectStorageTest {
         assertEquals(Optional.empty(), storage.presignedGetUrl("a/b.bin", java.time.Duration.ofMinutes(5)));
         assertEquals(Optional.empty(), storage.presignedGetUrl("nothing/here.bin", null));
     }
+
+    @Test
+    void 流式写入校验长度且不覆盖已有对象() throws IOException {
+        ObjectStorage storage = new LocalFileObjectStorage(新工作目录("stream-" + java.util.UUID.randomUUID()));
+        byte[] original = bytes("first");
+        assertTrue(storage.putStreamIfAbsent("files/x", new ByteArrayInputStream(original), original.length));
+        assertFalse(storage.putStreamIfAbsent("files/x", new ByteArrayInputStream(bytes("other")), 5));
+        try (var input = storage.openStream("files/x").orElseThrow()) {
+            assertArrayEquals(original, input.readAllBytes());
+        }
+        assertThrows(ObjectStorage.UnavailableException.class,
+                () -> storage.putStreamIfAbsent("files/short", new ByteArrayInputStream(original), 6));
+        assertThrows(ObjectStorage.UnavailableException.class,
+                () -> storage.putStreamIfAbsent("files/long", new ByteArrayInputStream(original), 4));
+        assertFalse(storage.exists("files/short"));
+        assertFalse(storage.exists("files/long"));
+        assertEquals(List.of("files/x"), storage.list(""));
+        assertThrows(IllegalArgumentException.class, () -> storage.openStream(".assistant-upload-staging/x"));
+    }
+
+    @Test
+    void 并发流式写入相同键只有一次成功() throws Exception {
+        ObjectStorage storage = new LocalFileObjectStorage(新工作目录("stream-race-" + java.util.UUID.randomUUID()));
+        var start = new java.util.concurrent.CountDownLatch(1);
+        try (var executor = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var a = executor.submit(() -> { start.await(); return storage.putStreamIfAbsent("same", new ByteArrayInputStream(bytes("a")), 1); });
+            var b = executor.submit(() -> { start.await(); return storage.putStreamIfAbsent("same", new ByteArrayInputStream(bytes("b")), 1); });
+            start.countDown();
+            assertEquals(1, (a.get() ? 1 : 0) + (b.get() ? 1 : 0));
+            assertTrue(List.of("a", "b").contains(new String(storage.get("same").orElseThrow(), StandardCharsets.UTF_8)));
+        }
+    }
+
+    @Test
+    void 字节写入与流式写入并发不能互相覆盖() throws Exception {
+        ObjectStorage storage = new LocalFileObjectStorage(新工作目录("mixed-race-" + java.util.UUID.randomUUID()));
+        var start = new java.util.concurrent.CountDownLatch(1);
+        try (var executor = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var a = executor.submit(() -> { start.await(); return storage.putIfAbsent("same", bytes("a")); });
+            var b = executor.submit(() -> { start.await(); return storage.putStreamIfAbsent("same", new ByteArrayInputStream(bytes("b")), 1); });
+            start.countDown();
+            assertEquals(1, (a.get() ? 1 : 0) + (b.get() ? 1 : 0));
+        }
+    }
+
 }

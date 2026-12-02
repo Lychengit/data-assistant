@@ -19,13 +19,12 @@ import java.util.List;
  * <p><b>开着的时候会发生什么</b>（四件事，缺一不可）：
  * <ol>
  *   <li><b>容器变成 agent 的主文件系统</b>：命令与临时文件都在容器里，模型跑脚本不再碰宿主机；</li>
- *   <li><b>共享的那些工作区前缀照旧走共享库</b>（默认 {@code skills/}，见 {@link #sharedPrefixes}）：
+ *   <li><b>共享的那些工作区前缀照旧走共享库</b>（默认 {@code skills/} 和 {@code large_tool_results/}，见 {@link #sharedPrefixes}）：
  *       容器只是执行场所，技能正文这类**要跨实例看到同一份**的内容仍然在共享库里，由路由分流；</li>
  *   <li><b>技能被投影进容器</b>（H-06b，见 {@link #toProjectingFilesystemSpec()}）：路由让模型**读**得到
  *       技能，投影让容器**跑**得动技能里的脚本——框架的提示词已经把技能目录写成了容器里的路径
  *       （{@code /workspace/skills/<技能>}），容器里就必须真有这份文件，否则模型会照着一个不存在的路径去跑脚本；</li>
- *   <li><b>壳工具被放行</b>：沙箱里没有壳就等于白开（这是开关打开后唯一故意偏离 ADR-31 基线的地方，
- *       所以它必须是显式打开的，见 {@link #enabled()}）。</li>
+ *   <li><b>通用壳工具不向模型开放</b>：技能脚本通过平台受控工具执行。</li>
  * </ol>
  *
  * <p><b>还有一件不在这四件事里、但开着沙箱就默认打开的东西</b>：<b>跨实例执行锁</b>（H-11，见 {@link #executionGuard}）。
@@ -42,7 +41,7 @@ import java.util.List;
  * @param memoryBytes 单容器内存上限（字节）；null = 不限制
  * @param cpuCount 单容器 CPU 上限；null = 不限制
  * @param network 容器接入的网络名；null/空 = 框架使用 --network=none
- * @param sharedPrefixes 继续走共享库的工作区前缀（目录边界写法，默认只路由 {@code skills/}）
+ * @param sharedPrefixes 继续走共享库的工作区前缀（目录边界写法）
  * @param executionGuard 跨实例执行锁（H-11）：同一个用户同时只允许一轮在容器里跑；
  *     {@code null} = 不锁（框架默认的 noop）。关着沙箱时一律为 null，见下方归一化
  */
@@ -65,11 +64,9 @@ public record SandboxSettings(
     /**
      * 默认要路由回共享库的前缀。
      *
-     * <p>只有 {@code skills/} 一项，因为它是目前**唯一**平台会写进工作区、且必须跨实例看到同一份的东西
-     * （H-06a 的技能下发）。以后有别的共享内容（知识库、约定文件）时在这里加一行即可——
-     * 但必须是**目录边界**写法（带结尾斜杠），否则会连 {@code skillsX/} 这种同前缀目录一起吞掉。
+     * <p>前缀必须使用目录边界写法（带结尾斜杠）。大结果路径接入路由不代表转存功能已启用。
      */
-    public static final List<String> DEFAULT_SHARED_PREFIXES = List.of("skills/");
+    public static final List<String> DEFAULT_SHARED_PREFIXES = List.of("skills/", "large_tool_results/");
 
     private static final SandboxSettings OFF = new SandboxSettings(
             false, DEFAULT_IMAGE, DEFAULT_WORKSPACE_ROOT, null, null, null, DEFAULT_SHARED_PREFIXES, null);

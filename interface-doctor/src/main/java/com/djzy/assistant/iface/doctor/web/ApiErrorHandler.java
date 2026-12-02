@@ -2,6 +2,7 @@ package com.djzy.assistant.iface.doctor.web;
 
 import com.djzy.assistant.common.error.UnifiedErrors;
 import com.djzy.assistant.iface.doctor.service.WriteConfirmationRequiredException;
+import com.djzy.assistant.iface.doctor.service.EndpointIdentityMismatchException;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -24,6 +25,11 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 public class ApiErrorHandler {
 
     private static final Logger log = LoggerFactory.getLogger(ApiErrorHandler.class);
+
+    @ExceptionHandler(EndpointIdentityMismatchException.class)
+    public ResponseEntity<Map<String, String>> endpointMismatch(EndpointIdentityMismatchException e) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", UnifiedErrors.SERVICE_UNAVAILABLE));
+    }
 
     /** I2：写操作缺少确认凭据 → 403（W1，§19.9）。 */
     @ExceptionHandler(WriteConfirmationRequiredException.class)

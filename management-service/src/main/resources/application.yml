@@ -4,6 +4,10 @@ server:
 spring:
   application:
     name: management-service
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 6MB
   datasource:
     # 平台元数据出口直连 PG（§18.4.6）；生产应使用只读账号做查询、单独账号做配置变更。
     url: ${MANAGEMENT_DB_URL:jdbc:postgresql://postgres:5432/doctor_assistant}

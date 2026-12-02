@@ -41,8 +41,8 @@ const skills = ref<SkillSummary[]>([]);
 const apis = ref<ApiRegistration[]>([]);
 const skillGrants = ref<RoleSkillGrant[]>([]);
 const apiGrants = ref<RoleApiGrant[]>([]);
-/** 技能绑定并已审核的接口（`skill_api`），形如 `interface-doctor POST /doctor/list`；键是技能编码 */
-const boundRoutes = ref<Record<string, string[]>>({});
+/** 技能绑定并已审核的接口（`skill_api`），形如 `doctor.list`；键是技能编码 */
+const boundEndpointCodes = ref<Record<string, string[]>>({});
 /** 正在提交的那一行（`skill:xxx` / `api:3`）：只禁用这一行，别把整页锁住 */
 const busy = ref<string | null>(null);
 const message = ref<string | null>(null);
@@ -55,8 +55,8 @@ function skillGrant(skillCode: string): RoleSkillGrant | undefined {
   return skillGrants.value.find((grant) => grant.skillCode === skillCode);
 }
 
-function apiGrant(apiId: number | undefined): RoleApiGrant | undefined {
-  return apiId === undefined ? undefined : apiGrants.value.find((grant) => grant.apiId === apiId);
+function apiGrant(endpointCode: string | null | undefined): RoleApiGrant | undefined {
+  return endpointCode ? apiGrants.value.find((grant) => grant.endpointCode === endpointCode) : undefined;
 }
 
 async function loadCatalog(): Promise<void> {
@@ -70,8 +70,8 @@ async function loadCatalog(): Promise<void> {
     // 绑定接口是「配了技能就顺带拿到哪些接口」的唯一事实，必须取回来——否则管理员配之前看不到它会带来什么，
     // 只能靠猜（这也正是"要不要再逐个接口授一遍"这个疑问的来源）。
     const details = await Promise.all(skills.value.map((skill) => skillDetail(skill.skillCode)));
-    boundRoutes.value = Object.fromEntries(
-      skills.value.map((skill, index) => [skill.skillCode, details[index].boundRoutes ?? []])
+    boundEndpointCodes.value = Object.fromEntries(
+      skills.value.map((skill, index) => [skill.skillCode, details[index].boundEndpointCodes ?? []])
     );
   } catch (e) {
     error.value = text(e);
@@ -117,18 +117,18 @@ async function toggleSkill(skill: SkillSummary, event: Event): Promise<void> {
 async function toggleApi(api: ApiRegistration, event: Event): Promise<void> {
   const input = event.target as HTMLInputElement;
   const wanted = input.checked;
-  if (api.id === undefined) {
+  if (!api.endpointCode) {
     input.checked = false;
-    error.value = "这条接口没有 id，先保存接口注册再授权";
+    error.value = "这条接口尚无接口编码，不能授权";
     return;
   }
-  await toggle(`api:${api.id}`, input, wanted, async () => {
+  await toggle(`api:${api.endpointCode}`, input, wanted, async () => {
     if (wanted) {
-      await upsertRoleApi(roleCode.value, api.id as number);
-      message.value = `已授权：${roleCode.value} 可调 ${api.httpMethod} ${api.httpPath}`;
+      await upsertRoleApi(roleCode.value, api.endpointCode as string);
+      message.value = `已授权：${roleCode.value} 可调 ${api.endpointCode}`;
     } else {
-      await revokeRoleApi(roleCode.value, api.id as number);
-      message.value = `已撤销：${roleCode.value} 不再可调 ${api.httpMethod} ${api.httpPath}`;
+      await revokeRoleApi(roleCode.value, api.endpointCode as string);
+      message.value = `已撤销：${roleCode.value} 不再可调 ${api.endpointCode}`;
     }
   });
 }
@@ -153,17 +153,17 @@ async function toggle(key: string, input: HTMLInputElement, wanted: boolean, wri
 }
 
 function label(api: ApiRegistration): string {
-  return `${api.httpMethod} ${api.httpPath}`;
+  return `${api.endpointCode}`;
 }
 
 /** 这个技能绑定并已审核的接口。 */
 function routesOf(skillCode: string): string[] {
-  return boundRoutes.value[skillCode] ?? [];
+  return boundEndpointCodes.value[skillCode] ?? [];
 }
 
-/** 接口的三元组标识：与 `skill_api` 里存的那串一模一样（服务名 + 大写方法 + 路径）。 */
+/** 技能绑定使用接口编码。 */
 function routeOf(api: ApiRegistration): string {
-  return `${api.service} ${api.httpMethod.toUpperCase()} ${api.httpPath}`;
+  return api.endpointCode ?? "";
 }
 
 /**
@@ -172,7 +172,7 @@ function routeOf(api: ApiRegistration): string {
  */
 function routesLabel(skillCode: string): string {
   const routes = routesOf(skillCode);
-  return routes.length ? routes.map((route) => route.split(" ").slice(1).join(" ")).join("；") : "无";
+  return routes.length ? routes.join("；") : "无";
 }
 
 /**
@@ -191,7 +191,7 @@ function editBindings(skillCode: string): void {
  */
 function apiSource(api: ApiRegistration): string {
   const bySkills = skillsBringing(api);
-  const direct = apiGrant(api.id) !== undefined;
+  const direct = apiGrant(api.endpointCode) !== undefined;
   if (bySkills.length && direct) return `技能（${bySkills.join("、")}）+ 直配`;
   if (bySkills.length) return `技能（${bySkills.join("、")}）`;
   return direct ? "仅直配" : "无";
@@ -301,16 +301,16 @@ onMounted(async () => {
         <thead>
           <tr>
             <th>接口</th>
-            <th>名称</th>
+            <th>业务服务</th>
             <th>注册状态</th>
             <th>实际来源</th>
             <th>可调</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="api in apis" :key="api.id ?? label(api)">
+          <tr v-for="api in apis" :key="api.endpointCode">
             <td class="mono">{{ label(api) }}</td>
-            <td>{{ api.name }}</td>
+            <td>{{ api.service }}</td>
             <td>
               <span class="tag" :class="api.enabled ? 'ok' : 'danger'">{{ api.enabled ? "enabled" : "disabled" }}</span>
             </td>
@@ -319,15 +319,15 @@ onMounted(async () => {
               <label class="row check">
                 <input
                   type="checkbox"
-                  :checked="apiGrant(api.id) !== undefined"
-                  :disabled="busy === `api:${api.id}`"
+                  :checked="apiGrant(api.endpointCode) !== undefined"
+                  :disabled="busy === `api:${api.endpointCode}`"
                   @change="toggleApi(api, $event)"
                 />
               </label>
             </td>
           </tr>
           <tr v-if="!apis.length">
-            <td colspan="5" class="muted">还没有已注册的接口（先去「接口注册 M4」登记）。</td>
+            <td colspan="5" class="muted">暂无由业务服务登记的接口。</td>
           </tr>
         </tbody>
       </table>

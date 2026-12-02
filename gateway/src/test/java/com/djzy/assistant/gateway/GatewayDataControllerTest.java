@@ -44,11 +44,11 @@ import org.springframework.context.annotation.Import;
             "gateway.rate-limit-store=memory",
             "spring.autoconfigure.exclude=org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration"
         })
-@Import({GatewayTestSupport.Fakes.class, GatewayTestSupport.RecordingDownstream.class})
+@Import({GatewayTestSupport.Fakes.class, GatewayTestSupport.RecordingDownstream.class, GatewayTestSupport.LegacyCatalogFake.class})
 class GatewayDataControllerTest {
 
-    private static final String CALL_PATH = "/v1/gateway/api-call";
-    private static final String CAPABILITIES_PATH = "/v1/permission/capabilities";
+    private static final String CALL_PATH = "/v1/gateway/endpoint-call";
+    private static final String CAPABILITIES_PATH = "/v1/permission/catalog";
 
     @LocalServerPort
     private int port;
@@ -62,6 +62,9 @@ class GatewayDataControllerTest {
     @Autowired
     private GatewayTestSupport.InMemoryConfirmStore confirmStore;
 
+    @Autowired
+    private GatewayTestSupport.RecordingCatalog serviceCatalog;
+
     private String baseUrl;
 
     @BeforeEach
@@ -69,6 +72,10 @@ class GatewayDataControllerTest {
         baseUrl = "http://localhost:" + port;
         downstream.clear();
         auditWriter.clear();
+        serviceCatalog.mismatch = false;
+        serviceCatalog.unavailable = false;
+        serviceCatalog.schemaOverride = null;
+        serviceCatalog.version = "a".repeat(64);
     }
 
     /**
@@ -108,8 +115,10 @@ class GatewayDataControllerTest {
         // 身份由网关推导后塞进信封，调用方说了不算（§20.1.6-5）
         assertEquals(ALICE, call.caller().userId());
         assertEquals("req-1", call.caller().requestId());
+        assertEquals("doctor.performance", call.caller().endpointCode());
+        assertEquals("a".repeat(64), call.caller().metadataVersion());
         assertEquals("2026-08", call.args().get("month"));
-        assertEquals(PermissionDecision.ALLOW, auditWriter.lastFor(ROUTE_PERFORMANCE).orElseThrow().decision());
+        assertEquals(PermissionDecision.ALLOW, auditWriter.lastFor("doctor.performance").orElseThrow().decision());
     }
 
     @Test
@@ -177,12 +186,11 @@ class GatewayDataControllerTest {
         GatewayTestSupport.HttpResult response =
                 GatewayTestSupport.signedPost(baseUrl, CALL_PATH, body, GatewayTestSupport.jwtFor(BOB));
 
-        assertEquals(403, response.status());
-        assertTrue(response.body().contains(UnifiedErrors.FORBIDDEN));
+        assertEquals(404, response.status());
         assertTrue(downstream.calls().isEmpty());
         assertEquals(
-                "API_NOT_IN_USER_UNION",
-                auditWriter.lastFor(ROUTE_PERFORMANCE).orElseThrow().reason());
+                "ENDPOINT_NOT_FOUND_OR_FORBIDDEN",
+                auditWriter.lastFor("doctor.performance").orElseThrow().reason());
     }
 
     @Test
@@ -215,7 +223,7 @@ class GatewayDataControllerTest {
                 GatewayTestSupport.signedPost(baseUrl, CALL_PATH, withoutConfirm, GatewayTestSupport.jwtFor(BOB));
 
         assertEquals(403, denied.status());
-        assertEquals("CONFIRM_REQUIRED", auditWriter.lastFor(ROUTE_EXPORT).orElseThrow().reason());
+        assertEquals("CONFIRM_REQUIRED", auditWriter.lastFor("report.export").orElseThrow().reason());
 
         confirmStore.put("c-1", BOB);
         String withConfirm = GatewayTestSupport.callBody(PATH_EXPORT, "req-10", null, "c-1", Map.of());
@@ -230,27 +238,66 @@ class GatewayDataControllerTest {
     }
 
     @Test
-    void capabilitiesAreDerivedFromTokenOnly() {
-        GatewayTestSupport.HttpResult response = GatewayTestSupport.signedGet(
-                baseUrl, CAPABILITIES_PATH, GatewayTestSupport.jwtFor(ALICE));
+    void 未授权写请求不能消耗用户的确认凭据() {
+        confirmStore.put("c-denied", ALICE);
+        String body = GatewayTestSupport.callBody(PATH_EXPORT, "req-denied-write", null, "c-denied", Map.of());
+        GatewayTestSupport.HttpResult denied = GatewayTestSupport.signedPost(
+                baseUrl, CALL_PATH, body, GatewayTestSupport.jwtFor(ALICE));
+        assertEquals(404, denied.status());
+        assertEquals("ENDPOINT_NOT_FOUND_OR_FORBIDDEN", auditWriter.lastFor("report.export").orElseThrow().reason());
+        assertTrue(downstream.calls().isEmpty());
+        assertTrue(confirmStore.consume("c-denied", ALICE), "未授权请求不能消费确认凭据");
+    }
 
+    @Test
+    void 其他会话不能使用确认凭据() {
+        confirmStore.put("c-session", BOB);
+        String body = GatewayTestSupport.callBody(PATH_EXPORT, "req-session", null, "c-session", Map.of());
+        String anotherSession = body.replace("\"sessionId\":\"s-1\"", "\"sessionId\":\"s-2\"");
+        assertEquals(403, GatewayTestSupport.signedPost(baseUrl, CALL_PATH, anotherSession, GatewayTestSupport.jwtFor(BOB)).status());
+        assertTrue(downstream.calls().isEmpty());
+        assertEquals(200, GatewayTestSupport.signedPost(baseUrl, CALL_PATH, body, GatewayTestSupport.jwtFor(BOB)).status());
+    }
+
+    @Test
+    void 读写类型与代码不一致时拒绝且不消耗确认() {
+        serviceCatalog.mismatch = true;
+        confirmStore.put("c-kind-mismatch", BOB);
+        String body = GatewayTestSupport.callBody(PATH_EXPORT, "req-kind-mismatch", null, "c-kind-mismatch", Map.of());
+        GatewayTestSupport.HttpResult denied = GatewayTestSupport.signedPost(
+                baseUrl, CALL_PATH, body, GatewayTestSupport.jwtFor(BOB));
+        assertEquals(503, denied.status());
+        assertEquals("ENDPOINT_CATALOG_UNAVAILABLE", auditWriter.lastFor("report.export").orElseThrow().reason());
+        assertTrue(downstream.calls().isEmpty());
+        assertTrue(confirmStore.consume("c-kind-mismatch", BOB));
+    }
+
+    @Test
+    void catalogIsDerivedFromTokenAndOmitsDetails() {
+        var response = GatewayTestSupport.signedGet(baseUrl, CAPABILITIES_PATH, GatewayTestSupport.jwtFor(ALICE));
         assertEquals(200, response.status());
         assertTrue(response.body().contains("perf_report"));
-        assertTrue(response.body().contains(PATH_PERFORMANCE));
-        assertTrue(response.body().contains(PATH_LIST));
-        // 入参契约必须跟着下发：agent-service 拿它当工具 schema（§4.8）。
-        // 少了它模型只能猜参数名，表现为「接口看得见、却一个都调不通」。
-        assertTrue(response.body().contains("\"paramSchema\""));
-        assertTrue(response.body().contains("\"month\""));
-        assertTrue(response.body().contains("医生绩效"));
-        // 场景与返回字段契约也必须跟着下发（§4.8 节点 A）：模型靠「什么时候用」选接口、
-        // 靠「有哪些字段」避免编字段名。少了这两项，接口一多就会选错、字段名写错。
-        assertTrue(response.body().contains("\"scenario\""));
-        assertTrue(response.body().contains("\"resultSchema\""));
-        assertTrue(response.body().contains("医生排名或明细时用这个接口"));
+        assertTrue(response.body().contains("doctor.performance"));
+        assertFalse(response.body().contains("paramSchema"));
+        assertFalse(response.body().contains("httpPath"));
+        assertEquals(401, GatewayTestSupport.signedGet(baseUrl, CAPABILITIES_PATH, null).status());
+    }
 
-        GatewayTestSupport.HttpResult unauthenticated =
-                GatewayTestSupport.signedGet(baseUrl, CAPABILITIES_PATH, null);
-        assertEquals(401, unauthenticated.status());
+    @Test
+    void unavailableCatalogIsNotReplacedByDatabaseMetadata() {
+        serviceCatalog.unavailable = true;
+        var response = GatewayTestSupport.signedGet(baseUrl, CAPABILITIES_PATH, GatewayTestSupport.jwtFor(ALICE));
+        assertEquals(503, response.status());
+        assertFalse(response.body().contains("paramSchema"));
+    }
+
+    @Test
+    void 旧网关入口已移除且不会转发请求() {
+        String body = GatewayTestSupport.callBody(PATH_PERFORMANCE, "req-old", null, null, Map.of());
+        assertEquals(404, GatewayTestSupport.signedPost(baseUrl, "/v1/gateway/api-call", body,
+                GatewayTestSupport.jwtFor(ALICE)).status());
+        assertEquals(404, GatewayTestSupport.signedGet(baseUrl, "/v1/permission/capabilities",
+                GatewayTestSupport.jwtFor(ALICE)).status());
+        assertTrue(downstream.calls().isEmpty());
     }
 }

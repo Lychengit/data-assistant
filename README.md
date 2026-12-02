@@ -3,18 +3,20 @@
 设计依据为本仓库的 `doc/医生数据智能助理-系统设计规格说明书-harness-v1.0.md`；其中目标设计与当前实现的区别见文首说明。
 本仓库已实现对话、接口授权、服务间验签、审计、管理后台及演示业务接口等骨架能力。数据范围过滤尚未实现，真实业务接口与数据接入仍待完成；规格书包含目标设计，实际能力以代码和本文现状为准。
 
+> 2026-12-01：旧版 ZIP 技能包上传、评审与工作区下发已移除，下文此前的 H-06 技能包及旧脚本演示说明属于历史记录。新技能使用数据库草稿和发布；新的 PY/ZIP 脚本附件仍待实现。历史技能包数据未自动删除，但不再参与技能授权。部署新代码前需先执行 V21、V22 数据库迁移。
+
 ## 模块地图
 
 | 模块 | 对应规格 | 职责 |
 |--|--|--|
-| `common/platform` | §4.2 / §4.3 / §4.5 / §4.7 / §6 / §19 | 纯 Java 领域件：权限判定 `AuthorizationService`、**接口身份三元组 `ApiRoute`**、签名 `ServiceSigner`/`ServiceVerifier`、JWT（HS256，≤15min）、内部信封 `ApiEnvelope`/`ApiResult`、数字台账与算式复算、append-only 事件日志 |
+| `common/platform` | §4.2 / §4.3 / §4.5 / §4.7 / §6 / §19 | 纯 Java 领域件：权限判定 `AuthorizationService`、**内部执行路由 `ApiRoute`**、签名 `ServiceSigner`/`ServiceVerifier`、JWT（HS256，≤15min）、内部信封 `ApiEnvelope`/`ApiResult`、数字台账与算式复算、append-only 事件日志 |
 | `common/persistence` | §0.3-4 / §19.5 / §19.6 / §20.4 | PG/Redis 端口实现：权限读取、`permission_audit`、`data_access_audit`（I6）、`sys_api` 注册表、用户状态、Redis nonce、一次性确认、**事件落库通道两套实现**（`PgOutboxEventBus` 与 `RedisStreamEventQueue`，同一个 `EventQueue` 端口）、事件事实表写入（`JdbcAgentEventFactWriter`） |
 | `common/web` | §20.1.4 | 服务间验签过滤器 `SignatureVerificationFilter`（G1 / I1 唯一实现）、请求体缓存、验签失败审计 |
 | `agent-service/core` | §4.8 / §9 / §10 | agent 流水线与工具闸门（配额、重复调用、节点 E 前置）、SSE 投影、（运行时由 SPI 注入） |
 | `agent-service/runtime/*` | ADR-31 / ADR-32 | `runtime-noop`（测试替身）与 `runtime-agentscope`（AgentScope 2.0.3 适配） |
 | `agent-service/web` | §18.4.1 / §12 / §19.4 / §19.5 / §19.9 | agent 对外 Web 层：会话与轮次 API、**一次进入场券**、`GET /v1/agent/chat/stream`（SSE）、**HITL 挂起/确认/续跑**、轮次限速、append-only 事件日志（审计与事实表来源）与运行态落 PG（**会话状态权威**） |
-| `interface-doctor` | §18.4.5 / §4.8 / §4.7 | 医生域接口服务：**一个接口一个端点、各自写自己的 SQL**；I1 验签 → I2 只用网关下发的 `userId`（范围由接口自己推导）→ I3 参数与口径校验 → I4 行过滤/列投影 → I5 参数化执行 + 溯源 → I6 直写审计（`RegisteredApiAspect` 切面，接口代码零审计）。启动自检「代码里的路由 ↔ `sys_api` 注册表」，不一致拒绝启动 |
-| `management-service` | §18.4.6 / §19.4 / §20.4 / §20.7 | 管理后台：M1 登录（JWT ≤15min + 一次性 refresh）、M2 角色/接口授权、M3 技能包、M4 接口注册、M5 口径字典、M6 审计/回放/监控。平台元数据与审计读走**独立只读出口**，不套范围过滤 |
+| `interface-doctor` | §18.4.5 / §4.8 / §4.7 | 医生域演示接口：接口各自实现 SQL，网关验签后下发用户身份；路由、注解和 DTO 生成接口目录，新编码自动登记但不自动授权。演示接口尚未按用户过滤数据；真实业务接口需自行推导范围 |
+| `management-service` | §18.4.6 / §19.4 / §20.4 / §20.7 | 管理后台：登录、角色与接口授权、技能草稿与发布、接口启停、口径字典和审计。平台元数据与审计读走**独立只读出口** |
 | `management-service`（模型供应商） | ADR-14 / §20.1.6 / §20.7 | 模型供应商配置：`sys_llm_provider` 存**密文**（AES-GCM，KEK 由环境注入），页面只回显 `keyHint`；同一时刻至多一个生效（服务层切换 + 部分唯一索引兜底）；每次变更写 `config_audit` |
 | `web/`（前端） | §14-11 / §18.4.6 | Vue 3 + Vite + TS 单页：登录页、对话页（步骤卡/文件卡/确认按钮/澄清选项）、管理页 M2–M6。**前端只做展示**，判定仍在网关 |
 | `deploy/` | §13 / §16 / §20.8 | `migrations/`（Flyway V1–V18）、**`local-windows/`（本机原生安装：MinIO + 建库脚本，见其 README）**、`docker-compose.yml`（CI / 生产参考）、OTel / Prometheus 配置 |
@@ -22,9 +24,7 @@
 ## 硬约束（改代码前先读）
 - **判定单点**：只有网关推导身份；接口服务验签后**直接使用**网关下发的 `userId`，不重解析身份、不查权限库、
   不回查网关（§19.7 / §20.1.6-6）。网关**不接受**调用方自带的 userId / 角色 / 范围。
-- **接口身份是三元组**：`(service, http_method, http_path)`，模型侧工具名由路径派生（`/doctor/performance` →
-  `iface_doctor_performance`）。三元组每一项都能从代码里读出来，所以「注册表与代码不一致」是**启动失败**，
-  不是运行期静默 404（§4.7）。
+- **接口身份正迁移到编码**：`endpointCode` 来自接口注解，Agent 读写调用已按编码选择和执行；旧三元组 HTTP 入口已移除，授权表内部使用数字主键，迁移尚未完成。
 - **多角色并集**：可调接口取各角色**并集**；一条授权都没有 → 403，绝不退化成「全部」（§19.1）。
 - **范围不做配置管理**：`role_api` 只回答「能不能调」；能看多大范围由接口服务基于可信登录用户身份和业务代码自行推导，
   过滤写在各接口自己的 SQL 里、值一律走占位符（§4.3 L2 / §19.1）。**这条目前是 TODO**：范围过滤还没接，
@@ -36,12 +36,12 @@
   **审计读本身也要留一条审计**（`audit_read_audit`），且只有 `admin` 能进。
 - **配置变更必留痕**：M2/M3/M4/M5 的每次改动与业务变更加同一个事务写 `config_audit`，带 `before/after`，审计写失败则变更回滚（§20.7）。
 - **骨架期信任边界**：进程内不写入/不改写任何权限相关状态；密钥只在环境变量 / secret 注入，缺失即**拒绝启动**（§20.1.5）。
-- **技能包不可变**：技能包按内容哈希寻址，同内容重复上传不产生第二版；只有一个「最新版本」，**不做版本并存、不做回滚**（§19.2）。
+- **技能发布快照**：草稿与已发布内容分开，发布使用草稿版本校验，接口绑定由管理员选择。
 - **两条链各有各的权威**：**会话正文**（用户问了什么、agent 答了什么）权威是框架的 `AgentState`（落 PG，见 §19.5）；
   **事件日志**是**审计与事实表**这条链的来源——本地 append-only 日志先落盘，队列只当**落库通道**——at-least-once、按 `event_id` 幂等，
   攒批（50 条 / 100ms / 单批 ≤500）、确认后才推进位点、连续失败 >5 次进 `event_dead_letter` 并告警；
   重启时从日志追赶「投递未确认」的事件（§19.6 / ADR-28）。
-- **挂起状态不跟进程走**：HITL 挂起时把运行时快照落 PG（§19.5），重启 / 换 pod 后从快照把会话接回来续跑；
+- **挂起状态共享**：HITL 挂起时将快照写入状态库，包含确认卡和待确认工具调用；基于状态版本原子领取确认。领取后崩溃的恢复及真实 PG 多实例验收尚未完成；
   接不回来（没有快照）一律 409，**不允许凭空当作用户已确认**（§19.9 不可绕过）。挂起与澄清渲染在对话气泡里，**不做弹窗**（§12.1）。
 - **一次性入场券**：令牌只走 `Authorization` 头，**永不进 URL / 日志**；SSE 的 query 里只允许放券（`ticket`）与游标（`afterSeq`），券核销即失效，重连必须换新券（§19.4）。
 
@@ -200,10 +200,10 @@ mvn -B spring-boot:run -pl gateway
 调用示例（agent-service 视角，走网关）：
 
 ```text
-POST http://localhost:8080/v1/gateway/api-call
+POST http://localhost:8080/v1/gateway/endpoint-call
 Authorization: Bearer <用户 JWT>
 X-Api-Key / X-Timestamp / X-Nonce / X-Signature   # ServiceSigner 生成
-{ "service": "interface-doctor", "httpMethod": "POST", "httpPath": "/doctor/performance", "requestId": "...", "args": { "month": "2026-08", "metric_key": "outpatient_visits" } }
+{ "endpointCode": "doctor.performance", "requestId": "...", "args": { "month": "2026-08", "metric_key": "outpatient_visits" } }
 ```
 
 agent-service 对话接口（令牌只走 `Authorization` 头；SSE 的 query 里只放券与游标）：
@@ -223,30 +223,27 @@ GET    /v1/agent/chat/stream?ticket=..&afterSeq=.. # SSE；认 Last-Event-ID，�
 管理后台演示账号（`V4` 种子，口令哈希为 PBKDF2）：`admin/admin123`（admin 角色）、
 `alice/alice123`（boss + director 两个角色，用于验证**多角色取并集**）、`gone`（disabled，验证停用立即失效）。
 
-### 演示接口：有，两个；怎么测
+### 演示接口与测试
 
-| 接口（身份三元组） | 工具名（模型看到的） | 入参 | 作用 |
+| 业务路由 | 接口编码及当前工具 | 入参 | 作用 |
 | -- | -- | -- | -- |
-| `interface-doctor POST /doctor/performance` | `iface_doctor_performance` | `month`（必填，`YYYY-MM`）、`metric_key`（必填）、`doctor_id`、`dept_code` | 医生绩效明细（读 `doctor_metric`） |
-| `interface-doctor POST /doctor/list` | `iface_doctor_list` | `dept_code`（可选） | 医生列表 |
+| `interface-doctor POST /doctor/performance` | `doctor.performance`（统一调用工具） | `month`（必填，`YYYY-MM`）、`metric_key`（必填）、`doctor_id`、`dept_code` | 医生绩效明细（读 `doctor_metric`） |
+| `interface-doctor POST /doctor/list` | `doctor.list`（统一调用工具） | `dept_code`（可选） | 医生列表 |
+| `interface-doctor POST /doctor/export/upload` | `doctor.export.upload`（统一工具，需确认） | 文件名、内容及可选工件信息 | 导出文件上传（写操作） |
 
-- **种子**：接口与授权在 `deploy/migrations/V6__demo_api_and_grants.sql`，入参契约在 `V11__api_param_schema_contracts.sql`。
-- **入参契约必须能被模型看见**：`GET /v1/permission/capabilities` 会把 `sys_api.param_schema` 连同身份三元组一并下发，
-  agent-service 直接拿它当工具 schema（§4.8 节点 A）。只下发一个接口名时模型只能猜参数名（实测猜成
-  `period` / `department`），每次调用都会被接口服务 I3 拒掉——表现为「接口看得见、一个都调不通」。
+- **种子与身份**：演示授权来自迁移脚本；V20 引入 `endpoint_code`，新接口由服务启动时根据代码自动登记，不自动授权。
+- **入参契约**：接口服务根据注解和 DTO 生成；读写接口共用统一调用工具，Agent 按编码获取详情。程序依据可信元数据触发 AgentScope 确认，网关按用户、会话、接口消费一次性确认。
 - **同一句提问、不同角色看到的接口不同**（§19.1 并集的验收口径，数据都在 2026-08）：
   授权按角色给（`role_api`），**能调哪些接口**取并集；**能看多大范围不在授权里**——
   范围过滤是接口服务里的 `TODO`（将来按登录人推导），所以现在同一个接口下、所有账号看到的数据是一样的：
 
   | 账号 | 角色 | 可调接口 | 问「上个月各科室门诊量」应看到 |
   | -- | -- | -- | -- |
-  | `admin` | admin | 两个接口 | 全量（范围过滤未实现，别把「看到财务科」当 bug） |
+  | `admin` | admin | 两个查询接口及导出上传 | 全量（范围过滤未实现） |
   | `alice` | boss + director | 两个接口（并集） | 与 admin 相同——**范围过滤还没接** |
   | `gone` | 已停用 | — | 登录即被拒；停用后正在用的令牌也立刻失效 |
 
-**「模型看到的接口说明书」在哪看**：原件是 `sys_api`（管理端 `/admin/api`，含「适用场景」与「返回字段」两栏）；
-网关每次下发的 `GET /v1/permission/capabilities` 就是**它此刻拿到的那一份**（`scenario` / `resultSchema` /
-入参 `example` 都在里面）。⚠️ 网关对 `/v1/*` 全挂了服务间验签过滤器，**裸 curl 会 401**，
+**「模型看到的接口说明书」在哪看**：接口名称、场景与入参由代码生成；Agent 通过 `GET /v1/permission/catalog` 获取精简目录，再按编码读取详情。返回契约自动生成尚未完成。详情见[接口能力重构](doc/接口能力重构.md)。网关对 `/v1/*` 挂了服务间验签过滤器，**裸 curl 会 401**，
 必须带 `ServiceSigner` 生成的 `X-Api-Key/X-Timestamp/X-Nonce/X-Signature`（agent-service 就是这么调的）。
 **四条测法，从粗到细**（排查「模型答得不对」时，先用第 3 条把数据面和模型面切开）：
 
@@ -257,35 +254,7 @@ GET    /v1/agent/chat/stream?ticket=..&afterSeq=.. # SSE；认 Last-Event-ID，�
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File demo/ask.ps1 -Username alice -Password alice123 -Question "上个月各科室门诊量"
    ```
-3. **只测数据面（不经过模型）**：`demo/call.ps1` —— 拿用户 JWT + `ServiceSigner` 签名直接打网关，走的就是 agent-service 那条路。
-
-   ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File demo/call.ps1                      # 默认打 doctor_performance
-   powershell -NoProfile -ExecutionPolicy Bypass -File demo/call.ps1 -DeptCode 心内科
-   powershell -NoProfile -ExecutionPolicy Bypass -File demo/call.ps1 -HttpPath /doctor/list -DeptCode 呼吸科
-   ```
-
-   数据面通、页面不通 → 问题在工具 schema / 系统提示词；数据面也不通 → 看网关与接口服务日志
-   （`interface-doctor` 的「不支持的参数 / 缺少必填参数」会直接告诉你是哪一项对不上）。
-4. **看「agent 此刻拿到的接口说明书」**：`demo/caps.ps1` —— 同样带签名，打的是 `GET /v1/permission/capabilities`，
-   打印接口清单与每个接口的适用场景 / 入参 / 返回字段。模型选错接口或参数时，先看这份是不是本身就有问题。
-
-   ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File demo/caps.ps1                     # 默认 alice
-   powershell -NoProfile -ExecutionPolicy Bypass -File demo/caps.ps1 -Raw                # 原始 JSON
-   ```
-
-   > `demo/call.ps1` / `demo/caps.ps1` / `demo/probe.ps1` 都必须带签名：网关对 `/v1/*` 全挂了服务间验签过滤器，**裸 curl 一律 401**（§20.1.3）。
-   > 签名串 = `v1` / 方法大写 / 路径 / query（字典序）/ 时间戳 / nonce / `SHA-256(请求体)`；
-   > `X-Signature` 的形状是 `v1:` + Base64(HMAC-SHA256)。默认 `keyId=agent-service`，
-   > 共享密钥取本机启动脚本里的 `local-agent-service-secret`，部署时用 `-KeyId` / `-SharedSecret` 覆盖。
-**一条命令跑完一份巡检**：上面四条是「从粗到细地定位一个问题」，`demo/probe.ps1` 是「一次拿齐所有问题」——
-把散在各处的硬性约束（身份 / 网关验签 / 授权 fail-closed / 入参校验 / 会话与归档 / 管理端）收成 57 条断言，
-失败也继续跑完，末尾给失败清单。它不碰授权与技能，随时可跑。
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File demo/probe.ps1     # 期望 PASS 57 / 57
-```
+3. 旧演示脚本 `demo/call.ps1`、`demo/caps.ps1`、`demo/probe.ps1` 依赖已移除的网关接口，当前会提示不可用。接口目录与调用分别使用 `/v1/permission/catalog` 和 `/v1/gateway/endpoint-call`。
 
 **§4.10 的端到端示例，对应测法**（括号里是本机实测结果）：
 
@@ -300,7 +269,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File demo/probe.ps1     # 期望 
 > **`dept_code` 的真实取值是中文科室名**（`心内科` / `呼吸科` / `财务科`，见 `V3` 种子），不是英文编码。
 > 实测模型把「心内科」自己猜成 `cardiology` 去过滤 → 接口服务照此拼 WHERE → 返回空 → 模型交出一份
 > 「无数据」的结论（数据没错，是过滤条件被模型编造了）。现在系统提示词强制：过滤参数只在用户**明确给出**时才传；
-> 要按科室过滤就先调 `doctor_list`（不传参）看 `dept_code` 的真实取值，再用它过滤。
+> 需要查证过滤编码时，先从本轮可用接口选择合适的查询接口获取真实取值；没有合适接口时向用户询问。
 管理后台接口（均为 admin-only）：
 
 ```text
@@ -308,10 +277,10 @@ POST   /v1/auth/login | /v1/auth/refresh | /v1/auth/logout        GET /v1/auth/m
 GET    /v1/admin/role                        # 角色只读清单（管理端下拉框用）
 GET    /v1/admin/role-skill?roleCode=        PUT /v1/admin/role-skill      DELETE /v1/admin/role-skill   # 角色 × 技能（配了就顺带拿到技能绑定的接口）
 GET    /v1/admin/role-api?roleCode=          PUT /v1/admin/role-api        DELETE /v1/admin/role-api     # 角色 × 接口直配（只补没绑进技能的：写接口也能绑技能了，直配留给"只授给这个角色"的）
-GET    /v1/admin/skill | /pending | /{skillCode} | /versions/{vid}/checks
-PUT    /v1/admin/skill/{skillCode}/apis            # 技能 × 接口改绑（整体替换 + 校验 + 审计；重发该技能按包内 manifest 重置）
-POST   /v1/admin/skill/upload                POST /v1/admin/skill/versions/{vid}/review
-GET    /v1/admin/api | /v1/admin/api/{id}  PUT /v1/admin/api            PUT /v1/admin/api/{id}/enabled   DELETE /v1/admin/api/{id}
+GET    /v1/admin/skill | /{skillCode}          PUT /v1/admin/skill/{skillCode}/enabled
+GET    /v1/admin/skill-drafts | /{skillCode}  POST /v1/admin/skill-drafts
+PUT    /v1/admin/skill-drafts/{skillCode}     POST /v1/admin/skill-drafts/{skillCode}/publish
+GET    /v1/admin/api                      PUT /v1/admin/api/{endpointCode}/enabled
 GET    /v1/admin/metric | /{key} | /unit-convert   PUT /v1/admin/metric | /unit-convert
 PUT    /v1/admin/metric/{key}/enabled        DELETE /v1/admin/metric/{key}
 GET    /v1/admin/audit/data-access | permission | config | reads | trace | overview   # 必带 from/to（UTC、左闭右开、≤31 天）
@@ -333,7 +302,7 @@ GET    /v1/admin/audit/data-access | permission | config | reads | trace | overv
 - §4.5 / §11.3 统一错误措辞（`UnifiedErrors`）
 - §20.4 I6 数据访问审计（`data_access_audit`，直写 PG）
 - §20.7 `config_audit` 表；§20.5 审计表主键带 `created_at`（为月分区留口子）
-- §18.4.6 M1/M2/M4/M5/M6：登录 + 角色授权（技能 / 接口两张表，`role_skill` / `role_api`）+ 接口注册 + 口径字典 + 审计回放监控（每次改动/查询都留痕）
+- §18.4.6 M1/M2/M4/M5/M6：登录 + 角色授权（技能 / 接口两张表，`role_skill` / `role_api`）+ 接口启停 + 口径字典 + 审计回放监控（每次改动/查询都留痕）
 - §19.4 JWT ≤15 分钟 + 一次性 refresh token（哈希存库、轮换消费 + 撤销）；令牌不进 URL/日志
 - §6.1 口径字典规格字段（别名/定义/公式/时间口径/`scale`/`timezone`）+ `unit_convert` 换算表；派生算子与算式复算**共用一份白名单**
 - §20.4 审计读独立只读出口（`audit_read_audit` 记录谁在何时查了审计）+ requestId 回放与「agent 记了、接口服务没记」不一致告警
@@ -343,17 +312,12 @@ GET    /v1/admin/audit/data-access | permission | config | reads | trace | overv
 - §19.6 / ADR-28 事件总线落地：`EventQueue` 端口 + `PgOutboxEventBus`（`event_outbox` 表，事件本体进 `jsonb`、`event_id` 唯一，重复投递不产生第二行）
 - §19.6 落库消费者 `EventPersistConsumer`：攒批（50 条 / 100ms / 单批 ≤500，一批一事务）→ 幂等写入事实表 `conversation_turn` / `agent_step` / `tool_call`（`ON CONFLICT DO NOTHING`）→ 确认推进位点；失败退避重试（数据库时钟判定），>5 次转 `event_dead_letter` 并计入水位
 - §19.6 进程重启从日志追赶「投递未确认」的事件重新入队（`LogFirstEventPublisher.redeliverPending`），队列只做落库通道、不做唯一副本
-- §19.5 会话状态落 PG：**用框架扩展自带的 `AgentStateStore` 实现**（`agent-service/state` 的 `PlatformAgentStateStore` 装饰 `agentscope-extensions-jdbc` 的 `JdbcAgentStateStore`；表 `agentscope_sessions`，框架按**槽位号** `<userId>:<sessionId>` + `state_key` 寻址，`version` 做乐观并发）——平台只补了框架漏掉的一处「按 key 删除」，其余一律委托（ADR-36 ①）；HITL 挂起快照以 `state_key = platform_turn` 共存于同一张表（另有 `platform_session` / `platform_turn_live`）；一次落地同时解决 HITL 恢复 / 重启恢复 / 换 pod 恢复 / 断线续传
+- §19.5 会话状态落 PG：`PlatformAgentStateStore` 装饰框架 `JdbcAgentStateStore`；挂起快照使用 `platform_turn` 键，确认领取复用框架版本控制。挂起恢复已做内存状态库测试，领取后崩溃恢复与真实 PG 多实例验收仍待完成。
 - §19.9 / §12.1 HITL 闭环：需要确认的操作按中立事件上报 → 投影成**对话气泡内的确认卡**（不是弹窗）→ 挂起时把运行时快照落 PG → `POST /sessions/{id}/confirm` 消费确认并**续跑同一运行时会话**；确认只能用一次（重复确认 409，不绕过、不重放）
 - H-04 工作区共享（2026-09-26）：会话状态之外的第二块「不能跟进程走」的东西——agent 的工作区（技能 `SKILL.md` 与配套脚本、被写下的文件）。
   `agent-service.workspace-store=jdbc` 时接到共享 PG 表 `agentscope_store`（框架 `RemoteFilesystemSpec` + 框架自带的 `JdbcStore`，平台不写一行存储逻辑），
   隔离粒度是**用户**（`IsolationScope.USER`）；默认 `none` 与改造前逐字一致，真正用上它的是 H-06a（技能下发）。
-- H-06a 技能内容下发与发现（2026-09-26）：网关给出「这个人现在能看见哪些技能」，agent 拿这份清单去**管理端的表**问
-  「每个技能算数的是哪一版」（该技能下最新的一条 `published`，不是最新那一条——上传了没发布的不算），再从**对象存储**取包、解包写进
-  **这个用户自己的工作区** `skills/<编码>/`。之后「有哪些技能、正文是什么」全交给**框架自带的 `WorkspaceSkillRepository`**：
-  平台只写文件，不拼提示词、不维护第二份清单。开关 `agent-service.workspace-skills`（`none` 默认 / `workspace`）；每轮都同步一次
-  （授权随时会被收走），但**版本没变时只花一次工作区读 + 一次批量 SQL**，不进对象存储；撤销会把技能文件清干净，
-  下发失败只记日志、不影响这一轮对话（DR-41，落地说明见 `doc/refactor/TASKS.md` §6）。
+- 技能发现：管理员发布数据库技能并授予角色后，网关按当前授权提供摘要；Agent 通过 `skill_details` 按需读取正文。旧 ZIP 技能包上传与工作区下发已移除，历史记录保留但不参与授权。新的 PY/ZIP 脚本附件尚未接入。
 - H-05 沙箱装配（2026-09-26，**默认关着**）：把「命令在哪儿跑」变成一个开关（`agent-service.sandbox.enabled`）。开着时容器当 agent 的
   主文件系统（`DockerFilesystemSpec`），`skills/` 这类**必须跨实例看到同一份**的前缀仍走共享库（路由表复用框架的 `RemoteFilesystemSpec`，
   键位与 H-04 远端模式逐字相同），壳工具随之放行；关着时与改造前**逐字一致**（没有容器、没有壳工具）。打开后启动期自检探 `docker version`，
@@ -375,7 +339,7 @@ GET    /v1/admin/audit/data-access | permission | config | reads | trace | overv
   两条代价（记在 L-22）：后到的那一轮要等、等不到就失败；PG 这条路整轮占一条连接，所以同时在跑脚本的用户数不能超过连接池。详见 DR-51 / DR-51b 与 `doc/refactor/TASKS.md` §6「H-11 落地说明」。
 - §19.5 / §19.14 进程重启或换 pod 后，运行时句柄没了也能从 PG 快照把会话接回来续跑（`runtime.resume`）；快照缺失一律 409，**不凭空当作用户已确认**
 - §6.3 / §18.5.5 数字台账与算式复算的领域组件（`common/platform/ledger`）；当前未接入对话结果的端到端校验与降级流程。
-- §18.4.6 M3 技能包管理：上传（内容哈希寻址，同内容不产生第二版）→ 自动检查（告警不阻断，阻断项才拦）→ 人工评审（只评最新版）→ 发布成不可变版本；绑定接口按是否注册 + 是否启用判定（**写接口不再被拦**，2026-09-27 取消旧 ADR-19 ②，见下）；停用保留包但吊销绑定。绑定接口不是只能来自包内 `boundRoutes`：技能包页可直接改绑（`PUT /v1/admin/skill/{skillCode}/apis`，整体替换、与上传同一套校验、留 `config_audit`；空数组即清空）；重新发布时包内写了 `boundRoutes` 按它重置、**没写则保留页面那份**（显式 `[]` 才清空）。manifest 必填项 2026-09-27 从十项降到三项（`id / name / description`，脚本类加 `script`）：`version` 不写按内容自动生成、`kind` 不写按包内有没有 `script` 块推、绑定接口改在页面勾（§18.5.2）
+- 技能管理：管理员编辑数据库草稿、手动关联接口并发布；接口启用状态在发布时复核，角色授权单独管理。AI 草稿生成与脚本附件仍待实现。
 - §18.4.1 / §19.4 agent-service Web 层：会话/轮次 API + **一次性入场券**（`ticket` 核销即失效，`AGENT_TICKET_STORE=redis` 支持跨实例）+ `GET /v1/agent/chat/stream`（SSE，认 `Last-Event-ID`，`afterSeq` 优先）+ HITL 确认回执 + 轮次限速（`turns-per-minute`）
 - §12.2 事件表 → 前端投影：步骤卡 / 技能卡 / 工具卡 / 文件卡 / 确认按钮 / 澄清选项 / 流式文本 / 最终答案，**确认与澄清渲染在对话气泡内，不做弹窗**（§12.1）
 - §9.3 / §2.3 用户轮次配额：`TurnLimiter` 端口 + 两套实现——`TurnRateLimiter`（进程内滑动窗口，只给单副本骨架用）
@@ -412,12 +376,7 @@ GET    /v1/admin/audit/data-access | permission | config | reads | trace | overv
   两边的 `attempts` 都表示「已经失败过几次」（Redis 用投递计数 − 1），退避窗口同一把尺子（2^n 秒、上限 30s）
 - ADR-14 / §20.1.6 模型供应商配置：`sys_llm_provider` 只存 AES-GCM 密文（KEK 由环境注入，库与密钥分家）、页面与审计只回 `keyHint`、同一时刻至多一个生效；`ConfiguredModelProvider` 每轮直查该配置并解析成 OpenAI 兼容模型（引用串 `deepseek:deepseek-flash`），**没有生效配置就明确报错，不回退**
 
-- §4.8 节点 A 工具入参契约：`GET /v1/permission/capabilities` 下发 `apis`，每一条是 `ApiCapability` =
-  **身份三元组（service / httpMethod / httpPath）+ 名称 + 副作用等级 + `param_schema` + `scenario` + `result_schema`**。
-  agent-service 用三元组建「工具名 → 路由」映射、用 `param_schema` 建工具 schema。**只下发一个接口名时模型只能猜参数名**
-  （实测猜成 `period` / `department`），每次调用都被接口服务 I3 拒掉——现象是「接口看得见、一个都调不通」。
-  两种历史录法都认（完整 JSON Schema / 扁平「参数名→类型声明」）；条目缺三元组则**不进工具面**
-  （模型拿到一个没有目标地址的工具，只会得到一次注定失败的调用）
+- Agent 已通过统一工具按编码调用读写接口并按需读取详情；旧能力和三元组 HTTP 入口已移除。
 - §6.6 时间口径落地：`BusinessTime`（业务时区 `Asia/Shanghai`、左闭右开区间、季度起点）+ 每轮现拼的系统提示词（`SystemPromptComposer`），
   把「今天 / 本月 / 上个月 / 本季度 / 上季度 / 最近 7 天」**算好写死**交给模型。规格要求「相对时间由程序解析、模型不做日期计算」——
   实测让模型自己推，它会把「上个月」猜错一个月，再连查六次才收敛；服务器按 UTC 跑时早上 8 点前更会整整差一个月
@@ -427,25 +386,14 @@ GET    /v1/admin/audit/data-access | permission | config | reads | trace | overv
   于是每轮末尾多出一张内容是 UUID 的步骤卡）
 - 工具结果状态如实上报：平台侧 `ToolInvocationStatus` 直译成框架结果状态（`DENIED` / `ERROR` / `SUCCESS`），
   失败不再被标成「成功」——那会让工具卡与审计读起来自相矛盾
-- 接口自描述（§4.8 节点 A / §19.8，`V12`）：`sys_api` 加两列——`scenario`（什么时候用、什么时候不该用）与
-  `result_schema`（返回字段名 + 含义 + 类型）。前者进工具描述与入参 schema、后者只能进工具描述（OpenAI 兼容的
-  工具定义里**没有 outputSchema 的位置**，而模型恰恰最需要它来避免编字段名）。工具描述因此长这样：
-  「适用场景：… / 入参：month（必填，string，例 2026-08）：… / 返回字段：metric_value（number）：…」。
-  入参逐条带 `example`：模型最容易错的不是「填哪个参数」而是**取值口径**（把「心内科」翻成 `cardiology`）。
-  管理端 `/admin/api` 已能录/改这两列；没录的接口描述自动退化成简版（不留空标题）
+- 接口名称、场景及入参从注解和 DTO 生成；可推断的返回契约从返回 DTO 生成并按需读取，动态结果字段不会猜测。管理端只保留接口启停。
 - 工具入参纪律（§4.8 入参契约 + 一条实测教训）：过滤参数只在用户**明确给出**时才传、编码一律不许猜。
   实测模型把「心内科」自己翻成 `cardiology` 去过滤 → 接口服务照此拼 WHERE → 返回空 → 答成「该口径无数据」；
-  现在提示词要求「要按科室过滤就先调 `doctor_list` 取 `dept_code` 的真实取值」，实测一次命中
-- 接口身份改成**三元组**（§4.7，`V13`）：`sys_api` 用 `(service, http_method, http_path)` 认接口，
-  删掉 `api_code` / `column_whitelist`，`role_api` 删掉 `scope`。为什么：`api_code` 是"第二份清单"——
-  代码里没有任何约束、路由也不用它，只能靠人记住"注册表写的"和"@PostMapping 实现的"一致，对不上时
-  网关把请求打到不存在的路径、接口服务静默 404。三元组每一项都能从代码读出来，于是"对不上"变成
-  **接口服务启动失败**（`RegisteredRouteCatalog` 自检：路由↔注册表、路径前缀、DTO 字段↔`param_schema`、
-  required 字段是否真有约束）。模型侧工具名由路径派生（`iface_doctor_performance`），不再单独维护
+  现在提示词要求从本轮可用接口获取真实编码，找不到合适接口时询问用户。
+- 接口身份正在从 V13 的三元组迁移到注解声明的 `endpointCode`（V20）；医生接口服务自动登记新编码但不自动授权。旧三元组 HTTP 入口已移除，目标数据库迁移及其他服务接入尚未完成。
 - 空结果不能兼职表示「参数是错的」（`V14`）：`month` 的 `@Pattern` 原先是 `\d{4}-\d{2}`，连 `2026-13`、
   `2026-00` 都算合法，于是这类值一路走到 SQL、命中不了任何行、回 200 + 空结果——对模型来说和「这个月确实
-  没数据」长得一模一样。现在收紧到真实月份（`0[1-9]|1[0-2]`），`sys_api.param_schema` 同步改（说明书与实际
-  校验必须同一口径，否则模型是照着错说明选参）
+  没数据」长得一模一样。现在 DTO 将月份收紧到真实月份（`0[1-9]|1[0-2]`），代码注解生成的说明会反映该校验。
 - 回答跟着终点一起走（`conversation_turn.final_answer` 的补写）：事实表由消费端**攒批**写入，一条 `TEXT`
   （答案）和它那一轮的 `TURN_END` 完全可能落进两个批次，而 `TEXT` 自己不写 `conversation_turn`——实测 128 轮
   里 25 轮 `final_answer` 是空的，答案就那么丢了。现在运行时把整轮正文挂到 `TURN_END` 上，落库不再取决于
@@ -457,12 +405,8 @@ GET    /v1/admin/audit/data-access | permission | config | reads | trace | overv
   `InternalCodec.parse(body)`；身份字段仍留在请求体里（签名只覆盖 body，放到 header 就出了签名范围）
 - 审计改**切面**（`RegisteredApiAspect`）：接口代码零审计——谁也不会忘记写，也不用每个新接口复制一遍；
   网关仍只记 `permission_audit`（允许/拒绝），接口服务记 `data_access_audit`（数据访问），两边职责不重叠
-- 技能包 manifest 的 `boundApis`（接口编码数组）→ `boundRoutes`（`"服务名 方法 路径"`，可用
-  `ApiRoute.format()/parse()` 互转）；导出列的**上界**从「列白名单并集」改成「绑定接口 `result_schema`
-  的字段名并集」——白名单是第三份需要手工同步的清单
-- 管理端 M2/M4 跟着改：接口表按 `服务 / 方法 / 路径` 展示并实时预览派生工具名（编辑时三元组锁定，
-  改路径等于新登记一条，否则旧的会留在注册表里两条并存）；角色授权从"选接口编码 + 写数据范围 JSON"
-  改成"从注册表下拉选接口"（`apiId`），范围那一栏整块删掉
+- 技能关联接口使用管理员选择的 `endpointCode`，接口元数据来自业务代码。
+- 管理端按接口编码授权和启停，不配置数据范围；接口元数据由业务服务代码声明。
 
 - 接口服务第三个接口 `POST /doctor/export/upload`（W1–W3 写操作，`V18` 注册 `sys_api` kind=write 并把 `role_api` 授给 admin）
   与对象存储**预签名下载链接**：上传走内容寻址（`exports/<sha256>/<文件名>`，同内容不产生第二个对象），
@@ -489,10 +433,7 @@ GET    /v1/admin/audit/data-access | permission | config | reads | trace | overv
   技能表因此多一列「自带接口」，接口表多一列「实际来源」（技能带的 / 仅直配 / 两者都有），
   没勾但已被技能覆盖的行也照实标出来。「接口授权」只用补**没绑进技能**的那些
   （写接口也能绑进技能了，2026-09-27 取消旧 ADR-19 ②；直配留给"只授给某个角色"的接口）。
-- 技能 × 接口也能在**技能包页**改（`/admin/skill` → 已登记技能 → 「关联接口」）：勾选即整体替换 `skill_api`，
-  写接口行同样可勾（2026-09-27 取消旧 ADR-19 ② 的绑定禁令），未注册/已停用的接口挡在提交前；
-  改动写 `config_audit`（前后两个完整集合，能看出这次到底加了哪条、删了哪条）。此前这张表只有包内 manifest 一个来源，
-  改一条绑定要重打包 + 重走评审，等于逼着人手工改 zip。
+- 技能接口在草稿中选择，发布时整体生效；写接口执行时仍由 AgentScope 确认并由网关复核。
 ## 尚未实现（按规格顺序）
 
 1. 完整 `skill-execution-service`（S0–S7）及通用技能/脚本工具执行面尚未完成；已有技能内容下发、默认关闭的 AgentScope Docker 沙箱装配，以及 `tools/sandbox-runner/` 下的示例宿主代理和容器脚本。两条沙箱路径不能等同于完整技能执行服务。

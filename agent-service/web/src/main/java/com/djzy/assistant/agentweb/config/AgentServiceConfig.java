@@ -17,13 +17,14 @@ import io.agentscope.harness.agent.bus.MessageBus;
 import io.agentscope.harness.agent.gateway.SessionTurnGate;
 import com.djzy.assistant.agentweb.gateway.GatewayClient;
 import com.djzy.assistant.agentweb.gateway.GatewayToolPlane;
+import com.djzy.assistant.agentweb.gateway.SkillAttachmentReader;
+import com.djzy.assistant.agentweb.skill.SkillScriptRunner;
+import com.djzy.assistant.common.storage.ObjectStorage;
+import com.djzy.assistant.common.storage.s3.ObjectStorageConfig;
 import com.djzy.assistant.agentweb.service.ChatService;
 import com.djzy.assistant.agentweb.service.RedisTurnLimiter;
 import com.djzy.assistant.agentweb.service.TurnLimiter;
 import com.djzy.assistant.agentweb.service.TurnRateLimiter;
-import com.djzy.assistant.agentweb.skill.RegistrySkillPackageSource;
-import com.djzy.assistant.agentweb.skill.SkillPackageSource;
-import com.djzy.assistant.agentweb.skill.WorkspaceSkillProvisioner;
 import com.djzy.assistant.agentweb.session.ChatSessionRegistry;
 import com.djzy.assistant.agentweb.session.CrossInstanceTurnRelay;
 import com.djzy.assistant.agentweb.session.SessionCatalog;
@@ -49,8 +50,6 @@ import com.djzy.assistant.common.web.auth.JwtUserContextResolver;
 import com.djzy.assistant.common.web.auth.UserContextResolver;
 import com.djzy.assistant.common.web.auth.UserContextWebConfigurer;
 import com.djzy.assistant.common.security.ServiceCredential;
-import com.djzy.assistant.common.storage.ObjectStorage;
-import com.djzy.assistant.common.storage.s3.ObjectStorageConfig;
 import com.djzy.assistant.core.runtime.RuntimeRegistry;
 import com.djzy.assistant.agentweb.llm.ConfiguredModelProvider;
 import com.djzy.assistant.common.llm.ApiKeyCipher;
@@ -75,12 +74,12 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
 /** agent-service 装配（§12.2 / §19.4 / §19.6）。运行时、工具面、回放位全部按端口装配，便于替换实现。 */
 @Configuration
-// 对象存储装配直接复用公共那份（provider=local / s3 的开关也只有一个）：技能内容要从这里取（H-06a）。
 @Import(ObjectStorageConfig.class)
 public class AgentServiceConfig {
 
@@ -410,8 +409,7 @@ public class AgentServiceConfig {
             JdbcLlmProviderStore store,
             AgentServiceProperties properties,
             io.agentscope.core.state.AgentStateStore agentStateStore,
-            DataSource dataSource,
-            ObjectStorage objectStorage) {
+            DataSource dataSource) {
         com.djzy.assistant.runtime.agentscope.ModelProvider modelProvider = new ConfiguredModelProvider(
                 store, () -> "raw_reasoning".equalsIgnoreCase(properties.getThinkingVisibility()));
         return new com.djzy.assistant.runtime.agentscope.AgentscopeRuntimeAdapter(
@@ -421,7 +419,7 @@ public class AgentServiceConfig {
                 // 钉到工作目录下，运行时自己的痕迹（若有）只落在平台管得到的地方。
                 java.nio.file.Path.of(properties.getWorkspaceDir(), "agentscope-workspace"),
                 workspaceStore(properties, dataSource),
-                skillProvisioner(properties, dataSource, objectStorage),
+                com.djzy.assistant.runtime.agentscope.SkillProvisioner.NONE,
                 sandboxSettings(properties, dataSource),
                 confirmRegistrar(dataSource));
     }
@@ -437,8 +435,8 @@ public class AgentServiceConfig {
     private static com.djzy.assistant.runtime.agentscope.ConfirmRegistrar confirmRegistrar(DataSource dataSource) {
         com.djzy.assistant.common.persistence.JdbcConfirmStore store =
                 new com.djzy.assistant.common.persistence.JdbcConfirmStore(dataSource);
-        return (userId, sessionId, turnId, summary) ->
-                store.register(userId, sessionId, turnId, "tool.write", summary, null);
+        return (userId, sessionId, turnId, summary, endpointCode) ->
+                store.register(userId, sessionId, turnId, endpointCode, summary, null);
     }
     /**
      * 工作区存储（H-04）：agent 的文件空间放哪儿——本机磁盘（返回 {@code null}）还是共用的库。
@@ -462,35 +460,6 @@ public class AgentServiceConfig {
         }
         throw new IllegalStateException(
                 "agent-service.workspace-store 取值不认识：" + where + "（只支持 none / jdbc）");
-    }
-
-    /**
-     * 技能下发（H-06a / DR-41）：把「这个用户可见的技能」的内容同步进他的工作区。
-     *
-     * <p>与 {@code workspaceStore} 一样做成独立小方法：取值校验只在一处，配错了当场启动失败；
-     * 关着的时候返回 {@code NONE}——运行时连「技能发现」都不打开（见 {@code AgentscopeRuntimeAdapter}）。
-     *
-     * <p>为什么要 {@code ObjectStorage}：技能「算数的是哪一版」由管理端发布时写的那张表说了算
-     * （{@code sys_skill_version}，agent 侧只读），内容本身在对象存储里。
-     */
-    private static com.djzy.assistant.runtime.agentscope.SkillProvisioner skillProvisioner(
-            AgentServiceProperties properties, DataSource dataSource, ObjectStorage objectStorage) {
-        String mode = properties.getWorkspaceSkills();
-        if ("none".equalsIgnoreCase(mode)) {
-            log.info("技能下发：关闭（agent-service.workspace-skills=none；模型看不到任何技能）");
-            return com.djzy.assistant.runtime.agentscope.SkillProvisioner.NONE;
-        }
-        if ("workspace".equalsIgnoreCase(mode)) {
-            // 沙箱开着时技能会被投影进容器、脚本在容器里跑（H-06b）：技能正文里那句「能不能跑脚本」跟着沙箱走。
-            boolean scriptExecutionAvailable =
-                    properties.getSandbox() != null && properties.getSandbox().isEnabled();
-            log.info("技能下发：开（agent-service.workspace-skills=workspace；技能写进用户工作区，按人隔离；脚本{}）",
-                    scriptExecutionAvailable ? "在容器里可执行" : "当前不执行");
-            SkillPackageSource source = new RegistrySkillPackageSource(dataSource, objectStorage);
-            return new WorkspaceSkillProvisioner(source, scriptExecutionAvailable);
-        }
-        throw new IllegalStateException(
-                "agent-service.workspace-skills 取值不认识：" + mode + "（只支持 none / workspace）");
     }
 
     /**
@@ -563,7 +532,7 @@ public class AgentServiceConfig {
 
     /** 工具面：配了网关地址就接数据面；否则为空清单（运行时调不到任何工具，而不是「都能调」）。 */
     @Bean
-    public ToolPlane toolPlane(AgentServiceProperties properties) {
+    public ToolPlane toolPlane(AgentServiceProperties properties, ObjectProvider<SkillAttachmentReader> attachmentReaders) {
         if (!properties.gatewayConfigured()) {
             return ToolPlane.empty();
         }
@@ -571,7 +540,20 @@ public class AgentServiceConfig {
                 properties.getGatewayKeyId(), properties.getSecrets().getOrDefault(properties.getGatewayKeyId(), ""));
         GatewayClient client = new GatewayClient(
                 properties.getGatewayUrl(), credential, Duration.ofSeconds(2), Duration.ofSeconds(5));
-        return new GatewayToolPlane(client);
+        SkillScriptRunner scripts = properties.getSandbox().isEnabled()
+                ? new SkillScriptRunner(attachmentReaders.getObject(), properties.getSandbox().getImage()) : null;
+        return new GatewayToolPlane(client, scripts);
+    }
+
+    /** 延迟装配，避免没有执行脚本需求时访问附件或创建网关请求。 */
+    @Bean
+    @Lazy
+    public SkillAttachmentReader skillAttachmentReader(AgentServiceProperties properties, ObjectStorage storage) {
+        if (!properties.gatewayConfigured()) throw new IllegalStateException("附件读取需要配置网关");
+        ServiceCredential credential = new ServiceCredential(
+                properties.getGatewayKeyId(), properties.getSecrets().getOrDefault(properties.getGatewayKeyId(), ""));
+        return new SkillAttachmentReader(new GatewayClient(properties.getGatewayUrl(), credential,
+                Duration.ofSeconds(2), Duration.ofSeconds(5)), storage);
     }
 
     @Bean

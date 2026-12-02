@@ -20,7 +20,17 @@ import java.util.Objects;
  * @param skillCode 技能发起时的技能编码
  * @param confirmId 写操作确认凭据（网关消费成功后才会下发）
  */
-public record CallerInfo(String userId, String requestId, String traceId, String skillCode, String confirmId) {
+public record CallerInfo(String userId, String requestId, String traceId, String skillCode, String confirmId,
+        String endpointCode, String metadataVersion) {
+
+    public CallerInfo(String userId, String requestId, String traceId, String skillCode, String confirmId) {
+        this(userId, requestId, traceId, skillCode, confirmId, null, null);
+    }
+
+    public CallerInfo(String userId, String requestId, String traceId, String skillCode, String confirmId,
+            String endpointCode) {
+        this(userId, requestId, traceId, skillCode, confirmId, endpointCode, null);
+    }
 
     public CallerInfo {
         Objects.requireNonNull(userId, "userId");

@@ -40,10 +40,10 @@ import org.springframework.context.annotation.Primary;
             "gateway.rate-limit-store=memory",
             "spring.autoconfigure.exclude=org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration"
         })
-@Import({GatewayTestSupport.Fakes.class, GatewayResilienceTest.FailingDownstream.class})
+@Import({GatewayTestSupport.Fakes.class, GatewayResilienceTest.FailingDownstream.class, GatewayTestSupport.LegacyCatalogFake.class})
 class GatewayResilienceTest {
 
-    private static final String CALL_PATH = "/v1/gateway/api-call";
+    private static final String CALL_PATH = "/v1/gateway/endpoint-call";
 
     @LocalServerPort
     private int port;

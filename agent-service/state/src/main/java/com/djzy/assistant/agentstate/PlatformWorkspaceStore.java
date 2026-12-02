@@ -12,10 +12,8 @@ import javax.sql.DataSource;
  * 多实例共享的「工作区文件」存储（H-04）：agent 的工作区不再各自落在本机磁盘，而是落在共用的库上，
  * 于是任意实例写、任意实例读，看到的是同一份（开启方式：{@code agent-service.workspace-store=jdbc}）。
  *
- * <p><b>为什么这个类只有几行</b>：读写工作区的能力框架已经给全了——{@link JdbcStore} 实现了
- * {@link BaseStore} 契约（含 CAS 写 {@code putIfVersion}、前缀搜索 {@code search}），
- * 我们只要把它接上平台的 DataSource 就行。所以这里<strong>不是</strong>一个装饰器、不改写任何一行框架 SQL，
- * 只固定三件平台自己的事：
+ * <p>{@link JdbcStore} 提供 CAS 和分页存储；外层 {@link CanonicalWorkspaceStore} 修正框架远端
+ * 文件系统读写与删除使用不同路径形式的问题，并在历史键冲突时拒绝猜测。这里还固定三件平台自己的事：
  *
  * <ol>
  *   <li><b>方言复用</b>：会话状态那套方言（{@link AbstractJdbcDialect}，同一份代码里 PG 与 H2 自动识别）
@@ -47,7 +45,7 @@ public final class PlatformWorkspaceStore {
                 .autoCreateTable(false)
                 .build();
         requireTable(dataSource, dialect.storeTableName());
-        return JdbcStore.builder(dataSource).dialect(dialect).build();
+        return new CanonicalWorkspaceStore(JdbcStore.builder(dataSource).dialect(dialect).build());
     }
 
     /**

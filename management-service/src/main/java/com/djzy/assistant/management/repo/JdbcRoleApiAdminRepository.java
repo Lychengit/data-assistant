@@ -13,7 +13,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
  */
 public final class JdbcRoleApiAdminRepository implements RoleApiAdminRepository {
 
-    private static final String COLUMNS = "r.role_code, a.id AS api_id, a.http_method, a.http_path";
+    private static final String COLUMNS = "r.role_code, a.endpoint_code, a.http_method, a.http_path";
 
     private static final String JOINS = """
               FROM role_api ra
@@ -22,13 +22,13 @@ public final class JdbcRoleApiAdminRepository implements RoleApiAdminRepository 
             """;
 
     private static final String LIST =
-            "SELECT " + COLUMNS + JOINS + " WHERE r.role_code = ? ORDER BY a.service, a.http_path";
+            "SELECT " + COLUMNS + JOINS + " WHERE r.role_code = ? ORDER BY a.endpoint_code";
 
-    private static final String FIND = "SELECT " + COLUMNS + JOINS + " WHERE r.role_code = ? AND a.id = ?";
+    private static final String FIND = "SELECT " + COLUMNS + JOINS + " WHERE r.role_code = ? AND a.endpoint_code = ?";
 
     private final JdbcTemplate jdbc;
     private final String roleIdSql;
-    private final String apiExistsSql;
+    private final String apiIdSql;
     private final String existsSql;
     private final String insertSql;
     private final String deleteSql;
@@ -40,7 +40,7 @@ public final class JdbcRoleApiAdminRepository implements RoleApiAdminRepository 
     public JdbcRoleApiAdminRepository(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
         this.roleIdSql = "SELECT id FROM sys_role WHERE role_code = ?";
-        this.apiExistsSql = "SELECT count(*) FROM sys_api WHERE id = ?";
+        this.apiIdSql = "SELECT id FROM sys_api WHERE endpoint_code = ?";
         this.existsSql = "SELECT count(*) FROM role_api WHERE role_id = ? AND api_id = ?";
         this.insertSql = "INSERT INTO role_api (role_id, api_id) VALUES (?, ?)";
         this.deleteSql = "DELETE FROM role_api WHERE role_id = ? AND api_id = ?";
@@ -52,17 +52,14 @@ public final class JdbcRoleApiAdminRepository implements RoleApiAdminRepository 
     }
 
     @Override
-    public Optional<RoleApiGrantView> find(String roleCode, long apiId) {
-        return jdbc.query(FIND, (rs, rowNum) -> view(rs), roleCode, apiId).stream().findFirst();
+    public Optional<RoleApiGrantView> find(String roleCode, String endpointCode) {
+        return jdbc.query(FIND, (rs, rowNum) -> view(rs), roleCode, endpointCode).stream().findFirst();
     }
 
     @Override
-    public void grant(String roleCode, long apiId) {
+    public void grant(String roleCode, String endpointCode) {
         long roleId = requireId(roleIdSql, roleCode, "角色不存在：" + roleCode);
-        Long exists = jdbc.queryForObject(apiExistsSql, Long.class, apiId);
-        if (exists == null || exists == 0) {
-            throw new IllegalArgumentException("接口未注册：#" + apiId);
-        }
+        long apiId = requireId(apiIdSql, endpointCode, "接口未注册：" + endpointCode);
         Long granted = jdbc.queryForObject(existsSql, Long.class, roleId, apiId);
         if (granted != null && granted > 0) {
             return;
@@ -71,17 +68,18 @@ public final class JdbcRoleApiAdminRepository implements RoleApiAdminRepository 
     }
 
     @Override
-    public boolean delete(String roleCode, long apiId) {
+    public boolean delete(String roleCode, String endpointCode) {
         Optional<Long> roleId = findId(roleIdSql, roleCode);
         if (roleId.isEmpty()) {
             return false;
         }
-        return jdbc.update(deleteSql, roleId.get(), apiId) > 0;
+        Optional<Long> apiId = findId(apiIdSql, endpointCode);
+        return apiId.isPresent() && jdbc.update(deleteSql, roleId.get(), apiId.get()) > 0;
     }
 
     private static RoleApiGrantView view(java.sql.ResultSet rs) throws java.sql.SQLException {
         return new RoleApiGrantView(
-                rs.getString("role_code"), rs.getLong("api_id"), rs.getString("http_method"), rs.getString("http_path"));
+                rs.getString("role_code"), rs.getString("endpoint_code"), rs.getString("http_method"), rs.getString("http_path"));
     }
 
     private long requireId(String sql, String code, String message) {

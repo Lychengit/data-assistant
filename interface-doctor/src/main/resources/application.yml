@@ -11,8 +11,7 @@ spring:
     password: ${IFACE_DOCTOR_DB_PASSWORD:}
   jackson:
     deserialization:
-      # I3：出现 DTO 未声明的字段即 400。参数白名单因此来自代码本身，不再另配一份清单——
-      # 而"模型按说明书传参、代码里没这个字段"这种不一致，启动自检还会提前对账一次。
+      # I3：出现 DTO 未声明的字段即 400。模型参数契约由接口 DTO 和注解生成。
       fail-on-unknown-properties: true
 
 interface-doctor:

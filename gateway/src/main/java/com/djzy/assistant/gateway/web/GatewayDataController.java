@@ -1,6 +1,5 @@
 package com.djzy.assistant.gateway.web;
 
-import com.djzy.assistant.common.api.ApiCallRequest;
 import com.djzy.assistant.common.api.ApiDescriptor;
 import com.djzy.assistant.common.api.ApiEnvelope;
 import com.djzy.assistant.common.api.ApiRegistry;
@@ -12,6 +11,8 @@ import com.djzy.assistant.common.permission.AuthorizationService;
 import com.djzy.assistant.common.web.auth.CurrentUser;
 import com.djzy.assistant.common.web.auth.UserContext;
 import com.djzy.assistant.gateway.core.CircuitBreakerRegistry;
+import com.djzy.assistant.gateway.core.AuthorizedInterfaceCatalog;
+import com.djzy.assistant.gateway.core.InterfaceMetadata;
 import com.djzy.assistant.gateway.core.DownstreamClient;
 import com.djzy.assistant.gateway.core.DownstreamResponse;
 import com.djzy.assistant.gateway.core.DownstreamUnavailableException;
@@ -40,12 +41,7 @@ import org.springframework.web.bind.annotation.RestController;
  *   <li><b>限速计数、熔断状态</b> → 各自组件，这里只问一句「还行不行」。</li>
  * </ul>
  *
- * <p>关键点一：**接口身份是三元组**「服务 + 方法 + 路径」，不是某个接口编码。G2′ 用三元组精确查
- * 注册行，查到行才谈得上"这个用户有没有这把钥匙"（G3 拿 {@code sys_api.id} 去比 {@code role_api}）。
- * 查不到行 = 这扇门没登记过；登记了但停用 = 也不放行。两种都对外返回同一措辞，差异只进审计。
- *
- * <p>关键点二：转发地址来自**注册行**（{@link com.djzy.assistant.gateway.core.ServiceRouter}），
- * 不来自请求体——见那里的说明。
+ * <p>入口以接口编码解析授权行，从代码元数据取得内部路由，并实时检查用户授权。
  */
 @RestController
 public class GatewayDataController {
@@ -59,6 +55,7 @@ public class GatewayDataController {
     private final CircuitBreakerRegistry breakers;
     private final DownstreamClient downstream;
     private final ResponseTruncator truncator;
+    private final AuthorizedInterfaceCatalog endpointCatalog;
 
     public GatewayDataController(
             ApiRegistry apiRegistry,
@@ -67,7 +64,8 @@ public class GatewayDataController {
             UserRateLimiter rateLimiter,
             CircuitBreakerRegistry breakers,
             DownstreamClient downstream,
-            ResponseTruncator truncator) {
+            ResponseTruncator truncator,
+            AuthorizedInterfaceCatalog endpointCatalog) {
         this.apiRegistry = apiRegistry;
         this.authorizationService = authorizationService;
         this.confirmStore = confirmStore;
@@ -75,18 +73,49 @@ public class GatewayDataController {
         this.breakers = breakers;
         this.downstream = downstream;
         this.truncator = truncator;
+        this.endpointCatalog = endpointCatalog;
     }
 
+    /** 统一按 code 解析接口；写操作仍须通过既有权限与确认校验。 */
     @PermissionAudited
-    @PostMapping(path = "/v1/gateway/api-call", produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<String> apiCall(
-            @RequestBody(required = false) ApiCallRequest request,
-            @CurrentUser UserContext userContext,
-            PermissionAuditRecorder audit) {
-        // 入参契约：三元组与 requestId 缺一不可，缺了连"调的是什么接口"都说不清
-        if (request == null || !request.hasRoute() || isBlank(request.requestId())) {
+    @PostMapping(path = "/v1/gateway/endpoint-call", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<String> endpointCall(
+            @RequestBody(required = false) CodeCallRequest request,
+            @CurrentUser UserContext userContext, PermissionAuditRecorder audit) {
+        if (request == null || isBlank(request.endpointCode()) || isBlank(request.requestId())
+                || !request.endpointCode().matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")) {
+            audit.deny("ENDPOINT_CODE_INVALID");
             return error(HttpStatus.BAD_REQUEST, UnifiedErrors.NOT_FOUND_OR_FORBIDDEN);
         }
+        com.djzy.assistant.gateway.core.InterfaceMetadata metadata;
+        try {
+            metadata = endpointCatalog.findAccessible(userContext, request.endpointCode());
+        } catch (RuntimeException e) {
+            audit.deny("ENDPOINT_CATALOG_UNAVAILABLE");
+            return error(HttpStatus.SERVICE_UNAVAILABLE, UnifiedErrors.SERVICE_UNAVAILABLE);
+        }
+        if (metadata == null) {
+            audit.deny("ENDPOINT_NOT_FOUND_OR_FORBIDDEN");
+            return error(HttpStatus.NOT_FOUND, UnifiedErrors.NOT_FOUND_OR_FORBIDDEN);
+        }
+        // 使用已鉴权的代码元数据，并再次实时复核授权主体和技能权限。
+        ApiDescriptor registered = apiRegistry.findByCode(metadata.code()).orElse(null);
+        if (registered == null || !registered.enabled() || !registered.service().equals(metadata.service())
+                || registered.kind().isWrite() != metadata.write()) {
+            audit.deny("ENDPOINT_REGISTRATION_CHANGED");
+            return error(HttpStatus.NOT_FOUND, UnifiedErrors.NOT_FOUND_OR_FORBIDDEN);
+        }
+        ApiDescriptor target = new ApiDescriptor(registered.id(), registered.name(), metadata.service(),
+                metadata.httpMethod(), metadata.httpPath(), registered.kind(), registered.resource(),
+                registered.paramSchema(), registered.enabled(), registered.scenario(), registered.resultSchema(), metadata.code());
+        return performCall(request, userContext, audit, metadata.code(), metadata.metadataVersion(), target);
+    }
+
+    public record CodeCallRequest(String endpointCode, String skillCode, String requestId, Map<String, Object> args,
+            String sessionId, String confirmId) {}
+
+    private ResponseEntity<String> performCall(CodeCallRequest request, UserContext userContext,
+            PermissionAuditRecorder audit, String endpointCode, String metadataVersion, ApiDescriptor target) {
         String userId = userContext.userId();
 
         // G4：用户级限速（计数放在共享存储里，多副本才同一口径，§2.3）
@@ -103,24 +132,10 @@ public class GatewayDataController {
             return error(HttpStatus.TOO_MANY_REQUESTS, UnifiedErrors.RATE_LIMITED);
         }
 
-        // G2′：按三元组解析注册行——查不到就是"这扇门没登记过"
-        ApiDescriptor descriptor = apiRegistry
-                .findByRoute(request.service(), request.httpMethod(), request.httpPath())
-                .orElse(null);
-        if (descriptor == null) {
-            audit.deny("API_NOT_REGISTERED");
-            return error(HttpStatus.NOT_FOUND, UnifiedErrors.NOT_FOUND_OR_FORBIDDEN);
-        }
+        ApiDescriptor descriptor = target;
         if (!descriptor.enabled()) {
             audit.deny("API_DISABLED");
             return error(HttpStatus.NOT_FOUND, UnifiedErrors.NOT_FOUND_OR_FORBIDDEN);
-        }
-
-        // G3：写操作必须先拿到用户确认（§18.4.5 W1 / §19.9），一次性消费
-        if (descriptor.kind().isWrite()
-                && (isBlank(request.confirmId()) || !confirmStore.consume(request.confirmId(), userId))) {
-            audit.deny("CONFIRM_REQUIRED");
-            return error(HttpStatus.FORBIDDEN, UnifiedErrors.FORBIDDEN);
         }
 
         // G3：权限判定（唯一判定点，§4.8 节点 E）——比对的键是注册行 id，不是任何可读编码
@@ -137,12 +152,20 @@ public class GatewayDataController {
             return error(HttpStatus.SERVICE_UNAVAILABLE, UnifiedErrors.SERVICE_UNAVAILABLE);
         }
 
+        // 只在授权及熔断检查通过后消费凭据，避免无权或不可执行的请求浪费确认。
+        if (descriptor.kind().isWrite()) {
+            if (isBlank(request.confirmId()) || !confirmStore.consumeForEndpoint(request.confirmId(), userId, request.sessionId(), endpointCode)) {
+                audit.deny("CONFIRM_REQUIRED");
+                return error(HttpStatus.FORBIDDEN, UnifiedErrors.FORBIDDEN);
+            }
+        }
+
         // G5：放行也记账（谁 / 哪个接口 / 什么时候）
         audit.allow();
 
         String requestId = request.requestId();
         String traceId = userContext.traceId() == null ? requestId : userContext.traceId();
-        CallerInfo caller = new CallerInfo(userId, requestId, traceId, request.skillCode(), request.confirmId());
+        CallerInfo caller = new CallerInfo(userId, requestId, traceId, request.skillCode(), request.confirmId(), endpointCode, metadataVersion);
         ApiEnvelope<Map<String, Object>> envelope = new ApiEnvelope<>(caller, request.args());
         try {
             DownstreamResponse response = downstream.send(envelope, descriptor);
@@ -158,16 +181,11 @@ public class GatewayDataController {
         } catch (DownstreamUnavailableException e) {
             breaker.recordFailure();
             audit.deny(e.isTimeout() ? "DOWNSTREAM_TIMEOUT" : "DOWNSTREAM_UNAVAILABLE");
-            log.warn("接口服务不可用 route={} timeout={} message={}", routeLabel(request), e.isTimeout(), e.getMessage());
+            log.warn("接口服务不可用 endpointCode={} timeout={} message={}", endpointCode, e.isTimeout(), e.getMessage());
             return error(
                     e.isTimeout() ? HttpStatus.GATEWAY_TIMEOUT : HttpStatus.BAD_GATEWAY,
                     UnifiedErrors.SERVICE_UNAVAILABLE);
         }
-    }
-
-    /** 审计与日志里的接口标识（只用来留痕，绝不参与路由或判定）。 */
-    private static String routeLabel(ApiCallRequest request) {
-        return request.httpMethod() + " " + request.httpPath();
     }
 
     private static ResponseEntity<String> error(HttpStatus status, String message) {

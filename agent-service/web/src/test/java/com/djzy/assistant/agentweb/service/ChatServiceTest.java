@@ -562,57 +562,16 @@ class ChatServiceTest {
         }
     }
 
-    // ---------- 技能下发（H-06a）：平台把「这一轮可见的技能」交给运行时的这条路 ----------
-
     @Test
-    void 没开技能下发时_不问网关要技能清单() {
-        // 开关关着（默认）：每一轮都不该为此多打一次网关——没有技能用它，那就是白花的往返。
-        CountingToolPlane tools = new CountingToolPlane();
-        ChatService service = service(new NoopRuntimeAdapter(), 10, tools);
-        String sessionId = service.createSession(ALICE);
-        EntryTicketService.IssuedTicket issued = service.startTurn(ALICE, "t", sessionId, "你好", List.of());
-
-        service.attach(issued.ticket(), -1).collectList().block(Duration.ofSeconds(5));
-
-        assertThat(tools.skillQueries).isZero();
-    }
-
-    @Test
-    void 开了技能下发时_这一轮可见的技能清单进到运行时请求里() {
-        properties.setWorkspaceSkills("workspace");
-        CountingToolPlane tools = new CountingToolPlane();
+    void 不再下发旧技能包到运行时工作区() {
         RecordingRuntime runtime = new RecordingRuntime();
-        ChatService service = service(runtime, 10, tools);
+        ChatService service = service(runtime, 10, ToolPlane.empty());
         String sessionId = service.createSession(ALICE);
         EntryTicketService.IssuedTicket issued = service.startTurn(ALICE, "t", sessionId, "你好", List.of());
 
         service.attach(issued.ticket(), -1).collectList().block(Duration.ofSeconds(5));
 
-        assertThat(tools.skillQueries).isEqualTo(1);
-        assertThat(runtime.lastRequest.visibleSkills())
-                .as("清单要到得了运行时：技能内容由运行时写进工作区")
-                .containsExactly("doctor_income");
-    }
-
-    /** 会数「被问过几次技能清单」的工具面；其余照骨架形态（没有工具）。 */
-    private static final class CountingToolPlane implements ToolPlane {
-        private int skillQueries;
-
-        @Override
-        public ToolCatalog catalogFor(String bearerToken) {
-            return ToolCatalog.empty();
-        }
-
-        @Override
-        public ToolInvoker invokerFor(String bearerToken) {
-            return request -> Mono.empty();
-        }
-
-        @Override
-        public List<String> skillsFor(String bearerToken) {
-            skillQueries++;
-            return List.of("doctor_income");
-        }
+        assertThat(runtime.lastRequest.visibleSkills()).isEmpty();
     }
 
     /** 会把这一轮的请求记下来的运行时：用来断言「平台往运行时里塞了什么」。 */

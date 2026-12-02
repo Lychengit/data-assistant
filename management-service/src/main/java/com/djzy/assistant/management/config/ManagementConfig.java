@@ -136,17 +136,11 @@ public class ManagementConfig {
         return new JdbcLlmProviderStore(dataSource, apiKeyCipher);
     }
 
-    /** M3 技能包管理（§18.4.6）：版本台账 + 内容寻址的技能包存储（落在 ObjectStorage 端口上，本机文件系统 / 生产对象存储）。 */
+    /** 数据库技能及管理员配置的接口绑定。 */
     @Bean
-    public com.djzy.assistant.management.repo.SkillPackageRepository skillPackageRepository(
+    public com.djzy.assistant.management.repo.SkillRepository skillRepository(
             DataSource dataSource) {
-        return new com.djzy.assistant.management.repo.JdbcSkillPackageRepository(dataSource);
-    }
-
-    @Bean
-    public com.djzy.assistant.management.skill.SkillPackageStore skillPackageStore(
-            com.djzy.assistant.common.storage.ObjectStorage objectStorage) {
-        return new com.djzy.assistant.management.skill.ObjectStorageSkillPackageStore(objectStorage);
+        return new com.djzy.assistant.management.repo.JdbcSkillRepository(dataSource);
     }
 
     /** 审计读的记录写入走**可写**连接（§20.4）。 */

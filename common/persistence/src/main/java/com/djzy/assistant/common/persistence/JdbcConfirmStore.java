@@ -38,6 +38,12 @@ public final class JdbcConfirmStore implements ConfirmStore {
             VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
             """;
 
+    private static final String CONSUME_ENDPOINT = """
+            UPDATE pending_confirm SET status = 'approved', resolved_at = now()
+             WHERE confirm_id = ? AND user_id = ? AND session_id = ? AND action = ?
+               AND status = 'pending' AND expires_at > now()
+            """;
+
     /** 凭据活多久：与技能执行脚本里那一次确认同一个口径（30 分钟）。 */
     private static final Duration DEFAULT_TTL = Duration.ofMinutes(30);
 
@@ -108,5 +114,12 @@ public final class JdbcConfirmStore implements ConfirmStore {
             return false;
         }
         return jdbc.update(CONSUME, confirmId, userId) == 1;
+    }
+
+    @Override
+    public boolean consumeForEndpoint(String confirmId, String userId, String sessionId, String endpointCode) {
+        if (confirmId == null || confirmId.isBlank() || userId == null || userId.isBlank()
+                || sessionId == null || sessionId.isBlank() || endpointCode == null || endpointCode.isBlank()) return false;
+        return jdbc.update(CONSUME_ENDPOINT, confirmId, userId, sessionId, endpointCode) == 1;
     }
 }

@@ -63,6 +63,49 @@ class SandboxDockerEndToEndTest {
     private static final Path WORKSPACE = Path.of("target", "sandbox-docker-e2e-workspace");
 
     @Test
+    void Docker执行输出超过框架限制时末尾无法取得(@org.junit.jupiter.api.io.TempDir Path staged) throws Exception {
+        assumeTrue(DockerCli.available(), "本机 Docker 不可用");
+        Process check = new ProcessBuilder("docker", "image", "inspect", "doctor-assistant/sandbox-python:3.12")
+                .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        assumeTrue(check.waitFor() == 0, "本机未准备 Python 镜像");
+        var settings = new SandboxSettings(true, "doctor-assistant/sandbox-python:3.12", "/workspace", null, null, null, List.of("skills/"), null);
+        var context = settings.toFilesystemSpec().toSandboxContext(staged);
+        var options = (DockerSandboxClientOptions) context.getClientOptions();
+        try (Sandbox sandbox = options.createClient().create(context.getWorkspaceSpec(), context.getSnapshotSpec(), options)) {
+            sandbox.start();
+            var output = sandbox.exec(RuntimeContext.empty(), "python3 -c 'print(chr(120)*600000+chr(90))'", 30);
+            assertTrue(output.truncated());
+            assertFalse(output.stdout().contains("Z"));
+            assertTrue(output.stdout().length() < 600000);
+        }
+    }
+
+    @Test
+    void Python多脚本投影和默认网络隔离(@org.junit.jupiter.api.io.TempDir Path staged) throws Exception {
+        assumeTrue(DockerCli.available(), "本机 Docker 不可用");
+        Process imageCheck = new ProcessBuilder("docker", "image", "inspect", "doctor-assistant/sandbox-python:3.12")
+                .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        assumeTrue(imageCheck.waitFor() == 0, "本机未准备 Python 沙箱镜像");
+        Path scripts = staged.resolve("skills/demo");
+        Files.createDirectories(scripts);
+        Files.writeString(scripts.resolve("helper.py"), "def value(): return 'HELPER_OK'\n", StandardCharsets.UTF_8);
+        Files.writeString(scripts.resolve("main.py"), "import helper, sys, socket, os\nprint(helper.value())\nprint('ARG=' + sys.argv[1])\nprint('UID=' + str(os.geteuid()))\nprint('DOCKER_SOCKET=' + str(os.path.exists('/var/run/docker.sock')))\ns=socket.socket(); s.settimeout(1)\ntry:\n s.connect(('203.0.113.1', 80)); print('NETWORK_OPEN')\nexcept OSError:\n print('NETWORK_BLOCKED')\nfinally:\n s.close()\n", StandardCharsets.UTF_8);
+        SandboxSettings settings = new SandboxSettings(true, "doctor-assistant/sandbox-python:3.12",
+                SandboxSettings.DEFAULT_WORKSPACE_ROOT, null, null, null, SandboxSettings.DEFAULT_SHARED_PREFIXES, null);
+        SandboxContext context = settings.toProjectingFilesystemSpec().toSandboxContext(staged);
+        RuntimeContext user = RuntimeContext.builder().userId("python-test").sessionId("python-s1").build();
+        SandboxManager manager = new SandboxManager(new DockerSandboxClient(),
+                new SessionSandboxStateStore(new InMemoryAgentStateStore(), AGENT_NAME), AGENT_NAME);
+        String output = 跑一轮(manager, context, user, "python3 /workspace/skills/demo/main.py 'hello world'");
+        assertTrue(output.contains("HELPER_OK"), output);
+        assertTrue(output.contains("ARG=hello world"), output);
+        assertTrue(output.contains("UID=1000"), output);
+        assertTrue(output.contains("DOCKER_SOCKET=False"), output);
+        assertTrue(output.contains("NETWORK_BLOCKED"), output);
+        assertFalse(output.contains("NETWORK_OPEN"), output);
+    }
+
+    @Test
     void 命令在真容器里跑_技能落共享库_临时文件留在容器里() throws Exception {
         assumeTrue(DockerCli.available(), "本机没有可用的 Docker（docker version 跑不通），跳过真容器用例");
 

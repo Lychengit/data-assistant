@@ -8,7 +8,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import javax.sql.DataSource;
@@ -23,11 +22,8 @@ public final class JdbcApiRegistry implements ApiRegistry {
 
     private static final String COLUMNS = """
             id, name, service, http_method, http_path, kind, resource,
-            param_schema, enabled, scenario, result_schema
+            param_schema, enabled, scenario, result_schema, endpoint_code
             """;
-
-    private static final String FIND_BY_ROUTE =
-            "SELECT " + COLUMNS + " FROM sys_api WHERE service = ? AND upper(http_method) = ? AND http_path = ?";
 
     private final JdbcTemplate jdbc;
 
@@ -40,15 +36,10 @@ public final class JdbcApiRegistry implements ApiRegistry {
     }
 
     @Override
-    public Optional<ApiDescriptor> findByRoute(String service, String httpMethod, String httpPath) {
-        if (isBlank(service) || isBlank(httpMethod) || isBlank(httpPath)) {
-            return Optional.empty();
-        }
-        // 方法名归一后再比：库里存 post / 请求里是 POST 不该被当成两个接口（那样会静默 404）
-        String normalized = httpMethod.trim().toUpperCase(Locale.ROOT);
-        return jdbc.query(FIND_BY_ROUTE, (rs, rowNum) -> toDescriptor(rs), service.trim(), normalized, httpPath.trim())
-                .stream()
-                .findFirst();
+    public Optional<ApiDescriptor> findByCode(String endpointCode) {
+        if (endpointCode == null || !endpointCode.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")) return Optional.empty();
+        return jdbc.query("SELECT " + COLUMNS + " FROM sys_api WHERE endpoint_code = ?",
+                (rs, rowNum) -> toDescriptor(rs), endpointCode).stream().findFirst();
     }
 
     @Override
@@ -73,11 +64,14 @@ public final class JdbcApiRegistry implements ApiRegistry {
                 readMap(rs.getString("param_schema")),
                 rs.getBoolean("enabled"),
                 rs.getString("scenario"),
-                readMap(rs.getString("result_schema")));
+                readMap(rs.getString("result_schema")),
+                rs.getString("endpoint_code"));
     }
 
     private static ApiKind toKind(String kind) {
-        return kind != null && kind.equalsIgnoreCase("write") ? ApiKind.WRITE : ApiKind.READ;
+        if ("read".equalsIgnoreCase(kind)) return ApiKind.READ;
+        if ("write".equalsIgnoreCase(kind)) return ApiKind.WRITE;
+        throw new IllegalStateException("接口副作用类型无效");
     }
 
     private static Map<String, Object> readMap(String json) {
@@ -102,7 +96,4 @@ public final class JdbcApiRegistry implements ApiRegistry {
         }
     }
 
-    private static boolean isBlank(String value) {
-        return value == null || value.isBlank();
-    }
 }

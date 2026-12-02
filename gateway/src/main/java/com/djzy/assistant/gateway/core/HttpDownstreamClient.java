@@ -3,6 +3,7 @@ package com.djzy.assistant.gateway.core;
 import com.djzy.assistant.common.api.ApiDescriptor;
 import com.djzy.assistant.common.api.InternalCallCodec;
 import com.djzy.assistant.common.api.ApiEnvelope;
+import com.djzy.assistant.common.api.EndpointCatalogProtocol;
 import com.djzy.assistant.common.security.ServiceCredential;
 import com.djzy.assistant.common.security.ServiceSigner;
 import com.djzy.assistant.gateway.config.GatewayProperties;
@@ -64,6 +65,10 @@ public final class HttpDownstreamClient implements DownstreamClient {
         int attempts = write ? 1 : readRetries + 1;
         Duration timeout = write ? writeTimeout : readTimeout;
         URI uri = router.uriFor(descriptor);
+        String method = descriptor.httpMethod();
+        if (!EndpointCatalogProtocol.supportsMethod(method)) {
+            throw new IllegalArgumentException("不支持的接口 HTTP 方法");
+        }
 
         DownstreamUnavailableException last = null;
         for (int attempt = 0; attempt < attempts; attempt++) {
@@ -71,11 +76,11 @@ public final class HttpDownstreamClient implements DownstreamClient {
                 sleepQuietly(100L << (attempt - 1));
             }
             try {
-                Map<String, String> signature = ServiceSigner.sign(credential, "POST", uri.getPath(), Map.of(), body);
+                Map<String, String> signature = ServiceSigner.sign(credential, method, uri.getPath(), Map.of(), body);
                 HttpRequest.Builder builder = HttpRequest.newBuilder(uri)
                         .timeout(timeout)
                         .header("Content-Type", "application/json;charset=UTF-8")
-                        .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
+                        .method(method, HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
                 signature.forEach(builder::header);
                 HttpResponse<String> response =
                         client.send(builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));

@@ -79,6 +79,18 @@ public final class InterfaceDoctorTestSupport {
         return post(baseUrl, httpPath, body, ServiceSigner.sign(GATEWAY, "POST", httpPath, Map.of(), body));
     }
 
+    public static HttpResult get(String baseUrl, String path, Map<String, String> headers) {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(baseUrl + path))
+                .timeout(Duration.ofSeconds(10)).GET();
+        headers.forEach(builder::header);
+        try {
+            HttpResponse<String> response = HTTP.send(builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            return new HttpResult(response.statusCode(), response.body());
+        } catch (Exception e) {
+            throw new IllegalStateException("调用接口服务失败：" + path, e);
+        }
+    }
+
     /** 指定时间戳与 nonce（重放 / 过期 / 篡改用例）。 */
     public static HttpResult signedPostWith(
             String baseUrl, String path, String body, ServiceCredential credential, long timestampSeconds, String nonce) {

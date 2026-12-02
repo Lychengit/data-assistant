@@ -1,10 +1,13 @@
 package com.djzy.assistant.iface.doctor.web;
 
 import com.djzy.assistant.common.api.ApiEnvelope;
+import com.djzy.assistant.common.api.ApiKind;
 import com.djzy.assistant.common.api.ApiResult;
 import com.djzy.assistant.common.security.Hmac;
 import com.djzy.assistant.common.storage.ObjectStorage;
 import com.djzy.assistant.iface.doctor.repo.ArtifactRegistry;
+import com.djzy.assistant.iface.doctor.catalog.AgentEndpoint;
+import com.djzy.assistant.iface.doctor.catalog.AgentField;
 import com.djzy.assistant.iface.doctor.service.DoctorQueryResult;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.Valid;
@@ -82,6 +85,8 @@ public class DoctorExportUploadApi {
     }
 
     @PostMapping(path = PATH, produces = MediaType.APPLICATION_JSON_VALUE)
+    @AgentEndpoint(code = "doctor.export.upload", name = "导出文件上传", summary = "保存生成的文件并返回下载链接。",
+            whenToUse = "用户确认导出已生成的文件时", sideEffect = ApiKind.WRITE)
     public ApiResult upload(@Valid @RequestBody ApiEnvelope<Args> body) {
         Args args = body.args();
         String fileName = sanitize(args.fileName());
@@ -180,21 +185,21 @@ public class DoctorExportUploadApi {
     }
 
     /**
-     * 入参：字段名必须与 {@code sys_api.param_schema.properties} 一致（启动自检会对账）。
+     * 入参 DTO 与注解是模型契约的来源。
      *
      * <p>{@code sandbox_path} 是**平台与模型之间**的约定，不参与这里的业务：模型在对话里只给一个
      * 沙箱内的路径，宿主代理（agent-service）把那份文件的字节读出来、填进 {@code content_base64}，
      * 再把 {@code sandbox_path} **摘掉**之后才发到本服务。所以这个字段在本服务里永远读不到值，
-     * 它存在只为了让"注册表与 DTO 字段一致"这条自检继续成立。
+     * 该字段暂时保留供现有工具面识别，统一工具迁移时应将平台专用参数与业务 DTO 分离。
      *
      * <p>为什么不干脆让模型搬运 base64：实测它会打印截断预览、再凭碎片拼出一份打不开的坏文件
      * （2026-09-27）。不透明的长字符串不该经过语言模型，路径才该。
      */
     public record Args(
-            @NotBlank(message = "file_name 必填") @JsonProperty("file_name") String fileName,
-            @NotBlank(message = "content_base64 必填") @JsonProperty("content_base64") String contentBase64,
-            @JsonProperty("sandbox_path") String sandboxPath,
-            @JsonProperty("content_type") String contentType,
-            @JsonProperty("session_id") String sessionId,
-            @JsonProperty("artifact_name") String artifactName) {}
+            @AgentField(description = "导出文件名") @NotBlank(message = "file_name 必填") @JsonProperty("file_name") String fileName,
+            @AgentField(description = "文件内容，由平台填充") @NotBlank(message = "content_base64 必填") @JsonProperty("content_base64") String contentBase64,
+            @AgentField(description = "沙箱中已生成文件的路径") @JsonProperty("sandbox_path") String sandboxPath,
+            @AgentField(description = "文件 MIME 类型") @JsonProperty("content_type") String contentType,
+            @AgentField(description = "归属会话 ID") @JsonProperty("session_id") String sessionId,
+            @AgentField(description = "工件显示名称") @JsonProperty("artifact_name") String artifactName) {}
 }

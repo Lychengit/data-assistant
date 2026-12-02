@@ -7,16 +7,15 @@ import java.util.Optional;
 /**
  * 接口注册表读取端口（{@code sys_api}）。
  *
- * <p>网关 G2 用 {@link #findByRoute} 把「服务 + 方法 + 路径」解析成注册行——**这一查同时也是
- * 授权的主体**：查不到行就是 404，查到行才谈得上"这个用户有没有这把钥匙"。
- *
- * <p>接口服务**不用**它判权限——判定只在网关（§19.7）。它只在启动自检时读一次，做「本地路由 vs
- * 注册表」对账。
+ * <p>调用按 {@link #findByCode} 解析稳定业务身份并基于主键校验授权。
+ * 接口服务不使用该端口判定权限，迁移期间仍单独读取注册表做启动对账。
  */
 public interface ApiRegistry {
 
-    /** 按身份三元组精确匹配（大小写与前后空白都已归一）。 */
-    Optional<ApiDescriptor> findByRoute(String service, String httpMethod, String httpPath);
+    /** 按代码声明的稳定业务编码查询；未迁移的记录不应按路径推测编码。 */
+    default Optional<ApiDescriptor> findByCode(String endpointCode) {
+        return Optional.empty();
+    }
 
     /**
      * 按注册行 id 批量取元数据（能力清单用）。

@@ -24,8 +24,8 @@ public interface ConfirmRegistrar {
      * @param summary 给审计与界面看的一句话：确认的是什么操作
      * @return 凭据 id；登记不了返回 {@code null}
      */
-    String register(String userId, String sessionId, String turnId, String summary);
+    String register(String userId, String sessionId, String turnId, String summary, String endpointCode);
 
     /** 不装：不登记任何凭据（写操作照旧过不了网关的确认闸口，行为与改造前一致）。 */
-    ConfirmRegistrar NONE = (userId, sessionId, turnId, summary) -> null;
+    ConfirmRegistrar NONE = (userId, sessionId, turnId, summary, bindingHash) -> null;
 }

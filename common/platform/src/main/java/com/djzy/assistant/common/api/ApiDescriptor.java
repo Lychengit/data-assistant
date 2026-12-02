@@ -8,8 +8,8 @@ import java.util.Objects;
 /**
  * 接口注册元数据（{@code sys_api}，§4.7 / §18.4.6 M4）。
  *
- * <p>身份 = {@link #route()}（服务 + 方法 + 路径），不是某个编码；{@code id} 只用于授权比对
- * （{@code role_api.api_id}），调用方永远只传三元组。
+ * <p>{@code endpointCode} 是目标业务身份，{@code id} 是授权关联的内部主键，{@link #route()}
+ * 是执行路由。迁移期间旧管理入口仍维护路由及契约，未迁移行的编码为 null。
  *
  * <p>这份元数据有**两个读者**，字段因此分成两组：
  * <ul>
@@ -49,7 +49,15 @@ public record ApiDescriptor(
         Map<String, Object> paramSchema,
         boolean enabled,
         String scenario,
-        Map<String, Object> resultSchema) {
+        Map<String, Object> resultSchema,
+        String endpointCode) {
+
+    /** 旧入口尚未迁移期间使用的构造器；不推测缺失的业务编码。 */
+    public ApiDescriptor(long id, String name, String service, String httpMethod, String httpPath,
+            ApiKind kind, String resource, Map<String, Object> paramSchema, boolean enabled,
+            String scenario, Map<String, Object> resultSchema) {
+        this(id, name, service, httpMethod, httpPath, kind, resource, paramSchema, enabled, scenario, resultSchema, null);
+    }
 
     public ApiDescriptor {
         Objects.requireNonNull(service, "service");
@@ -64,9 +72,12 @@ public record ApiDescriptor(
         paramSchema = immutable(paramSchema);
         resultSchema = immutable(resultSchema);
         scenario = scenario == null || scenario.isBlank() ? null : scenario.trim();
+        if (endpointCode != null && !endpointCode.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")) {
+            throw new IllegalArgumentException("接口业务编码无效");
+        }
     }
 
-    /** 接口身份三元组。 */
+    /** 仅供程序执行的内部路由；旧入口迁移完成前也用于旧授权查询。 */
     public ApiRoute route() {
         return new ApiRoute(service, httpMethod, httpPath);
     }
@@ -78,7 +89,7 @@ public record ApiDescriptor(
 
     public ApiDescriptor withEnabled(boolean value) {
         return new ApiDescriptor(
-                id, name, service, httpMethod, httpPath, kind, resource, paramSchema, value, scenario, resultSchema);
+                id, name, service, httpMethod, httpPath, kind, resource, paramSchema, value, scenario, resultSchema, endpointCode);
     }
 
     private static Map<String, Object> immutable(Map<String, Object> source) {

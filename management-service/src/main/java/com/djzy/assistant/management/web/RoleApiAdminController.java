@@ -23,7 +23,7 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * M2 角色/接口授权入口（§18.4.6）：**只有 admin 可进**，每次改动写 {@code config_audit}。
  *
- * <p>接口用 {@code apiId} 指代（{@code sys_api.id}），**不传数据范围**——范围由接口服务基于登录人推导（§19.1）。
+ * <p>接口用 {@code endpointCode} 指代，**不传数据范围**——范围由接口服务基于登录人推导（§19.1）。
  */
 @RestController
 @RequestMapping("/v1/admin/role-api")
@@ -51,22 +51,22 @@ public class RoleApiAdminController {
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
             @RequestHeader(value = "X-Request-Id", required = false) String requestId) {
         UserIdentity admin = currentUserService.requireAdmin(authorization);
-        if (request == null || request.apiId() == null) {
-            throw new IllegalArgumentException("缺少接口 id");
+        if (request == null || request.endpointCode() == null) {
+            throw new IllegalArgumentException("缺少接口编码");
         }
         RoleApiGrantView view =
-                adminService.grant(request.roleCode(), request.apiId(), admin.userId(), requestIdOf(requestId));
+                adminService.grant(request.roleCode(), request.endpointCode(), admin.userId(), requestIdOf(requestId));
         return ResponseEntity.ok(toBody(view));
     }
 
     @DeleteMapping(produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<Map<String, Object>> revoke(
             @RequestParam("roleCode") String roleCode,
-            @RequestParam("apiId") long apiId,
+            @RequestParam("endpointCode") String endpointCode,
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
             @RequestHeader(value = "X-Request-Id", required = false) String requestId) {
         UserIdentity admin = currentUserService.requireAdmin(authorization);
-        boolean deleted = adminService.revoke(roleCode, apiId, admin.userId(), requestIdOf(requestId));
+        boolean deleted = adminService.revoke(roleCode, endpointCode, admin.userId(), requestIdOf(requestId));
         return ResponseEntity.ok(Map.of("revoked", deleted));
     }
 
@@ -74,11 +74,11 @@ public class RoleApiAdminController {
         return header == null || header.isBlank() ? UUID.randomUUID().toString() : header;
     }
 
-    /** 对外视图：接口身份给全（方法 + 路径），行号给 {@code apiId}——管理端不必再拿名字去猜。 */
+    /** 对外视图：接口编码是身份，方法与路径仅供展示。 */
     private static Map<String, Object> toBody(RoleApiGrantView view) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("roleCode", view.roleCode());
-        body.put("apiId", view.apiId());
+        body.put("endpointCode", view.endpointCode());
         body.put("httpMethod", view.httpMethod());
         body.put("httpPath", view.httpPath());
         body.put("route", view.display());
@@ -86,5 +86,5 @@ public class RoleApiAdminController {
     }
 
     /** 授权请求体：**没有 scope 字段**——数据范围不由授权承载（§19.1）。 */
-    public record RoleApiGrantRequest(String roleCode, Long apiId) {}
+    public record RoleApiGrantRequest(String roleCode, String endpointCode) {}
 }

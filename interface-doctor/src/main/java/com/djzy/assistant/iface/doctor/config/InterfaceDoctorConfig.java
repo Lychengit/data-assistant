@@ -1,6 +1,7 @@
 package com.djzy.assistant.iface.doctor.config;
 
 import com.djzy.assistant.common.audit.DataAccessAuditWriter;
+import com.djzy.assistant.common.api.EndpointCatalogProtocol;
 import com.djzy.assistant.common.persistence.JdbcDataAccessAuditWriter;
 import com.djzy.assistant.common.persistence.RedisNonceStore;
 import com.djzy.assistant.common.security.InMemoryNonceStore;
@@ -29,11 +30,11 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 /**
  * 接口服务装配：I1 验签（网关唯一调用方）、I3–I5 参数校验 + 参数化执行、I6 直写审计（§18.4.5 / §20.1）。
  *
- * <p>这里**没有**权限库、没有网关回调、没有身份解析器：接口服务只使用网关验签后下发的 userId（§20.1.6-6）。
+ * <p>接口服务不重新计算角色授权、不回调网关、不解析登录令牌，业务代码使用网关验签后下发的 userId。
+ * 启动时会读写接口身份表以登记新编码，不会自动创建角色或技能授权。
  *
- * <p>也没有"接口目录"bean：每个接口自己声明路径与入参 DTO，启动时由
- * {@code RegisteredRouteCatalog} 与 {@code sys_api} 对账。以前那份本地目录是第二份清单，
- * 与注册表之间没有任何东西保证一致。
+ * <p>接口目录由 {@code RegisteredRouteCatalog} 从实际路由和注解生成；注册表只保存授权主体及启停状态，
+ * 新编码自动登记但不会自动授权。
  */
 @Configuration
 @Import(ObjectStorageConfig.class)
@@ -76,11 +77,27 @@ public class InterfaceDoctorConfig {
     public FilterRegistrationBean<SignatureVerificationFilter> inboundSignatureFilter(
             ServiceVerifier serviceVerifier, SecurityAuditLog securityAuditLog, DoctorInterfaceProperties properties) {
         String prefix = properties.getApiPrefix();
+        if ((prefix + "/").startsWith(EndpointCatalogProtocol.PREFIX)
+                || EndpointCatalogProtocol.PREFIX.startsWith(prefix + "/")) {
+            throw new IllegalStateException("业务接口前缀不能与内部目录前缀重叠");
+        }
         FilterRegistrationBean<SignatureVerificationFilter> registration = new FilterRegistrationBean<>(
                 new SignatureVerificationFilter(serviceVerifier, securityAuditLog, "interface-doctor", prefix + "/"));
         registration.addUrlPatterns(prefix + "/*");
         registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 10);
         registration.setName("inboundSignatureFilter");
+        return registration;
+    }
+
+    /** 内部目录使用固定地址，独立验签并与业务路径分离。 */
+    @Bean
+    public FilterRegistrationBean<SignatureVerificationFilter> catalogSignatureFilter(
+            ServiceVerifier verifier, SecurityAuditLog audit) {
+        FilterRegistrationBean<SignatureVerificationFilter> registration = new FilterRegistrationBean<>(
+                new SignatureVerificationFilter(verifier, audit, "interface-doctor", EndpointCatalogProtocol.PREFIX));
+        registration.addUrlPatterns(EndpointCatalogProtocol.PREFIX + "*");
+        registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 11);
+        registration.setName("catalogSignatureFilter");
         return registration;
     }
 
