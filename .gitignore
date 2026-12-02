@@ -20,3 +20,6 @@ interface-doctor/data/
 # 从 agent-service/web 工作目录启动时生成的本地运行数据
 /agent-service/web/data/
 /agent-service/web/deploy/local-windows/.local/
+
+# Windows 运行缓存不属于项目，避免再次提交
+/%SystemDrive%/
