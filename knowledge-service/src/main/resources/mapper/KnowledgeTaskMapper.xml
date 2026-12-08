@@ -1,0 +1,184 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.knowledge.KnowledgeTaskMapper">
+  <select id="lockDocument" resultType="string">
+    SELECT CAST(id AS text) FROM knowledge_document
+     WHERE library_code=#{library} AND id=#{documentId} AND deletion_state='active'
+     FOR UPDATE
+  </select>
+  <select id="hasUnfinished" resultType="boolean">
+    SELECT EXISTS(SELECT 1 FROM knowledge_document_task
+                   WHERE document_id=#{documentId} AND state IN ('queued','running','reconcile'))
+  </select>
+  <insert id="enqueue">
+    INSERT INTO knowledge_document_task(document_id, kind, requested_by, detail)
+    VALUES (#{documentId}, #{kind}, #{requestedBy}, CAST(#{detail} AS jsonb))
+  </insert>
+  <select id="next" resultType="map">
+    SELECT t.id, t.document_id, t.kind, t.detail::text AS detail
+      FROM knowledge_document_task t JOIN knowledge_document d ON d.id=t.document_id
+     WHERE t.kind=#{kind} AND t.state='queued'
+       AND NOT EXISTS (SELECT 1 FROM knowledge_document_task active
+                        WHERE active.document_id=t.document_id AND active.state IN ('running','reconcile'))
+       AND NOT EXISTS (SELECT 1 FROM knowledge_document_task earlier
+                        WHERE earlier.document_id=t.document_id AND earlier.state='queued' AND earlier.id &lt; t.id)
+     ORDER BY t.id LIMIT 1 FOR UPDATE OF t,d SKIP LOCKED
+  </select>
+  <update id="claim">
+    UPDATE knowledge_document_task SET state='running', execution_id=#{executionId}, worker_id=#{workerId},
+           attempt=attempt+1, started_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP, error_message=NULL
+     WHERE id=#{id} AND state='queued'
+  </update>
+  <select id="staleByAge" resultType="map">
+    SELECT id,document_id,kind,detail::text AS detail,execution_id FROM knowledge_document_task
+     WHERE state='running' AND updated_at &lt; CURRENT_TIMESTAMP - (#{seconds} * INTERVAL '1 second')
+     ORDER BY updated_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+  </select>
+  <select id="uncertainTasks" resultType="map">
+    SELECT t.id,t.document_id,t.execution_id,t.kind,t.detail-&gt;&gt;'parsedKey' AS parsed_key,d.library_code
+      FROM knowledge_document_task t
+      JOIN knowledge_document d ON d.id=t.document_id
+     WHERE t.kind IN ('parse','document_index','relation_index') AND t.state='reconcile'
+     ORDER BY t.updated_at,t.id LIMIT 10
+  </select>
+  <update id="touchUncertain">
+    UPDATE knowledge_document_task SET updated_at=CURRENT_TIMESTAMP
+     WHERE id=#{id} AND execution_id=#{executionId} AND state='reconcile'
+  </update>
+  <select id="lockOwned" resultType="map">
+    SELECT t.document_id, t.kind, d.library_code
+      FROM knowledge_document_task t JOIN knowledge_document d ON d.id=t.document_id
+     WHERE t.id=#{id} AND t.execution_id=#{executionId} AND t.state=#{state}
+       AND d.deletion_state IN ('active','deleting')
+     FOR UPDATE OF t,d
+  </select>
+  <select id="parseSource" resultType="map">
+    SELECT d.storage_key FROM knowledge_document_task t JOIN knowledge_document d ON d.id=t.document_id
+     WHERE t.id=#{id} AND t.execution_id=#{executionId} AND t.state='running' AND t.kind='parse'
+       AND d.deletion_state='active' AND d.reprocess_state='idle' AND d.status='stored'
+  </select>
+  <sql id="indexableContent">
+    (d.content_format IN ('pdf','markdown') OR (d.content_format='xmind' AND d.status='parsed'))
+  </sql>
+  <sql id="pendingRelation">
+    (d.relation_status='pending' OR (d.relation_status='duplicate' AND d.relation_retry_requested))
+  </sql>
+  <select id="pendingDocumentIndex" resultType="map">
+    SELECT d.id FROM knowledge_document d JOIN knowledge_library k ON k.code=d.library_code
+     WHERE <include refid="indexableContent"/> AND d.document_index_status='pending'
+       AND d.deletion_state='active' AND d.reprocess_state='idle' AND d.version_state IN ('active','staged')
+       AND k.enabled=true AND k.document_enabled=true
+       AND NOT EXISTS (SELECT 1 FROM knowledge_document_task t
+                        WHERE t.document_id=d.id AND t.state IN ('queued','running','reconcile'))
+     ORDER BY d.created_at,d.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED
+  </select>
+  <select id="documentIndexSource" resultType="map">
+    SELECT d.library_code FROM knowledge_document_task t JOIN knowledge_document d ON d.id=t.document_id
+      JOIN knowledge_library k ON k.code=d.library_code
+     WHERE t.id=#{id} AND t.execution_id=#{executionId} AND t.state='running' AND t.kind='document_index'
+       AND <include refid="indexableContent"/>
+       AND d.deletion_state='active' AND d.reprocess_state='idle' AND d.document_index_status='pending'
+       AND d.version_state IN ('active','staged')
+       AND k.enabled=true AND k.document_enabled=true
+  </select>
+  <select id="pageSource" resultType="map">
+    SELECT d.content_format, CASE WHEN d.content_format='xmind' THEN d.parsed_storage_key ELSE d.storage_key END AS source_key
+      FROM knowledge_document d JOIN knowledge_library k ON k.code=d.library_code
+     WHERE d.id=#{documentId} AND d.library_code=#{library}
+       AND <include refid="indexableContent"/>
+       AND d.deletion_state='active' AND d.reprocess_state='idle' AND d.document_index_status='pending'
+       AND d.version_state IN ('active','staged') AND k.enabled AND k.document_enabled
+       AND EXISTS (SELECT 1 FROM knowledge_document_task t
+                    WHERE t.document_id=d.id AND t.kind='document_index' AND t.state='running')
+  </select>
+  <select id="pendingRelationIndex" resultType="map">
+    SELECT d.id FROM knowledge_document d JOIN knowledge_library k ON k.code=d.library_code
+     WHERE <include refid="indexableContent"/> AND <include refid="pendingRelation"/>
+       AND d.deletion_state='active' AND d.reprocess_state='idle' AND d.version_state IN ('active','staged')
+       AND k.enabled=true AND k.relation_enabled=true
+       AND NOT EXISTS (SELECT 1 FROM knowledge_document_task t
+                        WHERE t.document_id=d.id AND t.state IN ('queued','running','reconcile'))
+     ORDER BY d.created_at,d.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED
+  </select>
+  <select id="relationIndexSource" resultType="map">
+    SELECT d.library_code,d.content_format,d.storage_key,d.parsed_storage_key FROM knowledge_document_task t
+      JOIN knowledge_document d ON d.id=t.document_id JOIN knowledge_library k ON k.code=d.library_code
+     WHERE t.id=#{id} AND t.execution_id=#{executionId} AND t.state='running' AND t.kind='relation_index'
+       AND <include refid="indexableContent"/>
+       AND d.deletion_state='active' AND d.reprocess_state='idle' AND <include refid="pendingRelation"/>
+       AND d.version_state IN ('active','staged')
+       AND k.enabled=true AND k.relation_enabled=true
+  </select>
+  <update id="heartbeat">
+    UPDATE knowledge_document_task SET updated_at=CURRENT_TIMESTAMP
+     WHERE id=#{id} AND execution_id=#{executionId} AND state='running'
+  </update>
+  <update id="setParseTarget">
+    UPDATE knowledge_document_task SET detail=jsonb_set(detail,'{parsedKey}',to_jsonb(CAST(#{storageKey} AS text)),true),
+           updated_at=CURRENT_TIMESTAMP
+     WHERE id=#{id} AND execution_id=#{executionId} AND state='running' AND kind='parse'
+  </update>
+  <update id="reconcile">
+    UPDATE knowledge_document_task SET state='reconcile', execution_id=#{reconciliationId},
+           error_message=#{reason}, updated_at=CURRENT_TIMESTAMP
+     WHERE id=#{id} AND execution_id=#{executionId} AND state='running'
+  </update>
+  <update id="finish">
+    UPDATE knowledge_document_task SET state=#{state}, error_message=#{reason}, updated_at=CURRENT_TIMESTAMP,
+           finished_at=CURRENT_TIMESTAMP
+     WHERE id=#{id} AND execution_id=#{executionId} AND state='running'
+       AND #{state} IN ('failed','cancelled')
+  </update>
+  <update id="resolve">
+    UPDATE knowledge_document_task SET state=#{state}, error_message=#{reason}, updated_at=CURRENT_TIMESTAMP,
+           finished_at=CURRENT_TIMESTAMP
+     WHERE id=#{id} AND execution_id=#{reconciliationId} AND state='reconcile'
+       AND #{state} IN ('failed','cancelled')
+  </update>
+  <update id="retry">
+    UPDATE knowledge_document_task SET state='queued', execution_id=NULL, worker_id=NULL,
+           started_at=NULL, updated_at=CURRENT_TIMESTAMP, error_message=NULL
+     WHERE id=#{id} AND execution_id=#{reconciliationId} AND state='reconcile'
+  </update>
+  <update id="retryParseWithoutTarget">
+    UPDATE knowledge_document_task SET state='queued',execution_id=NULL,worker_id=NULL,
+           started_at=NULL,updated_at=CURRENT_TIMESTAMP,error_message=NULL
+     WHERE id=#{id} AND execution_id=#{reconciliationId} AND state='reconcile'
+       AND kind='parse' AND detail-&gt;'parsedKey' IS NULL
+  </update>
+  <update id="succeed">
+    UPDATE knowledge_document_task SET state='succeeded', error_message=NULL,
+           updated_at=CURRENT_TIMESTAMP, finished_at=CURRENT_TIMESTAMP
+     WHERE id=#{id} AND execution_id=#{executionId} AND state=#{state}
+       AND #{state} IN ('running','reconcile')
+  </update>
+  <update id="saveParse">
+    UPDATE knowledge_document SET status='parsed', parsed_storage_key=#{storageKey}, failure_reason=NULL
+     WHERE id=#{documentId} AND deletion_state IN ('active','deleting')
+  </update>
+  <update id="failParse">
+    UPDATE knowledge_document SET status='failed', failure_reason=#{reason}
+     WHERE id=#{documentId} AND deletion_state='active' AND status='stored'
+  </update>
+  <update id="saveRelation">
+    UPDATE knowledge_document SET relation_status=#{status}, relation_failure_reason=NULL, relation_retry_requested=FALSE,
+      historical_index_cleanup_state=CASE WHEN version_state='historical' THEN 'pending' ELSE historical_index_cleanup_state END,
+      historical_index_retry_at=CASE WHEN version_state='historical' THEN NULL ELSE historical_index_retry_at END
+     WHERE id=#{documentId} AND deletion_state IN ('active','deleting') AND #{status} IN ('indexed','duplicate')
+  </update>
+  <update id="failRelation">
+    UPDATE knowledge_document d SET relation_status=CASE WHEN relation_status='duplicate' THEN 'duplicate' ELSE 'failed' END,
+      relation_failure_reason=#{reason},relation_retry_requested=FALSE
+     WHERE id=#{documentId} AND deletion_state='active' AND <include refid="pendingRelation"/>
+  </update>
+  <update id="failDocumentIndex">
+    UPDATE knowledge_document SET document_index_status='failed',document_index_failure_reason=#{reason}
+     WHERE id=#{documentId} AND deletion_state='active' AND document_index_status='pending'
+  </update>
+  <update id="saveDocumentIndex">
+    UPDATE knowledge_document SET document_index_status='indexed', pageindex_id=#{indexId}, document_index_failure_reason=NULL,
+      historical_index_cleanup_state=CASE WHEN version_state='historical' THEN 'pending' ELSE historical_index_cleanup_state END,
+      historical_index_retry_at=CASE WHEN version_state='historical' THEN NULL ELSE historical_index_retry_at END
+     WHERE id=#{documentId} AND deletion_state IN ('active','deleting')
+  </update>
+</mapper>

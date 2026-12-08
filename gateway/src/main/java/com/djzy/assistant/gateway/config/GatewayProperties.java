@@ -32,6 +32,15 @@ public class GatewayProperties {
     private String serviceBaseUrlTemplate = "http://{service}:8080";
 
 
+    /** 服务名到固定地址的部署配置；未配置的服务继续使用地址模板。 */
+    private Map<String, String> serviceBaseUrls = new LinkedHashMap<>();
+
+    public Map<String, String> getServiceBaseUrls() { return serviceBaseUrls; }
+
+    public void setServiceBaseUrls(Map<String, String> serviceBaseUrls) {
+        this.serviceBaseUrls = serviceBaseUrls == null ? new LinkedHashMap<>() : new LinkedHashMap<>(serviceBaseUrls);
+    }
+
     /** 读超时（§18.4.2 G4：读 5 秒）。 */
     private Duration readTimeout = Duration.ofSeconds(5);
 
@@ -40,9 +49,6 @@ public class GatewayProperties {
 
     /** 读失败重试次数（写操作绝不自动重试，§18.4.2 G2）。 */
     private int readRetries = 2;
-
-    /** 响应体上限，超出即截断（§18.4.2 G4）。 */
-    private int maxResponseBytes = 256 * 1024;
 
     /** 用户级限速：每秒请求数（§9.3）。 */
     private int perUserQps = 5;
@@ -138,14 +144,6 @@ public class GatewayProperties {
 
     public void setReadRetries(int readRetries) {
         this.readRetries = readRetries;
-    }
-
-    public int getMaxResponseBytes() {
-        return maxResponseBytes;
-    }
-
-    public void setMaxResponseBytes(int maxResponseBytes) {
-        this.maxResponseBytes = maxResponseBytes;
     }
 
     public int getPerUserQps() {

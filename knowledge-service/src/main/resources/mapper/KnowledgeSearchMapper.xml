@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.knowledge.KnowledgeSearchMapper">
+  <select id="allowed" resultType="boolean">
+    SELECT EXISTS(SELECT 1 FROM knowledge_library k WHERE k.code=#{library} AND k.enabled=true
+      AND ((#{capability}='relation' AND k.relation_enabled=true) OR (#{capability}='document' AND k.document_enabled=true))
+      AND EXISTS (SELECT 1 FROM knowledge_library_role kr JOIN sys_user_role ur ON ur.role_id=kr.role_id
+        JOIN sys_user u ON u.id=ur.user_id WHERE kr.library_code=k.code AND u.username=#{user} AND u.status='active'))
+  </select>
+  <select id="currentSourceName" resultType="string">
+    SELECT file_name FROM knowledge_document WHERE id=#{id} AND library_code=#{library}
+      AND deletion_state='active' AND version_state='active'
+      AND (reprocess_state='idle' OR reprocess_kind NOT IN ('full',#{capability}))
+      AND ((#{capability}='relation' AND relation_status='indexed')
+        OR (#{capability}='document' AND document_index_status='indexed'))
+  </select>
+</mapper>

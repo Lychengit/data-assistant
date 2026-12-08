@@ -1,0 +1,7 @@
+lightrag-hku==1.5.8
+fastembed==0.9.1
+fastapi==0.165.0
+uvicorn==0.55.0
+redis==6.4.0
+asyncpg==0.32.0
+openai>=1.80,<3

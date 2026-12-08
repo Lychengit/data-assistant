@@ -431,53 +431,58 @@ public final class ChatService {
             return;
         }
         session.holdTurnLease(lease);
-        // 开始标记（T1-08）：开跑前先写下「这一轮开了头」，跑完再删。
-        // 实例被硬杀时框架来不及把会话写进库（L-01），只剩这一个小标记能告诉用户
-        // 「上一轮没跑完，请重发」——否则历史里会凭空少一轮。
-        markTurnStarted(session, turnId, questionTextFor(session, userId, text, continuation));
-        // 平台侧先记「用户问了什么」（§19.6 / ADR-28 ③ 模型可见即落库）：没有它，
-        // conversation_turn.user_input 永远空，审计回放也重建不出这一轮问的是什么。
-        // 续跑（HITL 确认）不算新提问，所以只在这一轮的首发路径上记。
-        String traceId = UUID.randomUUID().toString();
-        if (!continuation) {
-            record(session, AgentEvent.builder(AgentEventType.USER_MESSAGE)
-                    .session(session.sessionId())
-                    .turn(turnId)
-                    .trace(traceId)
-                    .put("text", text)
-                    .build());
-            // 顺手更新会话列表要用的那三个数（标题 / 条数 / 最后提问时刻），见下面私有方法。
-            recordQuestionForList(session, userId, text);
-        }
-        // 工具清单在这一轮取一次：既要挂给运行时，也要作为「本轮能力快照」贴到提问之后
-        // （老会话的历史里存着模型自己上一轮的能力说法，它离提问更近，不贴就会被照着抄）。
-        ToolCatalog tools = toolPlane.catalogFor(bearerToken);
-        AgentTurn turn = new AgentTurn(
-                turnId,
-                traceId,
-                text,
-                attachments,
-                Map.of(AgentTurn.ATTR_CONTEXT_REMINDER, SystemPromptComposer.turnReminder(tools)));
+        boolean readingCatalog = false;
+        AgentSession startedSession = null;
         Flux<AgentEvent> events;
         try {
-            AgentSession runtimeSession = continuation && session.runtimeSession() != null
+            // 开始标记供中断后恢复历史。续跑沿用原提问，只在首发时记录用户消息。
+            markTurnStarted(session, turnId, questionTextFor(session, userId, text, continuation));
+            String traceId = UUID.randomUUID().toString();
+            if (!continuation) {
+                record(session, AgentEvent.builder(AgentEventType.USER_MESSAGE)
+                        .session(session.sessionId())
+                        .turn(turnId)
+                        .trace(traceId)
+                        .put("text", text)
+                        .build());
+                recordQuestionForList(session, userId, text);
+            }
+            // 运行时和本轮提示共用同一份能力目录。
+            readingCatalog = true;
+            ToolCatalog tools = toolPlane.catalogFor(bearerToken);
+            readingCatalog = false;
+            AgentTurn turn = new AgentTurn(
+                    turnId,
+                    traceId,
+                    text,
+                    attachments,
+                    Map.of(AgentTurn.ATTR_CONTEXT_REMINDER, SystemPromptComposer.turnReminder(tools)));
+            startedSession = continuation && session.runtimeSession() != null
                     ? session.runtimeSession()
                     : runtime.start(runRequest(session, userId, bearerToken, turnId, tools));
-            session.beginTurn(turnId, runtimeSession);
-            events = Flux.from(runtime.stream(runtimeSession, turn));
+            session.beginTurn(turnId, startedSession);
+            events = Flux.from(runtime.stream(startedSession, turn));
         } catch (RuntimeMisconfiguredException e) {
             // 配置缺失是**可以照着改**的失败，不能和「服务故障」共用一句「请稍后再试」：
             // 用户唯一能做的动作是去管理端把模型供应商配上，所以把这句原样下发（§20.1.6：不含任何密钥）。
             log.error("轮次因运行时配置缺失而失败：sessionId={} turnId={}", session.sessionId(), turnId, e);
-            failBeforeStream(session, turnId, SseEvent.of(
+            failBeforeStream(session, turnId, startedSession, SseEvent.of(
                     SseEventType.ERROR,
                     Map.of("code", AgentErrorCode.LLM_UNAVAILABLE.name(), "message", e.userMessage())));
             return;
         } catch (RuntimeException e) {
             log.error("发起轮次失败：sessionId={} turnId={}", session.sessionId(), turnId, e);
-            failBeforeStream(session, turnId, SseEvent.of(
-                    SseEventType.ERROR,
-                    Map.of("code", AgentErrorCode.RUNTIME_UNAVAILABLE.name(), "message", UnifiedErrors.SERVICE_UNAVAILABLE)));
+            if (readingCatalog && e instanceof ApiException api && api.status().value() == 401) {
+                session.endTurn();
+                finishTurnBookkeeping(session, turnId);
+                throw api;
+            }
+            String message = readingCatalog ? "暂时无法读取可用接口，请稍后重试" : UnifiedErrors.SERVICE_UNAVAILABLE;
+            if (readingCatalog && e instanceof ApiException api && "AUTHORIZATION_UNAVAILABLE".equals(api.code())) {
+                message = api.getMessage();
+            }
+            failBeforeStream(session, turnId, startedSession, SseEvent.of(
+                    SseEventType.ERROR, Map.of("code", AgentErrorCode.RUNTIME_UNAVAILABLE.name(), "message", message)));
             return;
         }
         AtomicBoolean turnEnded = new AtomicBoolean(false);
@@ -771,11 +776,18 @@ public final class ChatService {
      * <p>为什么单独一个方法：这一段有三件事必须一起做（推 error、推 done、放坑删标记），
      * 分两处写迟早会漏一件——漏了坑位就是「这个会话卡住 15 分钟」，漏了标记就是「历史里多一条假中断」。
      */
-    private void failBeforeStream(ChatSession session, String turnId, SseEvent error) {
-        emit(session, turnId, error);
-        emit(session, turnId, SseEvent.of(SseEventType.DONE, Map.of("turnId", turnId)));
-        session.endTurn();
-        finishTurnBookkeeping(session, turnId);
+    private void failBeforeStream(ChatSession session, String turnId, AgentSession startedSession, SseEvent error) {
+        try {
+            emit(session, turnId, error);
+            emit(session, turnId, SseEvent.of(SseEventType.DONE, Map.of("turnId", turnId)));
+        } finally {
+            session.endTurn();
+            if (startedSession != null) {
+                releaseRuntime(startedSession, session.sessionId());
+                session.clearRuntimeSession();
+            }
+            finishTurnBookkeeping(session, turnId);
+        }
     }
 
     /** 一轮真的结束了（跑完 / 停掉 / 失败）：放坑 + 删开始标记。 */
@@ -790,6 +802,14 @@ public final class ChatService {
      *     但开始标记**留着**（续跑要用它拿回用户的原话）
      */
     private void finishTurnBookkeeping(ChatSession session, String turnId, boolean suspended) {
+        // 先清标记，再释放租约，避免删掉另一实例随后写入的开始标记。
+        if (!suspended) {
+            try {
+                liveTurns.clear(session.userId(), session.sessionId());
+            } catch (RuntimeException e) {
+                log.warn("清理轮次开始标记失败（下一轮会覆盖它）：sessionId={}", session.sessionId(), e);
+            }
+        }
         TurnLease lease = session.takeTurnLease();
         if (lease != null) {
             try {
@@ -798,14 +818,6 @@ public final class ChatService {
                 // 放不掉也不致命：坑位带 TTL，到点自己会消失。但必须留痕，否则「卡 15 分钟」会变成幽灵问题。
                 log.warn("释放轮次坑位失败（TTL 到点会自己过期）：sessionId={} turnId={}", session.sessionId(), turnId, e);
             }
-        }
-        if (suspended) {
-            return;
-        }
-        try {
-            liveTurns.clear(session.userId(), session.sessionId());
-        } catch (RuntimeException e) {
-            log.warn("清理轮次开始标记失败（下一轮会覆盖它）：sessionId={}", session.sessionId(), e);
         }
     }
 
@@ -820,14 +832,17 @@ public final class ChatService {
      * 但也不能静默——所以记一条 warn 让人能查到。
      */
     private void releaseRuntime(ChatSession session) {
-        AgentSession runtimeSession = session.runtimeSession();
+        releaseRuntime(session.runtimeSession(), session.sessionId());
+    }
+
+    private void releaseRuntime(AgentSession runtimeSession, String sessionId) {
         if (runtimeSession == null) {
             return;
         }
         try {
             runtimes.active().release(runtimeSession);
         } catch (RuntimeException e) {
-            log.warn("释放运行时会话缓存失败（不影响本轮结果）：sessionId={}", session.sessionId(), e);
+            log.warn("释放运行时会话缓存失败（不影响本轮结果）：sessionId={}", sessionId, e);
         }
     }
 

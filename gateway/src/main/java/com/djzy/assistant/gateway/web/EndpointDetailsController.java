@@ -1,15 +1,14 @@
 package com.djzy.assistant.gateway.web;
 
 import com.djzy.assistant.common.error.UnifiedErrors;
-import com.djzy.assistant.common.permission.AuthorizationService;
 import com.djzy.assistant.common.web.auth.CurrentUser;
 import com.djzy.assistant.common.web.auth.UserContext;
 import com.djzy.assistant.gateway.core.AuthorizedInterfaceCatalog;
-import com.djzy.assistant.gateway.core.InterfaceMetadata;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -20,11 +19,9 @@ import org.springframework.web.bind.annotation.RestController;
 /** 当前用户按 code 获取接口说明；每次都重新计算授权。 */
 @RestController
 public final class EndpointDetailsController {
-    private final AuthorizationService authorization;
     private final AuthorizedInterfaceCatalog catalogs;
 
-    public EndpointDetailsController(AuthorizationService authorization, AuthorizedInterfaceCatalog catalogs) {
-        this.authorization = authorization;
+    public EndpointDetailsController(AuthorizedInterfaceCatalog catalogs) {
         this.catalogs = catalogs;
     }
 
@@ -35,7 +32,7 @@ public final class EndpointDetailsController {
             return ResponseEntity.badRequest().body(Map.of("error", UnifiedErrors.NOT_FOUND_OR_FORBIDDEN));
         }
         try {
-            InterfaceMetadata item = catalogs.findAccessible(user, request.endpointCode());
+            var item = catalogs.findAccessible(user, request.endpointCode());
             if (item == null) {
                 return ResponseEntity.status(HttpStatus.NOT_FOUND)
                         .body(Map.of("error", UnifiedErrors.NOT_FOUND_OR_FORBIDDEN));
@@ -50,6 +47,8 @@ public final class EndpointDetailsController {
             body.put("paramSchema", item.paramSchema());
             if (item.resultSchema() != null) body.put("resultSchema", item.resultSchema());
             return ResponseEntity.ok(body);
+        } catch (DataAccessException e) {
+            throw e;
         } catch (RuntimeException e) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                     .body(Map.of("error", UnifiedErrors.SERVICE_UNAVAILABLE));
@@ -59,25 +58,32 @@ public final class EndpointDetailsController {
     /** 按用户返回精简目录，不返回完整 Schema 或内部路由。 */
     @GetMapping("/v1/permission/catalog")
     public ResponseEntity<Object> catalog(@CurrentUser UserContext user) {
+        AuthorizedInterfaceCatalog.Catalog catalog;
         try {
-            List<Map<String, Object>> endpoints = new ArrayList<>();
-            Map<String, InterfaceMetadata> accessible = catalogs.accessible(user);
-            for (InterfaceMetadata item : accessible.values()) {
-                Map<String, Object> summary = new LinkedHashMap<>();
-                summary.put("endpointCode", item.code());
-                summary.put("name", item.name());
-                summary.put("summary", item.summary() == null ? "" : item.summary());
-                summary.put("whenToUse", item.whenToUse() == null ? List.of() : item.whenToUse());
-                summary.put("whenNotToUse", item.whenNotToUse() == null ? List.of() : item.whenNotToUse());
-                summary.put("write", item.write());
-                endpoints.add(summary);
-            }
-            return ResponseEntity.ok(Map.of("skills", authorization.viewableSkills(user.userId()), "endpoints", endpoints,
-                    "skillEndpoints", catalogs.skillEndpoints(user, accessible)));
+            catalog = catalogs.accessible(user);
         } catch (RuntimeException e) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(Map.of("error", UnifiedErrors.AUTHORIZATION_UNAVAILABLE));
+        }
+        if (catalog.endpoints().isEmpty() && !catalog.unavailableEndpoints().isEmpty()) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                     .body(Map.of("error", UnifiedErrors.SERVICE_UNAVAILABLE));
         }
+        List<Map<String, Object>> endpoints = new ArrayList<>();
+        for (var entry : catalog.endpoints()) {
+            var item = entry.metadata();
+            Map<String, Object> summary = new LinkedHashMap<>();
+            summary.put("endpointCode", item.code());
+            summary.put("name", item.name());
+            summary.put("summary", item.summary() == null ? "" : item.summary());
+            summary.put("whenToUse", item.whenToUse() == null ? List.of() : item.whenToUse());
+            summary.put("whenNotToUse", item.whenNotToUse() == null ? List.of() : item.whenNotToUse());
+            summary.put("write", item.write());
+            summary.put("directCallable", entry.directCallable());
+            endpoints.add(summary);
+        }
+        return ResponseEntity.ok(Map.of("skills", catalog.skills(), "endpoints", endpoints,
+                "skillEndpoints", catalog.skillEndpoints(), "unavailableEndpoints", catalog.unavailableEndpoints()));
     }
 
     public record Request(String endpointCode) {}

@@ -18,7 +18,6 @@ import com.djzy.assistant.gateway.core.HttpInterfaceCatalogClient;
 import com.djzy.assistant.gateway.core.InterfaceCatalogClient;
 import com.djzy.assistant.gateway.core.InMemoryUserRateLimiter;
 import com.djzy.assistant.gateway.core.RedisUserRateLimiter;
-import com.djzy.assistant.gateway.core.ResponseTruncator;
 import com.djzy.assistant.gateway.core.ServiceRouter;
 import com.djzy.assistant.gateway.core.UserRateLimiter;
 import com.djzy.assistant.common.web.SecurityAuditLog;
@@ -114,11 +113,6 @@ public class GatewayConfig {
     @Bean
     public CircuitBreakerRegistry circuitBreakerRegistry(GatewayProperties properties) {
         return new CircuitBreakerRegistry(properties.getCircuitFailureThreshold(), properties.getCircuitOpenDuration());
-    }
-
-    @Bean
-    public ResponseTruncator responseTruncator(GatewayProperties properties) {
-        return new ResponseTruncator(properties.getMaxResponseBytes());
     }
 
     @Bean

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.knowledge.KnowledgeDeletionMapper">
+  <select id="tryLock" resultType="boolean">SELECT pg_try_advisory_lock(hashtextextended('knowledge-delete:' || CAST(#{id} AS text), 0))</select>
+  <select id="unlock" resultType="boolean">SELECT pg_advisory_unlock(hashtextextended('knowledge-delete:' || CAST(#{id} AS text), 0))</select>
+  <select id="get" resultType="map">
+    SELECT id, library_code, storage_key, parsed_storage_key, pageindex_id, relation_status, document_index_status,
+           deletion_state, deletion_relation_done, deletion_page_done, deletion_files_done
+      FROM knowledge_document WHERE library_code=#{library} AND id=#{id}
+  </select>
+  <update id="markDeleting">UPDATE knowledge_document d SET deletion_state='deleting', deletion_failure_reason=NULL WHERE library_code=#{library} AND id=#{id} AND deletion_state IN ('active','failed','deleting') AND NOT EXISTS (SELECT 1 FROM knowledge_document_task t WHERE t.document_id=d.id AND t.state IN ('queued','running','reconcile'))</update>
+  <update id="setPageId">UPDATE knowledge_document SET pageindex_id=#{pageId} WHERE id=#{id} AND deletion_state='deleting'</update>
+  <update id="markRelationDone">UPDATE knowledge_document SET deletion_relation_done=TRUE WHERE id=#{id} AND deletion_state='deleting'</update>
+  <update id="markPageDone">UPDATE knowledge_document SET deletion_page_done=TRUE WHERE id=#{id} AND deletion_state='deleting'</update>
+  <update id="markFilesDone">UPDATE knowledge_document SET deletion_files_done=TRUE WHERE id=#{id} AND deletion_state='deleting'</update>
+  <update id="markDeleted">UPDATE knowledge_document SET deletion_state='deleted', deletion_failure_reason=NULL WHERE id=#{id} AND deletion_state='deleting' AND deletion_relation_done AND deletion_page_done AND deletion_files_done</update>
+  <update id="markFailed">UPDATE knowledge_document SET deletion_state='failed', deletion_failure_reason=#{reason} WHERE id=#{id} AND deletion_state='deleting'</update>
+</mapper>

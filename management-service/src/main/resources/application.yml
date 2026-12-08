@@ -6,15 +6,22 @@ spring:
     name: management-service
   servlet:
     multipart:
-      max-file-size: 5MB
-      max-request-size: 6MB
+      # 默认不限制 multipart 大小；技能附件仍由业务代码校验。
+      max-file-size: ${MANAGEMENT_UPLOAD_MAX_FILE_SIZE:-1}
+      max-request-size: ${MANAGEMENT_UPLOAD_MAX_REQUEST_SIZE:-1}
+      file-size-threshold: 0B
   datasource:
     # 平台元数据出口直连 PG（§18.4.6）；生产应使用只读账号做查询、单独账号做配置变更。
     url: ${MANAGEMENT_DB_URL:jdbc:postgresql://postgres:5432/doctor_assistant}
     username: ${MANAGEMENT_DB_USER:assistant}
     password: ${MANAGEMENT_DB_PASSWORD:}
 
+mybatis:
+  mapper-locations: classpath*:mapper/*.xml
+
 management-service:
+  knowledge-url: ${MANAGEMENT_KNOWLEDGE_URL:http://knowledge-service:8080}
+  knowledge-secret: ${MANAGEMENT_KNOWLEDGE_SECRET:}
   token-key-id: ${MANAGEMENT_TOKEN_KEY_ID:login-token}
   # §20.1.5：密钥缺失即拒绝启动；须与网关的 GATEWAY_JWT_SECRET 一致（同一签发/校验密钥）。
   secrets:

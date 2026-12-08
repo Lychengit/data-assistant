@@ -65,6 +65,7 @@ public final class SseProjector {
                             "args", str(p, "arguments", ""),
                             "resultSize", p.getOrDefault("resultSize", 0),
                             "status", str(p, "status", "ok"),
+                            "knowledgeSources", p.getOrDefault("knowledgeSources", List.of()),
                             "phase", "result")));
             case AWAITING_CONFIRM -> Optional.of(SseEvent.of(
                     SseEventType.CONFIRM,

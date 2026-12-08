@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.management.service.KnowledgeDirectoryMapper">
+  <select id="libraryCount" resultType="int">SELECT COUNT(*) FROM knowledge_library WHERE code=#{library}</select>
+  <insert id="insert">INSERT INTO knowledge_directory_source(id,library_code,name,root_path,enabled,created_by) VALUES(#{id},#{library},#{name},#{root},#{enabled},#{user})</insert>
+  <update id="update">UPDATE knowledge_directory_source SET name=#{name},root_path=#{root},enabled=#{enabled},revision=revision+1,updated_at=now() WHERE id=#{id} AND library_code=#{library}</update>
+  <select id="list" resultType="map">SELECT CAST(id AS text) AS id,name,root_path AS "rootPath",enabled,revision FROM knowledge_directory_source WHERE library_code=#{library} ORDER BY created_at,id</select>
+  <select id="currentRevision" resultType="int">SELECT COUNT(*) FROM knowledge_directory_source WHERE library_code=#{library} AND id=#{id} AND revision=#{revision} AND enabled=TRUE</select>
+  <select id="imported" resultType="map">
+    SELECT DISTINCT ON (d.directory_relative_path) d.directory_relative_path AS "relativePath",d.size_bytes AS "sizeBytes",
+           d.directory_modified_millis AS "modifiedMillis",CAST(current_doc.id AS text) AS "documentId",d.version_state AS "versionState"
+      FROM knowledge_directory_source s
+      JOIN knowledge_document d ON d.directory_source_id=s.id AND d.library_code=s.library_code AND d.directory_root_path=s.root_path
+      JOIN knowledge_document current_doc ON current_doc.document_group_id=d.document_group_id AND current_doc.library_code=d.library_code
+           AND current_doc.version_state='active' AND current_doc.deletion_state='active'
+     WHERE s.library_code=#{library} AND s.id=#{id} AND s.revision=#{revision} AND s.enabled=TRUE AND d.directory_relative_path IS NOT NULL AND d.deletion_state='active'
+     ORDER BY d.directory_relative_path,d.created_at DESC,d.id DESC
+  </select>
+  <select id="replacementMapping" resultType="int">
+    SELECT COUNT(*) FROM knowledge_directory_source s
+      JOIN knowledge_document d ON d.directory_source_id=s.id AND d.library_code=s.library_code AND d.directory_root_path=s.root_path
+      JOIN knowledge_document current_doc ON current_doc.document_group_id=d.document_group_id AND current_doc.library_code=d.library_code
+           AND current_doc.version_state='active' AND current_doc.deletion_state='active'
+     WHERE s.library_code=#{library} AND s.id=#{id} AND s.revision=#{revision} AND s.enabled=TRUE
+       AND d.directory_relative_path=#{relative} AND d.deletion_state='active' AND current_doc.id=#{documentId}
+  </select>
+</mapper>

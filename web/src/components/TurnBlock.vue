@@ -88,6 +88,11 @@ const answerText = computed<string>(() => {
 
       <div v-if="answerText" class="answer" :class="{ streaming: turn.status === 'running' }">{{ answerText }}</div>
 
+      <div v-if="turn.knowledgeSources?.length" class="meta">
+        <span class="muted">检索到的原文件：</span>
+        <router-link v-for="source in turn.knowledgeSources" :key="source.url" class="tag" :to="source.url">{{ source.name }}</router-link>
+      </div>
+
       <div v-if="sources.length || expressions.length" class="meta">
         <div v-if="expressions.length">
           <span class="muted">计算过程：</span>

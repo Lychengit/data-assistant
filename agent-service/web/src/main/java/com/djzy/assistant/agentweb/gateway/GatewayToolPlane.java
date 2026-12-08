@@ -12,6 +12,7 @@ import com.djzy.assistant.spi.tool.ToolCatalog;
 import com.djzy.assistant.spi.tool.ToolCategory;
 import com.djzy.assistant.spi.tool.ToolInvocationRequest;
 import com.djzy.assistant.spi.tool.ToolInvocationResult;
+import com.djzy.assistant.spi.tool.ToolInvocationStatus;
 import com.djzy.assistant.spi.tool.ToolInvoker;
 import com.djzy.assistant.spi.tool.ToolSpec;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -48,9 +49,16 @@ public final class GatewayToolPlane implements ToolPlane {
     @Override
     public ToolCatalog catalogFor(String token) {
         Map<String, Object> directory = fetchDirectory(token);
-        List<Summary> entries = summaries(directory.get("endpoints"));
+        Map<String, String> unavailable = unavailableEndpoints(directory.get("unavailableEndpoints"));
+        Map<String, List<String>> bindings = skillsByEndpoint(directory.get("skillEndpoints"));
         List<ToolSpec> tools = new ArrayList<>();
         List<SkillSummary> skills = skillSummaries(token);
+        Set<String> visibleSkills = skills.stream().map(SkillSummary::code).collect(java.util.stream.Collectors.toSet());
+        List<Summary> entries = summaries(directory.get("endpoints")).stream()
+                .filter(entry -> !unavailable.containsKey(entry.code()))
+                .filter(entry -> !Boolean.FALSE.equals(entry.directCallable())
+                        || bindings.getOrDefault(entry.code(), List.of()).stream().anyMatch(visibleSkills::contains))
+                .toList();
         if (!skills.isEmpty()) {
             var skillCode = Map.of("type", "string", "enum", skills.stream().map(SkillSummary::code).toList(),
                     "description", "从当前可用技能中选择编码");
@@ -68,9 +76,9 @@ public final class GatewayToolPlane implements ToolPlane {
                             "script", Map.of("type", "string"), "args", Map.of("type", "array", "items", Map.of("type", "string"))),
                             "required", List.of("skillCode", "script", "args"), "additionalProperties", false), ToolCategory.SKILL));
         }
-        if (entries.isEmpty()) return ToolCatalog.of(tools);
+        if (entries.isEmpty()) return ToolCatalog.of(tools, unavailable);
         List<String> codes = entries.stream().map(Summary::code).toList();
-        String choices = entries.stream().map(item -> item.code() + "：" + item.name() + "：" + item.summary())
+        String choices = entries.stream().map(item -> describe(item, bindings, visibleSkills))
                 .collect(java.util.stream.Collectors.joining("；"));
         Map<String, Object> code = Map.of("type", "string", "enum", codes, "description", "从当前可用接口中选择编码");
         var details = ToolSpec.read(DETAILS_TOOL, "按接口编码读取参数说明及可用的返回契约。",
@@ -78,16 +86,16 @@ public final class GatewayToolPlane implements ToolPlane {
                         "required", List.of("endpointCode"), "additionalProperties", false), ToolCategory.IFACE);
         Set<String> policies = entries.stream().map(item -> EndpointToolPolicy.tag(item.code(), item.write()))
                 .collect(java.util.stream.Collectors.toUnmodifiableSet());
-        var call = new ToolSpec(CALL_TOOL, "调用数据接口；先用 interface_details 了解所选接口的参数。可用接口："
-                + choices + skillBindings(directory.get("skillEndpoints"), Set.copyOf(codes)),
+        var call = new ToolSpec(CALL_TOOL, "调用数据接口。先用 interface_details 了解参数，可用接口："
+                + choices + "。通过技能调用时填写对应 skillCode，执行权限以网关校验为准",
                 Map.of("type", "object", "properties", Map.of("endpointCode", code,
                                 "args", Map.of("type", "object", "additionalProperties", true),
-                                "skillCode", Map.of("type", "string", "description", "仅通过技能使用时填写对应技能编码")),
+                                "skillCode", Map.of("type", "string", "description", "按所选接口的说明填写技能编码；可直接调用的接口可省略")),
                         "required", List.of("endpointCode", "args"), "additionalProperties", false),
                 entries.stream().anyMatch(Summary::write) ? SideEffect.WRITE : SideEffect.READ, ToolCategory.IFACE, policies);
         tools.add(details);
         tools.add(call);
-        return ToolCatalog.of(tools);
+        return ToolCatalog.of(tools, unavailable);
     }
 
     @Override
@@ -98,7 +106,7 @@ public final class GatewayToolPlane implements ToolPlane {
     private Map<String, Object> fetchDirectory(String token) {
         GatewayClient.Response response = client.get(CATALOG_PATH, token);
         if (response.status() == 401) throw ApiException.unauthorized();
-        if (!response.ok()) throw ApiException.unavailable();
+        if (!response.ok()) throw catalogError(response);
         try {
             Map<String, Object> body = readJson(response.body());
             if (!(body.get("endpoints") instanceof List<?>) || !(body.get("skills") instanceof List<?>)) throw ApiException.unavailable();
@@ -116,19 +124,21 @@ public final class GatewayToolPlane implements ToolPlane {
                     || !code.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}") || !seen.add(code)
                     || !(item.get("name") instanceof String name) || name.isBlank()
                     || !(item.get("summary") instanceof String summary)) throw ApiException.unavailable();
-            result.add(new Summary(code, name, summary, write));
+            Object direct = item.get("directCallable");
+            if (direct != null && !(direct instanceof Boolean)) throw ApiException.unavailable();
+            result.add(new Summary(code, name, summary, write, (Boolean) direct));
         }
         return List.copyOf(result);
     }
 
-    private record Summary(String code, String name, String summary, boolean write) {}
+    private record Summary(String code, String name, String summary, boolean write, Boolean directCallable) {}
 
     private record SkillSummary(String code, String name, String description, List<String> whenToUse, List<String> whenNotToUse, boolean hasAttachment) {}
 
     private List<SkillSummary> skillSummaries(String token) {
         GatewayClient.Response response = client.get(SKILLS_PATH, token);
         if (response.status() == 401) throw ApiException.unauthorized();
-        if (!response.ok()) throw ApiException.unavailable();
+        if (!response.ok()) throw catalogError(response);
         try {
             Object raw = readJson(response.body()).get("skills");
             if (!(raw instanceof List<?> list)) throw new IllegalArgumentException();
@@ -151,18 +161,54 @@ public final class GatewayToolPlane implements ToolPlane {
         return list.stream().map(String.class::cast).toList();
     }
 
-    private static String skillBindings(Object value, Set<String> codes) {
-        if (!(value instanceof Map<?, ?> bindings)) return "";
-        List<String> descriptions = new ArrayList<>();
+    private static Map<String, List<String>> skillsByEndpoint(Object value) {
+        Map<String, List<String>> result = new LinkedHashMap<>();
+        if (!(value instanceof Map<?, ?> bindings)) return result;
         bindings.forEach((key, raw) -> {
             if (!(key instanceof String skill) || !(raw instanceof List<?> values)) throw ApiException.unavailable();
-            List<String> selected = values.stream().filter(String.class::isInstance).map(String.class::cast)
-                    .filter(codes::contains).sorted().toList();
-            if (!selected.isEmpty()) descriptions.add(skill + "=" + String.join(",", selected));
+            for (String endpoint : stringList(values)) {
+                result.computeIfAbsent(endpoint, ignored -> new ArrayList<>()).add(skill);
+            }
         });
-        descriptions.sort(String::compareTo);
-        return descriptions.isEmpty() ? "" : "。技能与接口绑定：" + String.join("；", descriptions)
-                + "。通过技能调用时填写对应 skillCode，实际权限以网关校验为准";
+        return result;
+    }
+
+    private static String describe(Summary entry, Map<String, List<String>> bindings, Set<String> visibleSkills) {
+        String label = entry.code() + "：" + entry.name() + "：" + entry.summary();
+        List<String> skills = bindings.getOrDefault(entry.code(), List.of()).stream()
+                .filter(visibleSkills::contains).distinct().sorted().toList();
+        if (entry.directCallable() == null) {
+            return skills.isEmpty() ? label : label + "（可选技能：" + String.join("、", skills) + "）";
+        }
+        if (!entry.directCallable()) return label + "（须填写 skillCode，可选 " + String.join("、", skills) + "）";
+        return label + (skills.isEmpty() ? "（可直接调用）"
+                : "（可直接调用，也可随技能调用：" + String.join("、", skills) + "）");
+    }
+
+    private static Map<String, String> unavailableEndpoints(Object value) {
+        if (value == null) return Map.of();
+        if (!(value instanceof List<?> entries)) throw ApiException.unavailable();
+        Map<String, String> unavailable = new LinkedHashMap<>();
+        for (Object entry : entries) {
+            if (!(entry instanceof Map<?, ?> item) || !(item.get("endpointCode") instanceof String code)
+                    || !code.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+                    || !(item.get("name") instanceof String name) || name.isBlank()) throw ApiException.unavailable();
+            unavailable.put(code, name);
+        }
+        return unavailable;
+    }
+
+    private ApiException catalogError(GatewayClient.Response response) {
+        return authorizationUnavailable(response) ? ApiException.authorizationUnavailable() : ApiException.unavailable();
+    }
+
+    private boolean authorizationUnavailable(GatewayClient.Response response) {
+        if (response.status() != 503) return false;
+        try {
+            return UnifiedErrors.AUTHORIZATION_UNAVAILABLE.equals(readJson(response.body()).get("error"));
+        } catch (IllegalArgumentException ignored) {
+            return false;
+        }
     }
 
     private ToolInvocationResult invoke(String token, ToolInvocationRequest request) {
@@ -190,7 +236,9 @@ public final class GatewayToolPlane implements ToolPlane {
             if (input.get("skillCode") instanceof String skill && !skill.isBlank()) payload.put("skillCode", skill);
         }
         try {
-            GatewayClient.Response response = client.postJson(details ? DETAILS_PATH : ENDPOINT_CALL_PATH, writeJson(payload), token);
+            GatewayClient.Response response = !details && "knowledge.search".equals(code)
+                    ? client.postJson(ENDPOINT_CALL_PATH, writeJson(payload), token, java.time.Duration.ofSeconds(140))
+                    : client.postJson(details ? DETAILS_PATH : ENDPOINT_CALL_PATH, writeJson(payload), token);
             if (!response.ok()) return mapFailure(response);
             Map<String, Object> body = readJson(response.body());
             if (details) {
@@ -253,12 +301,27 @@ public final class GatewayToolPlane implements ToolPlane {
         }
         body.put("endpointCode", code);
         Object rows = body.get("rows");
-        return ToolInvocationResult.ok(writeJson(body), Map.of("rows", rows instanceof List<?> ? rows : List.of()),
+        Map<String,Object> structured = new LinkedHashMap<>();
+        structured.put("rows", rows instanceof List<?> ? rows : List.of());
+        for(String field:List.of("entities","relations")) {
+            Object value=body.get(field);
+            if(value instanceof List<?>) structured.put(field,value);
+        }
+        if ("knowledge.search".equals(code)) {
+            for (String field : List.of("status", "evidenceStatus", "judgment", "note")) {
+                if (body.get(field) instanceof String value) structured.put(field, value);
+            }
+        }
+        return ToolInvocationResult.ok(writeJson(body), structured,
                 Map.of("endpointCode", code, "truncated", Boolean.TRUE.equals(body.get("truncated")),
                         "rowCount", rows instanceof List<?> list ? list.size() : 0));
     }
 
-    private static ToolInvocationResult mapFailure(GatewayClient.Response response) {
+    private ToolInvocationResult mapFailure(GatewayClient.Response response) {
+        if (authorizationUnavailable(response)) {
+            return new ToolInvocationResult(ToolInvocationStatus.ERROR, UnifiedErrors.AUTHORIZATION_UNAVAILABLE,
+                    Map.of(), AgentErrorCode.TOOL_DENIED, "AUTHORIZATION_UNAVAILABLE", Map.of());
+        }
         return switch (response.status()) {
             case 401, 403 -> ToolInvocationResult.denied(UnifiedErrors.FORBIDDEN, "GATEWAY_DENIED");
             case 404 -> ToolInvocationResult.denied(UnifiedErrors.NOT_FOUND_OR_FORBIDDEN, "API_NOT_REGISTERED");

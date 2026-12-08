@@ -17,6 +17,8 @@ export const router = createRouter({
       meta: { public: true, title: "登录" }
     },
     { path: "/", name: "chat", component: () => import("@/views/ChatView.vue"), meta: { title: "对话" } },
+    { path: "/sources/:id", name: "knowledge-source", component: () => import("@/views/KnowledgeSourceView.vue"), meta: { title: "原文件" } },
+    { path: "/admin/knowledge", name: "admin-knowledge", component: () => import("@/views/admin/KnowledgeView.vue"), meta: { admin: true, title: "知识库管理" } },
     {
       path: "/admin/role-grant",
       name: "admin-role-grant",

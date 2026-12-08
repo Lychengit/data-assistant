@@ -1,0 +1,377 @@
+"""Private PageIndex adapter. Access decisions belong to the knowledge service."""
+import asyncio
+import base64
+from contextlib import asynccontextmanager
+import hashlib
+import hmac
+import logging
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+import time
+import uuid
+
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from pageindex import PageIndexClient, PageIndexLocalClient
+from pageindex.errors import PageIndexAPIError
+import redis.asyncio as redis
+from structured_index import InvalidSource, SOURCE_SUFFIXES, markdown_tree, save_tree, xmind_tree
+
+log = logging.getLogger("knowledge.pageindex")
+LIBRARY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+SECRET = os.environ.get("KNOWLEDGE_PAGE_SECRET", "")
+SOURCE_SECRET = os.environ.get("KNOWLEDGE_PAGE_SOURCE_SECRET", "")
+SOURCE_URL = os.environ.get("KNOWLEDGE_PAGE_SOURCE_URL", "").rstrip("/")
+STORE = os.environ.get("KNOWLEDGE_PAGE_STORE", "")
+REDIS_URL = os.environ.get("KNOWLEDGE_REDIS_URL", "redis://localhost:6379/0")
+
+
+@asynccontextmanager
+async def lifespan(app):
+    if not SECRET.strip() or not SOURCE_SECRET.strip() or not SOURCE_URL or not STORE:
+        raise RuntimeError("PageIndex 服务配置不完整")
+    Path(STORE).mkdir(parents=True, exist_ok=True)
+    app.state.redis = redis.from_url(REDIS_URL, decode_responses=True)
+    await app.state.redis.ping()
+    # Local SDK persistence does not provide a verified distributed write lock.
+    app.state.lock = asyncio.Lock()
+    try:
+        yield
+    finally:
+        await app.state.redis.aclose()
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.get("/health")
+async def health():
+    return {"ready": True}
+
+
+async def authorized(request, raw):
+    timestamp = request.headers.get("x-timestamp", "")
+    nonce = request.headers.get("x-nonce", "")
+    if (request.headers.get("x-api-key") != "knowledge-service" or not timestamp.isdigit()
+            or not re.fullmatch(r"[a-f0-9]{32}", nonce) or request.url.query
+            or abs(int(time.time()) - int(timestamp)) > 300):
+        return False
+    canonical = "\n".join(("v1", "POST", request.url.path, "", timestamp, nonce, hashlib.sha256(raw).hexdigest()))
+    expected = "v1:" + base64.b64encode(hmac.new(SECRET.encode(), canonical.encode(), hashlib.sha256).digest()).decode()
+    if not hmac.compare_digest(expected, request.headers.get("x-signature", "")):
+        return False
+    return bool(await app.state.redis.set("knowledge:page:nonce:" + nonce, "1", ex=600, nx=True))
+
+
+def library_for(body):
+    if not isinstance(body, dict) or not LIBRARY.fullmatch(str(body.get("library", ""))):
+        raise ValueError("invalid library")
+    return body["library"]
+
+
+def parse(body):
+    library = library_for(body)
+    cfg = body.get("model")
+    if not isinstance(cfg, dict) or any(not isinstance(cfg.get(k), str) or not cfg[k].strip() for k in ("name", "base_url", "api_key")):
+        raise ValueError("invalid model")
+    return library, cfg
+
+
+def library_directory(library):
+    return Path(STORE) / ("kb_" + library.encode("utf-8").hex())
+
+
+def client_for(library, cfg):
+    model = cfg["name"] if cfg["name"].startswith("openai/") else "openai/" + cfg["name"]
+    backend = {"api_key": cfg["api_key"], "api_base": cfg["base_url"]}
+    directory = library_directory(library)
+    return PageIndexClient(storage_path=str(directory), index_model=model, summary_model=model,
+                           chat_model=model, index_backend=backend, chat_backend=backend, optimize="off")
+
+
+def signed_source_headers(path, body):
+    timestamp = str(int(time.time()))
+    nonce = uuid.uuid4().hex
+    canonical = "\n".join(("v1", "POST", path, "", timestamp, nonce, hashlib.sha256(body).hexdigest()))
+    sig = base64.b64encode(hmac.new(SOURCE_SECRET.encode(), canonical.encode(), hashlib.sha256).digest()).decode()
+    return {"X-Api-Key": "pageindex-service", "X-Timestamp": timestamp, "X-Nonce": nonce,
+            "X-Signature": "v1:" + sig, "Content-Type": "application/json"}
+
+
+def existing_document(client, document_id):
+    offset = 0
+    match = None
+    while True:
+        result = client.list_documents(limit=100, offset=offset)
+        docs = result.get("documents", [])
+        for doc in docs:
+            if (doc.get("metadata") or {}).get("document_id") == document_id:
+                if match is not None:
+                    raise RuntimeError("duplicate PageIndex document mapping")
+                match = doc["id"]
+        offset += len(docs)
+        if not docs or offset >= result.get("total", 0):
+            return match
+
+
+def document_source(item):
+    metadata = item["metadata"]
+    document_id = str(uuid.UUID(str(metadata["document_id"])))
+    source_format = metadata.get("source_format", "pdf")
+    if item["name"] != document_id + SOURCE_SUFFIXES[source_format]:
+        raise ValueError("document name does not match source")
+    return document_id, source_format
+
+
+def inspected_sources(client, messages):
+    """Extract the documents exposed by the SDK's local tool transcript."""
+    if not isinstance(messages, list):
+        return [], False
+    calls, responses, documents = {}, set(), set()
+    complete = True
+    for message in messages:
+        if not isinstance(message, dict):
+            return [], False
+        for call in message.get("tool_calls") or []:
+            try:
+                fn = call["function"]
+                calls[call["id"]] = (fn["name"], json.loads(fn.get("arguments") or "{}"))
+            except (KeyError, TypeError, ValueError):
+                complete = False
+        if message.get("role") != "tool":
+            continue
+        call_id = message.get("tool_call_id")
+        if call_id not in calls:
+            complete = False
+            continue
+        responses.add(call_id)
+        name, args = calls[call_id]
+        try:
+            content = message.get("content")
+            if isinstance(content, list):
+                if len(content) != 1 or not isinstance(content[0], dict) or content[0].get("type") != "text":
+                    complete = False
+                    continue
+                content = content[0].get("text")
+            result = json.loads(content or "")
+            if not isinstance(result, dict) or result.get("success") is not True:
+                complete = False
+                continue
+            if name == "browse_documents":
+                if not isinstance(result.get("documents"), list):
+                    complete = False
+                    continue
+                for item in result["documents"]:
+                    document_id, _ = document_source(item)
+                    documents.add(document_id)
+            elif name in ("get_document", "get_document_structure", "get_page_content"):
+                doc_name = args["doc_name"]
+                indexed = client.get_document(client.get_document_id(doc_name))
+                document_id, _ = document_source(indexed)
+                if indexed.get("name") != doc_name:
+                    complete = False
+                    continue
+                documents.add(document_id)
+            else:
+                complete = False
+        except (KeyError, TypeError, ValueError, PageIndexAPIError):
+            complete = False
+    return ["doc_" + uuid.UUID(value).hex for value in sorted(documents)], bool(calls) and complete and set(calls) == responses
+
+
+@app.post("/internal/index")
+async def index(request: Request):
+    raw = await request.body()
+    if not await authorized(request, raw):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    try:
+        body = await request.json()
+        library, cfg = parse(body)
+        document_id = str(uuid.UUID(str(body.get("documentId", ""))))
+        async with app.state.lock:
+            client = client_for(library, cfg)
+            old = await asyncio.to_thread(existing_document, client, document_id)
+            if old:
+                return {"status": "indexed", "indexId": old}
+            path = "/internal/page-source"
+            payload = json.dumps({"library": library, "documentId": document_id}, separators=(",", ":")).encode()
+            with tempfile.TemporaryDirectory(prefix="pageindex-") as tmp:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(60, read=600), trust_env=False) as http:
+                    async with http.stream("POST", SOURCE_URL + path, content=payload,
+                                           headers=signed_source_headers(path, payload)) as response:
+                        response.raise_for_status()
+                        source_format = {"application/pdf": "pdf", "application/octet-stream": "pdf",
+                                         "application/json": "xmind", "text/markdown": "markdown"}.get(
+                            response.headers.get("content-type", "").split(";", 1)[0].lower())
+                        if not source_format:
+                            raise InvalidSource("unsupported source format")
+                        source = Path(tmp) / (document_id + SOURCE_SUFFIXES[source_format])
+                        with source.open("wb") as target:
+                            async for chunk in response.aiter_bytes():
+                                target.write(chunk)
+                if source_format == "pdf":
+                    try:
+                        result = await asyncio.to_thread(client.submit_document, str(source), metadata={"document_id": document_id})
+                    except PageIndexAPIError as exc:
+                        # In 0.8.3 these input errors occur before the SDK writes an index.
+                        if str(exc).startswith(("Failed to submit document: could not read PDF:",
+                                                "Failed to submit document: PDF has no content.")):
+                            raise InvalidSource("unreadable or textless PDF") from exc
+                        raise
+                    index_id = result["doc_id"]
+                else:
+                    nodes = (await asyncio.to_thread(xmind_tree, source) if source_format == "xmind"
+                             else await markdown_tree(source))
+                    index_id = await asyncio.to_thread(save_tree, library_directory(library), document_id, source_format, nodes)
+            return {"status": "indexed", "indexId": index_id}
+    except (InvalidSource, UnicodeDecodeError, json.JSONDecodeError):
+        return {"status": "invalid_source"}
+    except httpx.HTTPStatusError as e:
+        log.warning("PageIndex source request failed: status=%s", e.response.status_code)
+        return JSONResponse({"error": "source_unavailable"}, status_code=500)
+    except Exception as e:
+        log.warning("PageIndex indexing failed: %s", type(e).__name__)
+        return JSONResponse({"error": "index_failed"}, status_code=500)
+
+
+@app.post("/internal/lookup")
+async def lookup_document(request: Request):
+    raw = await request.body()
+    if not await authorized(request, raw):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    try:
+        body = await request.json()
+        library = library_for(body)
+        document_id = str(uuid.UUID(str(body.get("documentId", ""))))
+        if_idle = body.get("ifIdle") is True
+        if if_idle and app.state.lock.locked():
+            return {"status": "busy"}
+        async with app.state.lock:
+            client = PageIndexLocalClient(storage_path=str(library_directory(library)))
+            index_id = await asyncio.to_thread(existing_document, client, document_id)
+            if if_idle and index_id:
+                indexed = await asyncio.to_thread(client.get_document, index_id)
+                if indexed.get("status") != "completed":
+                    return {"status": "not_complete"}
+        return {"indexId": index_id}
+    except Exception as e:
+        log.warning("PageIndex lookup failed: %s", type(e).__name__)
+        return JSONResponse({"error": "lookup_failed"}, status_code=500)
+
+
+@app.post("/internal/delete")
+async def delete_document(request: Request):
+    raw = await request.body()
+    if not await authorized(request, raw):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    try:
+        body = await request.json()
+        library = library_for(body)
+        document_id = str(uuid.UUID(str(body.get("documentId", ""))))
+        index_id = body.get("indexId")
+        if not isinstance(index_id, str) or not re.fullmatch(r"pi-[a-f0-9]{32}", index_id):
+            raise ValueError("missing trusted PageIndex ID")
+        # PageIndex 0.8.3 may remove doc.json before failing to remove other
+        # files. The caller must persist the trusted index ID before deletion so
+        # retries can find the same local SDK directory even without metadata.
+        directory = library_directory(library) / "docs" / index_id
+        async with app.state.lock:
+            client = PageIndexLocalClient(storage_path=str(library_directory(library)))
+            mapped_id = await asyncio.to_thread(existing_document, client, document_id)
+            if mapped_id and mapped_id != index_id:
+                raise RuntimeError("PageIndex document mapping mismatch")
+            try:
+                indexed = await asyncio.to_thread(client.get_document, index_id)
+            except PageIndexAPIError as e:
+                if "document not found" not in str(e).lower():
+                    raise
+            else:
+                if (indexed.get("metadata") or {}).get("document_id") != document_id:
+                    raise RuntimeError("PageIndex document belongs to another source")
+            try:
+                await asyncio.to_thread(client.delete_document, index_id)
+            except PageIndexAPIError as e:
+                if "document not found" not in str(e).lower():
+                    raise
+            # SDK delete ignores errors from rmtree; never treat a remaining
+            # directory as successful cleanup, including on a repeated call.
+            try:
+                directory.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                raise RuntimeError("PageIndex document files remain")
+        return {"status": "deleted"}
+    except Exception as e:
+        log.warning("PageIndex deletion failed: %s", type(e).__name__)
+        return JSONResponse({"error": "delete_failed"}, status_code=500)
+
+
+@app.post("/internal/search")
+async def search(request: Request):
+    raw = await request.body()
+    if not await authorized(request, raw):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    try:
+        body = await request.json()
+        library, cfg = parse(body)
+        query = body.get("query")
+        if not isinstance(query, str) or not query.strip() or len(query) > 4000:
+            raise ValueError("invalid query")
+        async with app.state.lock:
+            client = client_for(library, cfg)
+            def retrieve():
+                response = client.chat(query, citations=True, protocol="chat_completions",
+                                       instructions="Include source citations. Page numbers of .xmind and .md documents "
+                                                    "are internal content offsets. Do not describe them as original page numbers.")
+                choice = response["choices"][0]
+                if choice.get("finish_reason") not in ("stop", None):
+                    raise RuntimeError("PageIndex answer incomplete")
+                answer = choice["message"].get("content") or ""
+                observed, trace_complete = inspected_sources(client, response.get("messages"))
+                citations = client.get_citations(answer)
+                chunks = []
+                remaining = 10000
+                has_structured_source = False
+                for citation in citations:
+                    if remaining <= 0:
+                        trace_complete = False
+                        break
+                    index_id, page = citation.get("doc_id"), citation.get("page")
+                    if not isinstance(index_id, str) or not re.fullmatch(r"pi-[a-f0-9]{32}", index_id) or not isinstance(page, int) or page < 1:
+                        trace_complete = False
+                        continue
+                    indexed = client.get_document(index_id)
+                    doc, source_format = document_source(indexed)
+                    has_structured_source |= source_format != "pdf"
+                    if "doc_" + uuid.UUID(doc).hex not in observed:
+                        trace_complete = False
+                    pages = client.get_page_content(index_id, str(page))
+                    has_content = False
+                    for record in pages:
+                        content = record.get("markdown", "")
+                        if isinstance(content, str) and content.strip():
+                            has_content = True
+                            excerpt = content[:remaining]
+                            if len(content) > remaining:
+                                excerpt += "\n（片段已截取，完整内容见原文件）"
+                            chunk = {"source": "doc_" + uuid.UUID(doc).hex, "content": excerpt}
+                            if source_format == "pdf":
+                                chunk["page"] = page
+                            chunks.append(chunk)
+                            remaining -= min(len(content), remaining)
+                    if not has_content:
+                        trace_complete = False
+                if has_structured_source:
+                    answer = re.sub(r"<doc=[^<>]+;page=\d+[^<>]*>|<cite\s[^<>]*>(?:[^<>]*</cite>)?", "", answer)
+                return {"status": "success", "chunks": chunks, "judgment": answer,
+                        "observedSources": observed, "traceComplete": trace_complete}
+            result = await asyncio.to_thread(retrieve)
+        return result
+    except Exception as e:
+        log.warning("PageIndex retrieval failed: %s", type(e).__name__)
+        return JSONResponse({"error": "search_failed"}, status_code=500)

@@ -1,0 +1,53 @@
+server:
+  port: ${SERVER_PORT:8080}
+spring:
+  application:
+    name: knowledge-service
+  datasource:
+    url: ${KNOWLEDGE_DB_URL:jdbc:postgresql://postgres:5432/doctor_assistant}
+    username: ${KNOWLEDGE_DB_USER:assistant}
+    password: ${KNOWLEDGE_DB_PASSWORD:}
+  task:
+    scheduling:
+      pool:
+        size: 2
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+knowledge-service:
+  jobs:
+    enabled: ${KNOWLEDGE_JOBS_ENABLED:false}
+    admin-address: ${KNOWLEDGE_JOBS_ADMIN_ADDRESS:}
+    access-token: ${KNOWLEDGE_JOBS_ACCESS_TOKEN:}
+    executor-address: ${KNOWLEDGE_JOBS_EXECUTOR_ADDRESS:}
+    executor-ip: ${KNOWLEDGE_JOBS_EXECUTOR_IP:}
+    executor-port: ${KNOWLEDGE_JOBS_EXECUTOR_PORT:9999}
+    log-path: ${KNOWLEDGE_JOBS_LOG_PATH:./data/xxl-job}
+    heartbeat-seconds: ${KNOWLEDGE_JOBS_HEARTBEAT_SECONDS:15}
+    stale-after-seconds: ${KNOWLEDGE_JOBS_STALE_AFTER_SECONDS:120}
+  allowed-callers:
+    gateway: ${KNOWLEDGE_GATEWAY_SECRET:}
+  nonce-store: ${KNOWLEDGE_NONCE_STORE:redis}
+  management-secret: ${KNOWLEDGE_MANAGEMENT_SECRET:}
+  lightrag-url: ${KNOWLEDGE_LIGHTRAG_URL:http://127.0.0.1:8090}
+  lightrag-secret: ${KNOWLEDGE_LIGHTRAG_SECRET:}
+  pageindex-url: ${KNOWLEDGE_PAGEINDEX_URL:http://127.0.0.1:8091}
+  pageindex-secret: ${KNOWLEDGE_PAGEINDEX_SECRET:}
+  pageindex-source-secret: ${KNOWLEDGE_PAGEINDEX_SOURCE_SECRET:}
+  llm-kek: ${KNOWLEDGE_LLM_KEK:}
+
+mybatis:
+  mapper-locations: classpath*:mapper/*.xml
+
+# 原文件和解析产物与管理服务使用同一存储。
+object-storage:
+  provider: ${OBJECT_STORAGE_PROVIDER:local}
+  root-dir: ${OBJECT_STORAGE_ROOT_DIR:./data/object-storage}
+  key-prefix: ${OBJECT_STORAGE_KEY_PREFIX:}
+  s3:
+    endpoint: ${OBJECT_STORAGE_S3_ENDPOINT:}
+    region: ${OBJECT_STORAGE_S3_REGION:us-east-1}
+    access-key: ${OBJECT_STORAGE_S3_ACCESS_KEY:}
+    secret-key: ${OBJECT_STORAGE_S3_SECRET_KEY:}
+    bucket: ${OBJECT_STORAGE_S3_BUCKET:doctor-assistant}
+    path-style: ${OBJECT_STORAGE_S3_PATH_STYLE:true}

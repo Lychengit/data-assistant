@@ -44,6 +44,10 @@ public final class GatewayClient {
         return send("POST", path, Map.of(), jsonBody, bearerToken);
     }
 
+    public Response postJson(String path, String jsonBody, String bearerToken, Duration timeout) {
+        return send("POST", path, Map.of(), jsonBody, bearerToken, timeout);
+    }
+
     /**
      * @param path 不含 base 的请求路径（签名串里用的就是它）
      * @param jsonBody 请求体（null 表示无体）；签名覆盖它的 SHA-256
@@ -54,11 +58,16 @@ public final class GatewayClient {
             Map<String, List<String>> query,
             String jsonBody,
             String bearerToken) {
+        return send(method,path,query,jsonBody,bearerToken,readTimeout);
+    }
+
+    private Response send(String method, String path, Map<String, List<String>> query, String jsonBody,
+            String bearerToken, Duration timeout) {
         String body = jsonBody == null ? "" : jsonBody;
         Map<String, String> headers = ServiceSigner.sign(credential, method, path, query, body);
         HttpRequest.Builder builder = HttpRequest.newBuilder()
                 .uri(URI.create(baseUrl + path + queryString(query)))
-                .timeout(readTimeout)
+                .timeout(timeout)
                 .header(SignatureHeaders.API_KEY, headers.get(SignatureHeaders.API_KEY))
                 .header(SignatureHeaders.TIMESTAMP, headers.get(SignatureHeaders.TIMESTAMP))
                 .header(SignatureHeaders.NONCE, headers.get(SignatureHeaders.NONCE))
@@ -78,10 +87,10 @@ public final class GatewayClient {
                     http.send(builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             return new Response(response.statusCode(), response.body());
         } catch (IOException e) {
-            throw new GatewayUnavailableException(readTimeout.toMillis(), e);
+            throw new GatewayUnavailableException(timeout.toMillis(), e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new GatewayUnavailableException(readTimeout.toMillis(), e);
+            throw new GatewayUnavailableException(timeout.toMillis(), e);
         }
     }
 

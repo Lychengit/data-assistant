@@ -27,6 +27,7 @@ gateway:
   allowed-callers:
     agent-service: ${GATEWAY_AGENT_SERVICE_SECRET:}
     management-service: ${GATEWAY_MANAGEMENT_SERVICE_SECRET:}
+  # 可选：gateway.service-base-urls 按服务名配置固定地址；未命中时使用以下模板。
   service-base-url-template: ${GATEWAY_SERVICE_URL_TEMPLATE:http://{service}:8080}
   # 防重放 nonce 落点：redis（默认，多副本同一口径）或 memory（单实例退化，§20.1.4 脚注）。
   nonce-store: ${GATEWAY_NONCE_STORE:redis}
@@ -38,7 +39,6 @@ gateway:
   # 真要全局一致反而要每次转发多一次 Redis 往返，还得处理「谁来复位计数」，得不偿失。
   circuit-failure-threshold: ${GATEWAY_CIRCUIT_FAILURE_THRESHOLD:5}
   circuit-open-duration: ${GATEWAY_CIRCUIT_OPEN_DURATION:30s}
-  max-response-bytes: 262144
 
 logging:
   level:

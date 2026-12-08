@@ -115,6 +115,6 @@ class EndpointDetailsControllerTest {
 
     private EndpointDetailsController controller(InterfaceCatalogClient source) {
         AuthorizationService auth = new AuthorizationService(permissions);
-        return new EndpointDetailsController(auth, new AuthorizedInterfaceCatalog(auth, registry, source));
+        return new EndpointDetailsController(new AuthorizedInterfaceCatalog(auth, registry, source));
     }
 }

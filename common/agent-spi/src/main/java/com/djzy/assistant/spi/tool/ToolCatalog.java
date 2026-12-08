@@ -6,17 +6,19 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * 可见工具清单（节点 A 的产物）：只装 {@code visibleTools}，运行时无法调用清单外工具。
+ * 本轮可执行工具清单及用于说明的接口可用状态。
  */
 public final class ToolCatalog {
 
-    private static final ToolCatalog EMPTY = new ToolCatalog(List.of());
+    private static final ToolCatalog EMPTY = new ToolCatalog(List.of(), Map.of());
 
     private final List<ToolSpec> tools;
     private final Map<String, ToolSpec> byName;
+    private final Map<String, String> unavailableEndpoints;
 
-    private ToolCatalog(List<ToolSpec> tools) {
+    private ToolCatalog(List<ToolSpec> tools, Map<String, String> unavailableEndpoints) {
         this.tools = List.copyOf(tools);
+        this.unavailableEndpoints = Map.copyOf(unavailableEndpoints);
         Map<String, ToolSpec> m = new LinkedHashMap<>();
         for (ToolSpec t : this.tools) {
             m.put(t.name(), t);
@@ -29,7 +31,17 @@ public final class ToolCatalog {
     }
 
     public static ToolCatalog of(List<ToolSpec> tools) {
-        return tools == null || tools.isEmpty() ? EMPTY : new ToolCatalog(tools);
+        return of(tools, Map.of());
+    }
+
+    public static ToolCatalog of(List<ToolSpec> tools, Map<String, String> unavailableEndpoints) {
+        List<ToolSpec> visible = tools == null ? List.of() : tools;
+        return visible.isEmpty() && unavailableEndpoints.isEmpty() ? EMPTY : new ToolCatalog(visible, unavailableEndpoints);
+    }
+
+    /** 已授权但目录暂不可读的接口显示名，仅用于说明，不能注册为工具。 */
+    public Map<String, String> unavailableEndpoints() {
+        return unavailableEndpoints;
     }
 
     public List<ToolSpec> all() {

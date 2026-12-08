@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.knowledge.HistoricalIndexMapper">
+  <select id="next" resultType="map">
+    SELECT id FROM knowledge_document WHERE version_state='historical' AND deletion_state='active'
+      AND historical_index_cleanup_state IN ('pending','failed')
+      AND (historical_index_retry_at IS NULL OR historical_index_retry_at &lt;= CURRENT_TIMESTAMP)
+      AND ((#{relation} AND relation_status IN ('indexed','duplicate'))
+        OR (NOT #{relation} AND (pageindex_id IS NOT NULL OR document_index_status='indexed')))
+      AND NOT EXISTS (SELECT 1 FROM knowledge_document_task t
+                       WHERE t.document_id=knowledge_document.id AND t.state IN ('queued','running','reconcile'))
+      AND mod((hashtextextended(CAST(id AS text),0) &amp; 9223372036854775807),#{shardTotal})=#{shardIndex}
+      ORDER BY created_at,id LIMIT 1
+  </select>
+  <select id="get" resultType="map">
+    SELECT id,library_code,pageindex_id,relation_status,document_index_status FROM knowledge_document WHERE id=#{id} AND version_state='historical'
+      AND deletion_state='active' AND historical_index_cleanup_state IN ('pending','failed')
+      AND (historical_index_retry_at IS NULL OR historical_index_retry_at &lt;= CURRENT_TIMESTAMP)
+  </select>
+  <update id="done">
+    UPDATE knowledge_document SET
+      relation_status=CASE WHEN #{relation} THEN 'pending' ELSE relation_status END,
+      relation_retry_requested=CASE WHEN #{relation} THEN FALSE ELSE relation_retry_requested END,
+      document_index_status=CASE WHEN #{relation} THEN document_index_status ELSE 'pending' END,
+      pageindex_id=CASE WHEN #{relation} THEN pageindex_id ELSE NULL END,
+      historical_index_cleanup_state=CASE WHEN
+        (#{relation} AND (pageindex_id IS NOT NULL OR document_index_status='indexed'))
+        OR (NOT #{relation} AND relation_status IN ('indexed','duplicate'))
+        THEN 'pending' ELSE 'done' END,
+      historical_index_cleanup_error=NULL,historical_index_retry_at=NULL
+    WHERE id=#{id} AND version_state='historical' AND deletion_state='active'
+  </update>
+  <update id="failed">
+    UPDATE knowledge_document SET historical_index_cleanup_state='failed',historical_index_cleanup_error=#{reason},
+      historical_index_retry_at=CURRENT_TIMESTAMP + INTERVAL '1 minute'
+    WHERE id=#{id} AND version_state='historical' AND deletion_state='active'
+  </update>
+</mapper>

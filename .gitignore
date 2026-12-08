@@ -23,3 +23,5 @@ interface-doctor/data/
 
 # Windows 运行缓存不属于项目，避免再次提交
 /%SystemDrive%/
+__pycache__/
+*.py[cod]

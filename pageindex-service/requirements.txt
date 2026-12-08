@@ -1,0 +1,5 @@
+pageindex==0.8.3
+fastapi==0.165.0
+uvicorn==0.55.0
+redis==6.4.0
+httpx>=0.28,<1

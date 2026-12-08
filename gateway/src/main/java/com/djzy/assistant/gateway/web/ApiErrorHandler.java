@@ -4,6 +4,7 @@ import com.djzy.assistant.common.error.UnifiedErrors;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -32,5 +33,12 @@ public class ApiErrorHandler {
         log.error("网关内部错误", e);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .body(Map.of("error", UnifiedErrors.SERVICE_UNAVAILABLE));
+    }
+
+    @ExceptionHandler(DataAccessException.class)
+    public ResponseEntity<Map<String, String>> authorizationUnavailable(DataAccessException e) {
+        log.warn("网关数据库核验失败 type={}", e.getClass().getSimpleName());
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .body(Map.of("error", UnifiedErrors.AUTHORIZATION_UNAVAILABLE));
     }
 }

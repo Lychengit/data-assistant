@@ -37,6 +37,21 @@ public class ApiErrorHandler {
         return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("error", UnifiedErrors.FORBIDDEN));
     }
 
+    @ExceptionHandler(SourceUnavailableException.class)
+    public ResponseEntity<Map<String, String>> sourceUnavailable(SourceUnavailableException e) {
+        return ResponseEntity.status(HttpStatus.GONE).body(Map.of("error", "原文件已移除或正在移除"));
+    }
+
+    @ExceptionHandler(com.djzy.assistant.management.service.DirectorySourceException.class)
+    public ResponseEntity<Map<String, String>> directorySource(com.djzy.assistant.management.service.DirectorySourceException e) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", e.getMessage()));
+    }
+
+    @ExceptionHandler(com.djzy.assistant.management.service.KnowledgeBusyException.class)
+    public ResponseEntity<Map<String, String>> knowledgeBusy(com.djzy.assistant.management.service.KnowledgeBusyException e) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", e.getMessage()));
+    }
+
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<Map<String, String>> badRequest(IllegalArgumentException e) {
         log.warn("请求不合法：{}", e.getMessage());

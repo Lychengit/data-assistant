@@ -17,11 +17,11 @@ import com.djzy.assistant.gateway.core.DownstreamClient;
 import com.djzy.assistant.gateway.core.DownstreamResponse;
 import com.djzy.assistant.gateway.core.DownstreamUnavailableException;
 import com.djzy.assistant.gateway.core.RedisUserRateLimiter;
-import com.djzy.assistant.gateway.core.ResponseTruncator;
 import com.djzy.assistant.gateway.core.UserRateLimiter;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -54,7 +54,6 @@ public class GatewayDataController {
     private final UserRateLimiter rateLimiter;
     private final CircuitBreakerRegistry breakers;
     private final DownstreamClient downstream;
-    private final ResponseTruncator truncator;
     private final AuthorizedInterfaceCatalog endpointCatalog;
 
     public GatewayDataController(
@@ -64,7 +63,6 @@ public class GatewayDataController {
             UserRateLimiter rateLimiter,
             CircuitBreakerRegistry breakers,
             DownstreamClient downstream,
-            ResponseTruncator truncator,
             AuthorizedInterfaceCatalog endpointCatalog) {
         this.apiRegistry = apiRegistry;
         this.authorizationService = authorizationService;
@@ -72,7 +70,6 @@ public class GatewayDataController {
         this.rateLimiter = rateLimiter;
         this.breakers = breakers;
         this.downstream = downstream;
-        this.truncator = truncator;
         this.endpointCatalog = endpointCatalog;
     }
 
@@ -90,6 +87,9 @@ public class GatewayDataController {
         com.djzy.assistant.gateway.core.InterfaceMetadata metadata;
         try {
             metadata = endpointCatalog.findAccessible(userContext, request.endpointCode());
+        } catch (DataAccessException e) {
+            audit.deny("AUTHORIZATION_UNAVAILABLE");
+            throw e;
         } catch (RuntimeException e) {
             audit.deny("ENDPOINT_CATALOG_UNAVAILABLE");
             return error(HttpStatus.SERVICE_UNAVAILABLE, UnifiedErrors.SERVICE_UNAVAILABLE);
@@ -138,7 +138,13 @@ public class GatewayDataController {
         }
 
         // G3：权限判定（唯一判定点，§4.8 节点 E）——比对的键是注册行 id，不是任何可读编码
-        ApiCallDecision decision = authorizationService.decideApiCall(userId, descriptor.id(), request.skillCode());
+        ApiCallDecision decision;
+        try {
+            decision = authorizationService.decideApiCall(userId, descriptor.id(), request.skillCode());
+        } catch (DataAccessException e) {
+            audit.deny("AUTHORIZATION_UNAVAILABLE");
+            throw e;
+        }
         if (!decision.allowed()) {
             audit.deny(decision.reason());
             return error(HttpStatus.FORBIDDEN, UnifiedErrors.FORBIDDEN);
@@ -169,14 +175,10 @@ public class GatewayDataController {
         try {
             DownstreamResponse response = downstream.send(envelope, descriptor);
             breaker.recordSuccess();
-            if (!response.isSuccess()) {
-                return ResponseEntity.status(response.status())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .body(response.body());
-            }
-            return ResponseEntity.ok()
+            int status = response.isSuccess() ? HttpStatus.OK.value() : response.status();
+            return ResponseEntity.status(status)
                     .contentType(MediaType.APPLICATION_JSON)
-                    .body(truncator.truncate(response.body()));
+                    .body(response.body());
         } catch (DownstreamUnavailableException e) {
             breaker.recordFailure();
             audit.deny(e.isTimeout() ? "DOWNSTREAM_TIMEOUT" : "DOWNSTREAM_UNAVAILABLE");

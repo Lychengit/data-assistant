@@ -5,6 +5,7 @@ import com.djzy.assistant.common.api.ApiRoute;
 import com.djzy.assistant.common.api.EndpointCatalogProtocol;
 import com.djzy.assistant.gateway.config.GatewayProperties;
 import java.net.URI;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
@@ -20,13 +21,16 @@ public final class ServiceRouter {
     private static final Pattern SAFE_SEGMENT = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.-]{0,63}");
 
     private final String baseUrlTemplate;
+    private final Map<String, String> serviceBaseUrls;
 
     public ServiceRouter(GatewayProperties properties) {
-        this(properties.getServiceBaseUrlTemplate());
+        this.baseUrlTemplate = properties.getServiceBaseUrlTemplate();
+        this.serviceBaseUrls = Map.copyOf(properties.getServiceBaseUrls());
     }
 
     public ServiceRouter(String baseUrlTemplate) {
         this.baseUrlTemplate = baseUrlTemplate;
+        this.serviceBaseUrls = Map.of();
     }
 
     public URI uriFor(ApiDescriptor descriptor) {
@@ -34,15 +38,27 @@ public final class ServiceRouter {
             throw new IllegalArgumentException("缺少接口元数据");
         }
         ApiRoute route = descriptor.route();
-        String base = baseUrlTemplate.replace("{service}", requireSafe(route.service(), "服务名"));
+        String base = baseFor(route.service());
         return URI.create(base + route.httpPath());
     }
 
     /** 内部目录采用固定协议路径，不从业务接口路径猜测。 */
     public URI catalogUriFor(ApiDescriptor descriptor) {
         ApiRoute route = descriptor.route();
-        String base = baseUrlTemplate.replace("{service}", requireSafe(route.service(), "服务名"));
+        String base = baseFor(route.service());
         return URI.create(base + EndpointCatalogProtocol.CATALOG_PATH);
+    }
+
+    private String baseFor(String service) {
+        String name = requireSafe(service, "服务名");
+        String base = serviceBaseUrls.getOrDefault(name, baseUrlTemplate.replace("{service}", name));
+        URI uri = URI.create(base);
+        if (!("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
+                || uri.getHost() == null || uri.getUserInfo() != null || uri.getRawQuery() != null
+                || uri.getRawFragment() != null) {
+            throw new IllegalArgumentException("服务地址必须是有效的 HTTP(S) 地址");
+        }
+        return base;
     }
 
     private static String requireSafe(String value, String what) {

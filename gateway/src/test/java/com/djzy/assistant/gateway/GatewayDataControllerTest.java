@@ -103,6 +103,9 @@ class GatewayDataControllerTest {
 
     @Test
     void forwardsDerivedIdentityAndArgs() {
+        String result = "{\"rows\":[{\"content\":\"" + "原文".repeat(50_000)
+                + "\",\"sourceUrl\":\"/sources/sample\"}],\"rowCount\":1}";
+        downstream.respondWith(result);
         String body = GatewayTestSupport.callBody(
                 PATH_PERFORMANCE, "req-1", null, null, Map.of("month", "2026-08"));
 
@@ -110,7 +113,7 @@ class GatewayDataControllerTest {
                 GatewayTestSupport.signedPost(baseUrl, CALL_PATH, body, GatewayTestSupport.jwtFor(ALICE));
 
         assertEquals(200, response.status());
-        assertTrue(response.body().contains("rowCount"));
+        assertEquals(result, response.body());
         ApiEnvelope<Map<String, Object>> call = downstream.lastCall();
         // 身份由网关推导后塞进信封，调用方说了不算（§20.1.6-5）
         assertEquals(ALICE, call.caller().userId());

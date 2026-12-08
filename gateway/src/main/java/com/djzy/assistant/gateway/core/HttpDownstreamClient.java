@@ -62,8 +62,10 @@ public final class HttpDownstreamClient implements DownstreamClient {
     public DownstreamResponse send(ApiEnvelope<Map<String, Object>> envelope, ApiDescriptor descriptor) {
         String body = InternalCallCodec.toJson(envelope);
         boolean write = descriptor.kind().isWrite();
-        int attempts = write ? 1 : readRetries + 1;
-        Duration timeout = write ? writeTimeout : readTimeout;
+        // Knowledge search calls a model and can take longer; retrying it may duplicate expensive work.
+        boolean knowledgeSearch = !write && "knowledge.search".equals(descriptor.endpointCode());
+        int attempts = write || knowledgeSearch ? 1 : readRetries + 1;
+        Duration timeout = knowledgeSearch ? Duration.ofSeconds(130) : write ? writeTimeout : readTimeout;
         URI uri = router.uriFor(descriptor);
         String method = descriptor.httpMethod();
         if (!EndpointCatalogProtocol.supportsMethod(method)) {

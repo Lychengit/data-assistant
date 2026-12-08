@@ -186,6 +186,7 @@ public final class SessionTranscript {
                         "toolName", result.getName(),
                         "args", "",
                         "resultSize", outputLength(result),
+                        "knowledgeSources", result.getMetadata() == null ? List.of() : result.getMetadata().getOrDefault("knowledgeSources", List.of()),
                         "status", result.isSuspended() ? "suspended" : "ok",
                         "phase", "result"));
             }

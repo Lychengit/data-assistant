@@ -16,6 +16,7 @@
     <module>agent-service</module>
     <module>gateway</module>
     <module>interface-doctor</module>
+    <module>knowledge-service</module>
     <module>management-service</module>
     <module>tests/runtime-tck</module>
   </modules>

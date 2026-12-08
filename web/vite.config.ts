@@ -22,7 +22,8 @@ export default defineConfig({
       // SSE 不能被缓冲：http-proxy 默认透传，这里只要不额外加 compress 就没事。
       "/v1/agent": { target: AGENT_SERVICE, changeOrigin: true },
       "/v1/auth": { target: MANAGEMENT_SERVICE, changeOrigin: true },
-      "/v1/admin": { target: MANAGEMENT_SERVICE, changeOrigin: true }
+      "/v1/admin": { target: MANAGEMENT_SERVICE, changeOrigin: true },
+      "/v1/knowledge": { target: MANAGEMENT_SERVICE, changeOrigin: true }
     }
   },
   build: { outDir: "dist", sourcemap: true }

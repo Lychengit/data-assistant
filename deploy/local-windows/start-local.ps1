@@ -57,6 +57,10 @@ $ErrorActionPreference = 'Stop'
 $LoginSecret = 'local-login-token-secret'
 # 网关调接口服务时报的密钥；接口服务侧必须配同一个（IFACE_DOCTOR_GATEWAY_SECRET）。
 $GatewayOutSecret = 'local-gateway-outbound-secret'
+$KnowledgeInternalSecret = 'local-knowledge-internal-secret'
+$LightRagInternalSecret = 'local-lightrag-internal-secret'
+$PageIndexSecret = 'local-pageindex-internal-secret'
+$PageIndexSourceSecret = 'local-pageindex-source-secret'
 # agent-service 调网关时报的密钥（demo\*.ps1 里默认就是它，配成它，演示脚本可以直接跑）。
 $AgentServiceSecret = 'local-agent-service-secret'
 # 管理端调网关时报的密钥（本机目前用不到，但网关要求这个 keyId 有值才肯启动）。
@@ -68,7 +72,10 @@ $LlmKek = 'MSlviPl+fVpBksKDoviZ67NlMAqcLrhoqqKitCzFm0g='
 $GatewayPort = 8080     # 网关
 $AgentPort = 8081       # agent-service（对话与 SSE）
 $ManagementPort = 8082  # 管理端（登录、M2-M6）
-$IfacePort = 8084       # 接口服务（故意避开 8080：8080 留给网关）
+$IfacePort = 8084       # 医生接口服务
+$KnowledgePort = 8085   # 知识库接口服务
+$LightRagPort = 8090    # 可选的本地 LightRAG 适配服务
+$PageIndexPort = 8091   # 可选的本地 PageIndex 服务
 $WebPort = 5173         # 前端开发服务器
 
 $root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent   # 仓库根
@@ -207,7 +214,8 @@ try {
     # 端口被占：多半是已经起着一份。这里不自动杀旧进程——那是替用户做决定，容易误伤别的项目。
     $busy = @()
     foreach ($item in @(@{ N = 'gateway'; P = $GatewayPort }, @{ N = 'agent-service'; P = $AgentPort },
-                         @{ N = 'management-service'; P = $ManagementPort }, @{ N = 'interface-doctor'; P = $IfacePort })) {
+                         @{ N = 'management-service'; P = $ManagementPort }, @{ N = 'interface-doctor'; P = $IfacePort },
+                         @{ N = 'knowledge-service'; P = $KnowledgePort })) {
         if (Get-PortState $item.P) { $busy += "$($item.N) :$($item.P)" }
     }
     if ($busy.Count -gt 0) {
@@ -289,9 +297,11 @@ try {
                 GATEWAY_OUTBOUND_SECRET           = $GatewayOutSecret
                 GATEWAY_AGENT_SERVICE_SECRET      = $AgentServiceSecret
                 GATEWAY_MANAGEMENT_SERVICE_SECRET = $ManagementSecret
-                # 本机没有内网 DNS，下游只有接口服务一个，所以模板直接写死「本机 + 接口服务端口」。
-                # 有多个下游时，这里要换成能按服务名解析的地址（见 gateway 的 application.yml）。
-                GATEWAY_SERVICE_URL_TEMPLATE      = "http://127.0.0.1:$IfacePort"
+                # 在本机按服务名配置固定地址；其他环境可继续使用服务名模板。
+                SPRING_APPLICATION_JSON = (@{ gateway = @{ 'service-base-urls' = @{
+                    'interface-doctor' = "http://127.0.0.1:$IfacePort"
+                    'knowledge-service' = "http://127.0.0.1:$KnowledgePort"
+                } } } | ConvertTo-Json -Depth 5 -Compress)
             }
         }
         @{
@@ -307,6 +317,23 @@ try {
             } + $storageEnv
         }
         @{
+            Name = 'knowledge-service'; Module = 'knowledge-service'; Port = $KnowledgePort
+            Env = @{
+                SERVER_PORT              = "$KnowledgePort"
+                KNOWLEDGE_DB_URL         = $dbUrl
+                KNOWLEDGE_DB_USER        = $DbUser
+                KNOWLEDGE_DB_PASSWORD    = $DbPassword
+                KNOWLEDGE_GATEWAY_SECRET = $GatewayOutSecret
+                KNOWLEDGE_MANAGEMENT_SECRET = $KnowledgeInternalSecret
+                KNOWLEDGE_LIGHTRAG_SECRET = $LightRagInternalSecret
+                KNOWLEDGE_LIGHTRAG_URL = 'http://127.0.0.1:8090'
+                KNOWLEDGE_PAGEINDEX_URL = "http://127.0.0.1:$PageIndexPort"
+                KNOWLEDGE_PAGEINDEX_SECRET = $PageIndexSecret
+                KNOWLEDGE_PAGEINDEX_SOURCE_SECRET = $PageIndexSourceSecret
+                KNOWLEDGE_LLM_KEK = $LlmKek
+            } + $storageEnv
+        }
+        @{
             Name = 'management-service'; Module = 'management-service'; Port = $ManagementPort
             Env = @{
                 SERVER_PORT            = "$ManagementPort"
@@ -314,6 +341,8 @@ try {
                 MANAGEMENT_DB_USER     = $DbUser
                 MANAGEMENT_DB_PASSWORD = $DbPassword
                 MANAGEMENT_JWT_SECRET  = $LoginSecret
+                MANAGEMENT_KNOWLEDGE_URL = "http://127.0.0.1:$KnowledgePort"
+                MANAGEMENT_KNOWLEDGE_SECRET = $KnowledgeInternalSecret
                 MANAGEMENT_LLM_KEK     = $LlmKek
             } + $storageEnv
         }
@@ -345,8 +374,58 @@ try {
         }
     )
 
-    Write-Step 3 5 '启动后端（4 个）'
+    # 模型与 Python 环境由部署者准备；未配置时知识库管理和解析仍可使用。
+    $lightRagPython = $env:KNOWLEDGE_LR_PYTHON
+    $lightRagModelCache = $env:KNOWLEDGE_EMBED_CACHE
+    $lightRagPythonPath = $env:PYTHONPATH
+    $lightRagDatabase = if ($env:KNOWLEDGE_LIGHTRAG_DB_NAME) { $env:KNOWLEDGE_LIGHTRAG_DB_NAME } else { $DbName }
+    $lightRagWorkDir = if ($env:KNOWLEDGE_LR_WORK_DIR) { $env:KNOWLEDGE_LR_WORK_DIR } else { Join-Path $runDir 'lightrag' }
+    if ($lightRagPython -and $lightRagModelCache) {
+        if (-not (Test-Path -LiteralPath $lightRagPython -PathType Leaf)) { throw 'KNOWLEDGE_LR_PYTHON 指向的 Python 不存在' }
+        if (-not (Test-Path -LiteralPath $lightRagModelCache -PathType Container)) { throw 'KNOWLEDGE_EMBED_CACHE 模型缓存目录不存在' }
+        if (Get-PortState $LightRagPort) { throw "LightRAG 端口 $LightRagPort 已被占用" }
+        $lightEnv = @{
+            KNOWLEDGE_LR_SHARED_SECRET = $LightRagInternalSecret
+            KNOWLEDGE_EMBED_CACHE = $lightRagModelCache
+            KNOWLEDGE_LR_WORK_DIR = $lightRagWorkDir
+            POSTGRES_HOST = '127.0.0.1'
+            POSTGRES_PORT = '5432'
+            POSTGRES_USER = $DbUser
+            POSTGRES_PASSWORD = $DbPassword
+            POSTGRES_DATABASE = $lightRagDatabase
+            POSTGRES_WORKSPACE = ''
+            HF_HUB_OFFLINE = '1'
+        }
+        if ($lightRagPythonPath) { $lightEnv.PYTHONPATH = $lightRagPythonPath }
+        $services += @{ Name='lightrag-service'; Kind='python'; Port=$LightRagPort; Env=$lightEnv; Executable=$lightRagPython; Directory='lightrag-service' }
+    } else {
+        Write-Host '   LightRAG 未启动：配置 KNOWLEDGE_LR_PYTHON 和 KNOWLEDGE_EMBED_CACHE 后可启用。' -ForegroundColor Yellow
+    }
+
+    # 单独配置 Python 环境和共享索引目录；多个知识库在同一服务内隔离。
+    $pagePython = $env:KNOWLEDGE_PAGE_PYTHON
+    $pageStore = $env:KNOWLEDGE_PAGE_STORE
+    $pagePythonPath = $env:KNOWLEDGE_PAGE_PYTHONPATH
+    if ($pagePython -and $pageStore) {
+        if (-not (Test-Path -LiteralPath $pagePython -PathType Leaf)) { throw 'KNOWLEDGE_PAGE_PYTHON 指向的 Python 不存在' }
+        if (Get-PortState $PageIndexPort) { throw "PageIndex 端口 $PageIndexPort 已被占用" }
+        $pageEnv = @{
+            KNOWLEDGE_PAGE_SECRET = $PageIndexSecret
+            KNOWLEDGE_PAGE_SOURCE_SECRET = $PageIndexSourceSecret
+            KNOWLEDGE_PAGE_SOURCE_URL = "http://127.0.0.1:$KnowledgePort"
+            KNOWLEDGE_PAGE_STORE = $pageStore
+        }
+        if ($pagePythonPath) { $pageEnv.PYTHONPATH = $pagePythonPath }
+        $services += @{ Name='pageindex-service'; Kind='python'; Port=$PageIndexPort; Env=$pageEnv; Executable=$pagePython; Directory='pageindex-service' }
+    } else {
+        Write-Host '   PageIndex 未启动：配置 KNOWLEDGE_PAGE_PYTHON 和 KNOWLEDGE_PAGE_STORE 后可启用。' -ForegroundColor Yellow
+    }
+
+    Write-Step 3 5 ("启动后端（" + $services.Count + " 个）")
     Write-Host ("   日志目录：" + $logDir) -ForegroundColor DarkGray
+    if ($env:KNOWLEDGE_JOBS_ENABLED -ne 'true') {
+        Write-Warning '知识库 XXL-JOB 执行器未启用：资料解析、建索引和历史索引清理不会自动执行。配置方法见 deploy/xxl-job/README.md。'
+    }
     if ($ShowWindows) { Write-Host '   -ShowWindows：每个服务一个窗口，关窗口就等于停掉那个服务' -ForegroundColor DarkGray }
 
     # 每个服务起之前先把它要的变量清一遍再设：避免「上一个服务的残留值」被下一个服务吃到。
@@ -361,16 +440,24 @@ try {
         # 日志统一 UTF-8：默认跟着控制台代码页走（中文机器上就是 GBK），那样日志里的中文全是乱码。
         $env:MAVEN_OPTS = '-Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8'
 
-        # fork=false：应用跑在 Maven 自己的 JVM 里，一个服务就一个进程，停的时候不会留下占端口的孤儿。
-        $svcArgs = @('-B', '-q', '-pl', $svc.Module, 'spring-boot:run', '-Dspring-boot.run.fork=false')
+        # Java 服务使用 Maven；LightRAG 使用单独的 Python 进程。
+        if ($svc.Kind -eq 'python') {
+            $svcExecutable = $svc.Executable
+            $svcWorkDir = Join-Path $root $svc.Directory
+            $svcArgs = @('-m', 'uvicorn', 'app:app', '--host', '127.0.0.1', '--port', "$($svc.Port)", '--no-access-log')
+        } else {
+            $svcExecutable = $mvn
+            $svcWorkDir = $root
+            $svcArgs = @('-B', '-q', '-pl', $svc.Module, 'spring-boot:run', '-Dspring-boot.run.fork=false')
+        }
         $outLog = Join-Path $logDir ($svc.Name + '.log')
         $errLog = Join-Path $logDir ($svc.Name + '.err.log')
         Remove-Item -LiteralPath $outLog, $errLog -ErrorAction SilentlyContinue
 
         if ($ShowWindows) {
-            $procs[$svc.Name] = Start-Process -FilePath $mvn -ArgumentList $svcArgs -WorkingDirectory $root -PassThru
+            $procs[$svc.Name] = Start-Process -FilePath $svcExecutable -ArgumentList $svcArgs -WorkingDirectory $svcWorkDir -PassThru
         } else {
-            $procs[$svc.Name] = Start-Process -FilePath $mvn -ArgumentList $svcArgs -WorkingDirectory $root -PassThru `
+            $procs[$svc.Name] = Start-Process -FilePath $svcExecutable -ArgumentList $svcArgs -WorkingDirectory $svcWorkDir -PassThru `
                 -WindowStyle Hidden -RedirectStandardOutput $outLog -RedirectStandardError $errLog
         }
         Write-Host ("   " + $svc.Name.PadRight(18) + " 已拉起（pid " + $procs[$svc.Name].Id + "）") -ForegroundColor DarkGray
@@ -470,7 +557,8 @@ try {
     Write-Host ("   网关      " + "http://127.0.0.1:$GatewayPort")
     Write-Host ("   对话服务  " + "http://127.0.0.1:$AgentPort")
     Write-Host ("   管理端    " + "http://127.0.0.1:$ManagementPort")
-    Write-Host ("   接口服务  " + "http://127.0.0.1:$IfacePort")
+    Write-Host ("   医生服务  " + "http://127.0.0.1:$IfacePort")
+    Write-Host ("   知识库服务 " + "http://127.0.0.1:$KnowledgePort")
     Write-Host '   账号      admin / admin123（管理员）、alice / alice123'
     if ($Runtime -eq 'agentscope') {
         Write-Host '   ⚠ 第一次跑要先去「管理端 - 模型供应商」启用一个模型（没配的话对话会提示未配置）。' -ForegroundColor Yellow

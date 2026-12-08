@@ -2,7 +2,7 @@
 # 与 doc/refactor/TASKS.md 的 id 一一对应；状态口径见 TASKS.md 第 0 节。
 # 提醒机制：每次开工前先读本文件，主动汇报 status 不是「已完成」的任务与阻塞项。
 meta:
-  updated: "2026-09-26"
+  updated: "2026-12-07"
   source: "2026-09-26 设计会话（AgentScope Java v2 官方文档 + agentscope-java 源码 + 本仓库代码核查）"
   human_readable: "doc/refactor/TASKS.md"
   status_values: ["未开始", "进行中", "阻塞", "待验收", "已完成"]
@@ -436,6 +436,55 @@ tasks:
     depends_on: ["T1-18", "T1-19", "T1-20", "T1-21", "T1-22"]
     notes: "读写确认、技能选择、PY/ZIP 脚本和部分跨实例及故障场景已验证，具体范围见 TASKS.md；剩余组合、跨机器、故障和并发等进一步验收按用户决定暂缓，不表示已经通过。"
 
+  - id: "T1-24"
+    phase: "P1"
+    title: "接口目录向 Agent 说明何时需要技能编码"
+    status: "待验收"
+    notes: "代码已部署到本机。实际目录验证临时直授的知识库接口返回 directCallable=true、撤权后立即消失。技能专属、缺失或错误编码已有隔离验证，现场覆盖范围见 TASKS.md。"
+  - id: "T1-25"
+    phase: "P1"
+    title: "提问准备失败后释放会话占用"
+    status: "待验收"
+    notes: "代码已部署到本机。目录 503 输出错误并释放租约，401 保持原 HTTP 状态且释放租约，恢复后同会话立即重试，既有并发拦截用例均已在隔离环境验证。本机未注入网关中断。"
+
+  - id: "T1-26"
+    phase: "P1"
+    title: "区分索引请求未发送和结果待核实"
+    status: "待验收"
+    notes: "代码已部署到本机，真实 XXL-JOB 成功触发两条索引路径。错误分类的验证仍以隔离环境为准：请求未发出记失败，已发送后收到 503 仍待核实。状态查询与模型启停解耦。"
+  - id: "T1-27"
+    phase: "P1"
+    title: "将上传和替换的大文件传输移出事务"
+    status: "待验收"
+    notes: "代码已部署到本机。真实 MinIO 验证旧版在新版 staged 时可访问，索引完成后切换，新旧原件均可授权访问。慢上传期间旧版可加锁、拒绝迟到登记、明确回滚清理和提交未知保留原文均已在隔离环境验证。"
+  - id: "T1-28"
+    phase: "P1"
+    title: "明确 knowledge.search 返回的原文、出处和组件判断"
+    status: "待验收"
+    notes: "已部署，本机 Agent 通过真实模型和真实组件分别回答合成 PDF 与 XMind 问题并返回授权原件 URL。evidenceStatus、PageIndex 判断和 LightRAG 通过 evidenceIds 关联原文的各分支已有隔离验证，大批量和异常证据场景仍待现场验收。"
+  - id: "T1-29"
+    phase: "P1"
+    title: "由知识库服务统一负责资料状态"
+    status: "未开始"
+    notes: "职责方向已确认，实施另行安排。管理端保留入口，知识库服务统一负责资料版本、各能力索引结果及处理任务，复用对象存储、任务表和 XXL-JOB。新版全部所需索引就绪后以短事务切换，提交成功即替换完成；仅重试失败项，按实际已建索引清理，包括已停用能力。"
+  - id: "T1-30"
+    phase: "P1"
+    title: "验证不同知识库并发建索引与检索"
+    status: "未开始"
+    notes: "仅验证。对两种组件分别测量 A 库建索引时 B 库查询的排队、执行耗时与超时情况，再决定是否调整并发。"
+
+  - id: "T1-31"
+    phase: "P1"
+    title: "每份资料覆盖本库全部已启用检索能力"
+    status: "本机主链已验收"
+    notes: "已应用本机 V38 并更新服务。合成 PDF、XMind、Markdown 各自的关系检索和文档定位共六种组合已通过实际网关验证，并通过真实 Agent 问答和原件授权验证。实际替换时新版两项索引就绪后才切换，旧索引随后清理，历史原件仍可访问。隔离环境也验证了单选、开启能力后补建、逐项重试及停用能力后的删除。XMind 保留包内资源引用，图片识别、附件正文处理和缓存暂缓，大文件与批量导入性能待验证。"
+
+  - id: "T1-32"
+    phase: "P1"
+    title: "单个业务服务目录故障时保留其他已授权能力"
+    status: "待验收"
+    notes: "已部署到本机。已授权目录按服务并行读取，局部故障保留健康接口；响应体停滞时约 3.2 秒后仍可查知识库。隔离环境验证权限不可核实时拒绝受保护调用，且本轮既有目录局部故障用例通过。本机未注入下游中断。"
+
 backlog:
   - id: "H-01"
     title: "跨副本实时的续看本轮：平台实现框架 MessageBus 接口（RedisMessageBus 默认 / InMemoryMessageBus），LiveTurnChannel 收口读写"
@@ -540,6 +589,20 @@ backlog:
     default_approach: "停止在事件流里的**唯一出口**是 SseProjector 的 REQUEST_STOP → done，这条收尾事件带 stopped=true；前端归约器（lib/turn.ts）据此把这一轮定稿成「已停止」。为什么不让前端自己判：停止接口的响应和这条事件谁先到是不确定的，两边都能推出同一个结论才叫稳。接口响应只兜一种底——流已经断了（用户点过「停止接收」/连接失败）收不到那条事件时，用返回的 stopped 标记它，且必须「界面这边也还认为它在跑」才动手，否则会把已经收好的答案翻成「已停止」"
     evidence: "后端：ChatServiceTest 停止那条用例加断言「done 的 payload 带 stopped=true」（该类 16 例仍全绿）；前端：vue-tsc + vite build 通过（前端没有单测框架，不为这一处新引入一套）。全量 mvn -B install 17 模块 BUILD SUCCESS、449 例 0 失败（5 例跳过：3 例真容器、2 例真 PG，与改造前同一批）"
     real_process_evidence: "真进程 + 真模型（DeepSeek）浏览器实测：发送后约 2 秒停止键出现、发送键让位；点停止后服务端当场取消（事件日志 89 条 TEXT_DELTA 之后一条 REQUEST_STOP，不再产出内容），气泡显示「已停止生成：这一轮被取消，上面已经产出的内容保留。」，发送键立刻回来（说明轮次坑位已放开，停完能马上接着问）"
+
+  - id: "H-17"
+    title: "集中定义检索能力"
+    status: "未开始"
+    deferred_because: "先处理会话、索引、上传及回答的正确性。"
+    resume_when: "接入第三种检索能力或替换现有组件前。"
+    default_approach: "集中定义能力编码、适用格式与执行实现，保持 Agent 按业务能力选择，知识库服务统一核验权限和来源。"
+
+  - id: "H-18"
+    title: "PDF 页内图片识别"
+    status: "暂缓"
+    deferred_because: "用户要求先记录已查证的现有做法，暂不开发。"
+    resume_when: "用户将 PDF 图片问答或图片关键词检索排入开发。"
+    default_approach: "能定位相关页时优先验证按需视觉读取。搜索只出现在图里的词时验证 OCR 或图块文字索引。有复杂版面再评估 MinerU，另记录 PageIndex Cloud 视觉索引。保留授权原 PDF URL 和原件页码。详见 knowledge-components-research.md。"
 
 limitations:
   - id: "L-01"

@@ -35,6 +35,7 @@ export interface Turn {
   cards: Card[];
   /** 思考原文（§20.6：用户可选展示；默认只显示步骤卡） */
   reasoning: string[];
+  knowledgeSources: { name: string; url: string }[];
   answer: string;
   final: Record<string, any> | null;
   error: { code?: string; message: string } | null;
@@ -50,6 +51,7 @@ export function newTurn(id: string, question: string): Turn {
     question,
     cards: [],
     reasoning: [],
+    knowledgeSources: [],
     answer: "",
     final: null,
     error: null,
@@ -106,6 +108,15 @@ export function applyEvent(turn: Turn, event: StreamEvent): void {
       pushCard(turn, "技能步骤", String(data.stepId ?? "step"), text(data.content), event.seq, data);
       return;
     case "tool": {
+      if (Array.isArray(data.knowledgeSources)) {
+        for (const source of data.knowledgeSources) {
+          if (typeof source?.name === "string" && typeof source?.url === "string"
+              && /^\/sources\/[0-9a-fA-F-]{36}$/.test(source.url)
+              && !turn.knowledgeSources.some(item => item.url === source.url)) {
+            turn.knowledgeSources.push({ name: source.name, url: source.url });
+          }
+        }
+      }
       // 服务端在结果事件里带回入参（JSON 文本）与结果字节数：卡片上一起显示，
       // 排查「模型到底传了什么」时不用再去翻日志
       const size = data.resultSize === undefined ? "" : `结果 ${data.resultSize} 字节`;

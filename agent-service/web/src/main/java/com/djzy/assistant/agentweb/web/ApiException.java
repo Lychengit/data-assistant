@@ -51,4 +51,8 @@ public final class ApiException extends RuntimeException {
     public static ApiException unavailable() {
         return new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SERVICE_UNAVAILABLE", UnifiedErrors.SERVICE_UNAVAILABLE);
     }
+
+    public static ApiException authorizationUnavailable() {
+        return new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "AUTHORIZATION_UNAVAILABLE", UnifiedErrors.AUTHORIZATION_UNAVAILABLE);
+    }
 }

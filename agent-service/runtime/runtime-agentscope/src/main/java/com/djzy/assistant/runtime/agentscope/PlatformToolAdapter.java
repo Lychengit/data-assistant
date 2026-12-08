@@ -256,7 +256,7 @@ final class PlatformToolAdapter extends ToolBase {
         };
         return new ToolResultBlock(
                 idOf(toolUse), nameOf(toolUse), List.<ContentBlock>of(TextBlock.builder().text(text).build()),
-                metadata(text), state);
+                metadata(text, result), state);
     }
 
     /** 失败块：id / 名字要照原样带回去，否则平台上找不到这是哪一次调用。 */
@@ -276,11 +276,31 @@ final class PlatformToolAdapter extends ToolBase {
      * 而事实表要记 {@code result_size}、界面要显示「结果 N 字节」（§8.3 / §12.2）。
      * 平台侧正好知道这次返回了多少字节，从这里带出去比事后估算准。
      */
-    private static Map<String, Object> metadata(String text) {
+    private static Map<String, Object> metadata(String text, ToolInvocationResult result) {
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("content", text);
         metadata.put("resultSize", text.getBytes(StandardCharsets.UTF_8).length);
+        if (result.isSuccess() && "knowledge.search".equals(result.meta().get("endpointCode"))) {
+            var sources = new LinkedHashMap<String, String>();
+            collectSources(result.data().get("rows"),sources);
+            for(String field:List.of("entities","relations")) {
+                if(result.data().get(field) instanceof List<?> graph) for(Object item:graph)
+                    if(item instanceof Map<?,?> record) collectSources(record.get("sources"),sources);
+            }
+            if (!sources.isEmpty()) metadata.put("knowledgeSources", sources.entrySet().stream()
+                    .map(e -> Map.of("url", e.getKey(), "name", e.getValue())).toList());
+        }
         return metadata;
+    }
+
+    private static void collectSources(Object value,Map<String,String> sources) {
+        if(!(value instanceof List<?> rows)) return;
+        for(Object item:rows) {
+            if (!(item instanceof Map<?, ?> row) || !(row.get("documentId") instanceof String id)
+                    || !(row.get("fileName") instanceof String name) || !(row.get("sourceUrl") instanceof String url)) continue;
+            if (id.matches("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+                    && url.equals("/sources/" + id) && !name.isBlank()) sources.putIfAbsent(url, name);
+        }
     }
 
     private static String idOf(ToolUseBlock toolUse) {

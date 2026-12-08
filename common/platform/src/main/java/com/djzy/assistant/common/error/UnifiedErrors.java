@@ -42,6 +42,7 @@ public final class UnifiedErrors {
 
     /** 熔断 / 依赖不可用（§9.2）。 */
     public static final String SERVICE_UNAVAILABLE = "服务暂不可用，请稍后再试";
+    public static final String AUTHORIZATION_UNAVAILABLE = "暂时无法核验账号或权限，请稍后重试";
 
     /**
      * 未配置大模型（ADR-14）。

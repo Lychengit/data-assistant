@@ -6,6 +6,7 @@ const route = useRoute();
 const router = useRouter();
 
 const adminLinks = [
+  { to: "/admin/knowledge", label: "知识库" },
   { to: "/admin/role-grant", label: "角色授权（技能/接口）" },
   { to: "/admin/skill", label: "技能包 M3" },
   { to: "/admin/api", label: "接口启停" },

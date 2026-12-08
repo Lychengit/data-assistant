@@ -10,7 +10,7 @@
 [CmdletBinding()]
 param(
     # 端口和 start-local.ps1 保持一致；改了那边就改这里。
-    [int[]]$Ports = @(8080, 8081, 8082, 8084, 5173)
+    [int[]]$Ports = @(8080, 8081, 8082, 8084, 8085, 8090, 8091, 5173)
 )
 
 $ErrorActionPreference = 'Stop'

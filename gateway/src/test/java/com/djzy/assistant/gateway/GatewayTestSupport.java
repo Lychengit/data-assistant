@@ -203,11 +203,15 @@ public final class GatewayTestSupport {
         volatile String version = "a".repeat(64);
         @Override public Map<String, InterfaceMetadata> snapshot(ApiDescriptor api) {
             if (unavailable) throw new IllegalStateException("模拟接口目录不可用");
-            return Map.of(api.endpointCode(), new InterfaceMetadata(api.endpointCode(), api.name(), "测试接口",
-                    List.of(), List.of(), api.service(), api.httpMethod(), api.httpPath(),
-                    mismatch ? !api.kind().isWrite() : api.kind().isWrite(),
-                    schemaOverride != null ? schemaOverride : Map.of("type", "object", "properties", Map.of()),
-                    version));
+            Map<String, InterfaceMetadata> snapshot = new java.util.LinkedHashMap<>();
+            for (ApiDescriptor endpoint : standardApiRegistry().findByIds(List.of(ID_PERFORMANCE, ID_LIST, ID_EXPORT))) {
+                if (!endpoint.service().equals(api.service())) continue;
+                snapshot.put(endpoint.endpointCode(), new InterfaceMetadata(endpoint.endpointCode(), endpoint.name(), "测试接口",
+                        List.of(), List.of(), endpoint.service(), endpoint.httpMethod(), endpoint.httpPath(),
+                        mismatch ? !endpoint.kind().isWrite() : endpoint.kind().isWrite(),
+                        schemaOverride != null ? schemaOverride : Map.of("type", "object", "properties", Map.of()), version));
+            }
+            return snapshot;
         }
     }
 
@@ -250,6 +254,8 @@ public final class GatewayTestSupport {
 
     public static final class RecordingDownstreamClient implements DownstreamClient {
 
+        private static final String DEFAULT_BODY = "{\"columns\":[\"doctor_id\"],\"rows\":[[7]],\"rowCount\":1}";
+        private volatile String responseBody = DEFAULT_BODY;
         private final List<ApiEnvelope<Map<String, Object>>> calls =
                 java.util.Collections.synchronizedList(new ArrayList<>());
         private final List<ApiDescriptor> descriptors = java.util.Collections.synchronizedList(new ArrayList<>());
@@ -258,7 +264,11 @@ public final class GatewayTestSupport {
         public DownstreamResponse send(ApiEnvelope<Map<String, Object>> envelope, ApiDescriptor descriptor) {
             calls.add(envelope);
             descriptors.add(descriptor);
-            return new DownstreamResponse(200, "{\"columns\":[\"doctor_id\"],\"rows\":[[7]],\"rowCount\":1}");
+            return new DownstreamResponse(200, responseBody);
+        }
+
+        public void respondWith(String body) {
+            responseBody = body;
         }
 
         public List<ApiEnvelope<Map<String, Object>>> calls() {
@@ -272,6 +282,7 @@ public final class GatewayTestSupport {
         public void clear() {
             calls.clear();
             descriptors.clear();
+            responseBody = DEFAULT_BODY;
         }
 
         public ApiDescriptor lastDescriptor() { return descriptors.get(descriptors.size() - 1); }

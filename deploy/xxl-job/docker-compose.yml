@@ -1,0 +1,35 @@
+services:
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: ${XXL_JOB_MYSQL_PASSWORD:?请设置 XXL_JOB_MYSQL_PASSWORD}
+      MYSQL_DATABASE: xxl_job
+      XXL_JOB_ADMIN_PASSWORD: ${XXL_JOB_ADMIN_PASSWORD:?请设置 XXL_JOB_ADMIN_PASSWORD}
+      XXL_JOB_EXECUTOR_TOKEN: ${XXL_JOB_EXECUTOR_TOKEN:?请设置 XXL_JOB_EXECUTOR_TOKEN}
+      XXL_JOB_CLEANUP_CRON: ${XXL_JOB_CLEANUP_CRON:-0/30 * * * * ?}
+    volumes:
+      - xxl_mysql:/var/lib/mysql
+      - ./tables_xxl_job.sql:/docker-entrypoint-initdb.d/tables_xxl_job.sql:ro
+      - ./update-admin-password.sh:/docker-entrypoint-initdb.d/update-admin-password.sh:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  admin:
+    image: xuxueli/xxl-job-admin:3.5.0
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      PARAMS: >-
+        --spring.datasource.url=jdbc:mysql://mysql:3306/xxl_job?useUnicode=true&characterEncoding=UTF-8&autoReconnect=true&serverTimezone=Asia/Shanghai
+        --spring.datasource.username=root
+        --spring.datasource.password=${XXL_JOB_MYSQL_PASSWORD:?请设置 XXL_JOB_MYSQL_PASSWORD}
+        --server.port=8080
+    ports:
+      - "127.0.0.1:${XXL_JOB_ADMIN_PORT:-18080}:8080"
+
+volumes:
+  xxl_mysql:

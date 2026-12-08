@@ -117,8 +117,8 @@ public final class S3ObjectStorage implements ObjectStorage, AutoCloseable {
 
     @Override
     public boolean putStreamIfAbsent(String key, InputStream content, long length) {
-        if (content == null || length < 0 || length > 5L * 1024 * 1024 * 1024) {
-            throw new IllegalArgumentException("对象长度无效或超过单次上传限制");
+        if (content == null || length < 0) {
+            throw new IllegalArgumentException("对象流及长度无效");
         }
         var request = PutObjectRequest.builder().bucket(bucket).key(fullKey(key))
                 .contentLength(length).ifNoneMatch("*").build();

@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.knowledge.KnowledgeReprocessMapper">
+  <select id="get" resultType="map">
+    SELECT d.id,d.content_format,d.status,d.parsed_storage_key,d.pageindex_id,d.relation_status,d.document_index_status,
+           k.relation_enabled,k.document_enabled,d.reprocess_state,d.reprocess_kind,
+           reprocess_relation_done,reprocess_page_done,reprocess_parsed_done
+      FROM knowledge_document d JOIN knowledge_library k ON k.code=d.library_code
+     WHERE d.library_code=#{library} AND d.id=#{id} AND d.deletion_state='active' AND d.version_state='active'
+  </select>
+  <update id="begin">
+    UPDATE knowledge_document d SET reprocess_state='preparing',reprocess_kind=#{kind},reprocess_failure_reason=NULL,
+      reprocess_relation_done=FALSE,reprocess_page_done=FALSE,reprocess_parsed_done=FALSE
+    WHERE d.library_code=#{library} AND d.id=#{id} AND d.deletion_state='active' AND d.version_state='active' AND d.reprocess_state='idle'
+      AND NOT EXISTS (SELECT 1 FROM knowledge_document_task t WHERE t.document_id=d.id AND t.state IN ('queued','running','reconcile'))
+      AND NOT EXISTS (SELECT 1 FROM knowledge_document v WHERE v.document_group_id=d.document_group_id AND v.version_state='staged' AND v.deletion_state='active')
+  </update>
+  <update id="resume">UPDATE knowledge_document SET reprocess_state='preparing',reprocess_failure_reason=NULL WHERE library_code=#{library} AND id=#{id} AND deletion_state='active' AND version_state='active' AND reprocess_state IN ('failed','preparing') AND reprocess_kind=#{kind}</update>
+  <update id="setPageId">UPDATE knowledge_document SET pageindex_id=#{pageId} WHERE id=#{id} AND deletion_state='active' AND reprocess_state='preparing'</update>
+  <update id="relationDone">UPDATE knowledge_document SET reprocess_relation_done=TRUE WHERE id=#{id} AND deletion_state='active' AND reprocess_state='preparing'</update>
+  <update id="pageDone">UPDATE knowledge_document SET reprocess_page_done=TRUE WHERE id=#{id} AND deletion_state='active' AND reprocess_state='preparing'</update>
+  <update id="parsedDone">UPDATE knowledge_document SET reprocess_parsed_done=TRUE WHERE id=#{id} AND deletion_state='active' AND reprocess_state='preparing'</update>
+  <sql id="finishState">
+    reprocess_state='idle',reprocess_kind=NULL,reprocess_failure_reason=NULL,
+    status=CASE WHEN reprocess_kind='full' AND content_format='xmind' THEN 'stored' ELSE status END,
+    failure_reason=CASE WHEN reprocess_kind='full' AND content_format='xmind' THEN NULL ELSE failure_reason END,
+    parsed_storage_key=CASE WHEN reprocess_kind='full' AND content_format='xmind' THEN NULL ELSE parsed_storage_key END,
+    relation_status=CASE WHEN reprocess_kind IN ('full','relation') THEN 'pending' ELSE relation_status END,
+    relation_failure_reason=CASE WHEN reprocess_kind IN ('full','relation') THEN NULL ELSE relation_failure_reason END,
+    relation_retry_requested=CASE WHEN reprocess_kind IN ('full','relation') THEN FALSE ELSE relation_retry_requested END,
+    document_index_status=CASE WHEN reprocess_kind IN ('full','document') THEN 'pending' ELSE document_index_status END,
+    document_index_failure_reason=CASE WHEN reprocess_kind IN ('full','document') THEN NULL ELSE document_index_failure_reason END,
+    pageindex_id=CASE WHEN reprocess_kind IN ('full','document') THEN NULL ELSE pageindex_id END
+  </sql>
+  <update id="finish">
+    UPDATE knowledge_document SET <include refid="finishState"/>
+     WHERE id=#{id} AND deletion_state='active' AND reprocess_state='preparing'
+       AND reprocess_relation_done AND reprocess_page_done AND reprocess_parsed_done
+  </update>
+  <insert id="finishAndEnqueueParse">
+    WITH finished AS (
+      UPDATE knowledge_document SET <include refid="finishState"/>
+       WHERE id=#{id} AND deletion_state='active' AND reprocess_state='preparing'
+         AND reprocess_kind='full' AND content_format='xmind'
+         AND reprocess_relation_done AND reprocess_page_done AND reprocess_parsed_done
+       RETURNING id,created_by
+    )
+    INSERT INTO knowledge_document_task(document_id,kind,requested_by)
+    SELECT id,'parse',created_by FROM finished
+  </insert>
+  <update id="fail">UPDATE knowledge_document SET reprocess_state='failed',reprocess_failure_reason=#{reason} WHERE id=#{id} AND deletion_state='active' AND reprocess_state='preparing'</update>
+</mapper>
