@@ -77,12 +77,11 @@ agent-service:
   # 工作区（agent 的文件空间：技能与配套脚本）落在哪儿：none（默认，本机磁盘，多副本各是各的）或
   # jdbc（放共用的库，表 agentscope_store，多副本看到同一份）。改这一项不用改代码，见 PlatformWorkspaceStore。
   workspace-store: ${AGENT_WORKSPACE_STORE:none}
-  # 沙箱（H-05）：命令要不要放到容器里跑。默认**关着**——关着时没有执行面（没有容器、也没有壳工具），
-  # 模型能用的只有平台注册的工具，与改造前行为一致。
-  # 打开后：容器成为 agent 的主文件系统（命令在容器里跑，碰不到宿主机），下面 shared-prefixes 那些
-  # 路径仍然读写共享库，多副本看到同一份；沙箱里的壳工具同时被放行（跑脚本就是它的用途）。
-  # 打开前必须确认 Docker 可用：启动时会自检（拿不到 docker version 直接拒绝启动，
-  # 不会"悄悄退回本机跑"——"以为隔离了、其实没隔离"比启动失败危险得多）。见 TASKS.md DR-43 / DR-44。
+  # 技能脚本执行独立启用。授权调用时才启动 Docker 容器。
+  skill-script:
+    enabled: ${AGENT_SKILL_SCRIPT_ENABLED:false}
+    image: "${AGENT_SKILL_SCRIPT_IMAGE:doctor-assistant/sandbox-python:3.12}"
+  # AgentScope 每轮工作区沙箱默认关闭。启用后会在服务启动时检查 Docker。
   sandbox:
     enabled: ${AGENT_SANDBOX_ENABLED:false}
     # 镜像不存在时框架调 docker run 会自己拉；换镜像只动配置。
@@ -100,7 +99,7 @@ agent-service:
     # 关掉它则「同一个用户的两轮并发」会各起一个容器、后写的状态覆盖先写的（L-21 记的就是这个行为）。
     # 锁的后端跟着数据库方言走：生产 PG = advisory lock（进程挂了自动松），测试 H2 = 一张锁表。
     # 代价两条：抢不到的那一轮要等（等不到按超时失败）；PG 那条路会占一条连接，时长 = 这一轮沙箱活着的时间，
-    # 所以「同时在跑脚本的用户数」不能超过连接池大小。单实例试跑时可以关掉。
+    # 所以并发使用每轮沙箱的用户数受连接池大小限制。单实例试跑时可以关掉。
     distributed-lock: ${AGENT_SANDBOX_DISTRIBUTED_LOCK:true}
     # 等锁上限：等不到就让这一轮失败并报错（不无限挂着）。只在 distributed-lock 打开时有用。
     lock-timeout: ${AGENT_SANDBOX_LOCK_TIMEOUT:5m}

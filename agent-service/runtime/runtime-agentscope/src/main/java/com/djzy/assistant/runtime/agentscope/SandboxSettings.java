@@ -142,7 +142,7 @@ public record SandboxSettings(
     /** 日志用的一行摘要（启动时打一次，方便对照"这台实例到底开没开沙箱"）。 */
     public String describe() {
         if (!enabled) {
-            return "关闭（命令不在容器里跑：没有沙箱、没有壳工具）";
+            return "关闭（每轮工作区使用常规文件系统）";
         }
         return "开（镜像 " + image + "，工作区 " + workspaceRoot + "，共享前缀 " + sharedPrefixes
                 + "，跨实例执行锁 " + (executionGuard == null ? "关" : "开") + "）";

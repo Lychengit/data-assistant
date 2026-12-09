@@ -536,6 +536,12 @@ tasks:
     status: "已完成"
     notes: "抽出 SandboxLifecycle，复用 SandboxArtifactMount，沿用轮前准备、宿主优先读取、doFinally 清理、用户隔离、共享路由及确认快照格式。61 项现有测试通过，含 4 项真实 Docker 测试。本机 Agent 已更新，临时沙箱实例已通过真实技能调用及容器清理验证，并单独用真实容器验证写入挂载产物、关停后读取。"
 
+  - id: "T1-41"
+    phase: "P1"
+    title: "独立配置技能脚本沙箱并按调用启动"
+    status: "已完成"
+    notes: "已新增独立的 AGENT_SKILL_SCRIPT_ENABLED 和 AGENT_SKILL_SCRIPT_IMAGE，每轮沙箱默认关闭。实际工具装配、AgentScope、真实 Docker 及替身网关和模型验证知识库查询零容器、授权脚本单容器且清理、关闭和撤权均零容器、Docker 不可用仅影响脚本工具。15 项现有定向测试通过，全量 Maven 测试 535 项通过、11 项跳过。整轮文件操作的专用入口留待具体需求。"
+
 backlog:
   - id: "H-01"
     title: "跨副本实时的续看本轮：平台实现框架 MessageBus 接口（RedisMessageBus 默认 / InMemoryMessageBus），LiveTurnChannel 收口读写"

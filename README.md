@@ -318,11 +318,8 @@ GET    /v1/admin/audit/data-access | permission | config | reads | trace | overv
   `agent-service.workspace-store=jdbc` 时接到共享 PG 表 `agentscope_store`（框架 `RemoteFilesystemSpec` + 框架自带的 `JdbcStore`，平台不写一行存储逻辑），
   隔离粒度是**用户**（`IsolationScope.USER`）；默认 `none` 与改造前逐字一致，真正用上它的是 H-06a（技能下发）。
 - 技能发现：管理员发布数据库技能并授予角色后，网关按当前授权提供摘要；Agent 通过 `skill_details` 按需读取正文。旧技能包上传与工作区下发已移除；新技能支持上传并执行 PY/ZIP 脚本附件。
-- H-05 沙箱装配（2026-09-26，**默认关着**）：把「命令在哪儿跑」变成一个开关（`agent-service.sandbox.enabled`）。开着时容器当 agent 的
-  主文件系统（`DockerFilesystemSpec`），`skills/` 这类**必须跨实例看到同一份**的前缀仍走共享库（路由表复用框架的 `RemoteFilesystemSpec`，
-  键位与 H-04 远端模式逐字相同），壳工具随之放行；关着时与改造前**逐字一致**（没有容器、没有壳工具）。打开后启动期自检探 `docker version`，
-  拿不到就**拒绝启动**——不退回本机执行（「以为隔离了、其实没隔离」比启动失败危险得多）。容器里**不放**技能正文（技能正文走路由读共享库；投影进容器的是技能脚本，H-06b），
-  详见 DR-44 与下端「沙箱（H-05）」。
+- AgentScope 每轮工作区沙箱默认关闭（`agent-service.sandbox.enabled`）。启用后使用 `DockerFilesystemSpec` 装配容器工作区，
+  共享路径继续通过框架的 `RemoteFilesystemSpec` 访问共享库。服务启动时检查 Docker。技能脚本通过独立配置按需执行，见[技能脚本沙箱](#技能脚本沙箱)。
   隔离粒度是**用户**（一个用户一个容器槽位），这条假设有用例钉着：`SandboxIsolationTest` 6 例（不需要 Docker）证明
   「平台造出来的沙箱上下文确实带 `USER`」「不同用户不会捡到对方的沙箱、同一个用户换会话仍回到自己那台」——把隔离粒度改成 `AGENT`，它们会立刻变红；
   H-11 又加 1 例，用真中间件驱动，钉住「先拿锁 → 建容器 → 整轮跑完松手」（手写 release 会录成「只拿不还」，见 DR-51b）。
@@ -607,9 +604,11 @@ $env:AGENT_TCK_PASSED = "noop,agentscope"
 
 ### 技能脚本沙箱
 
-技能脚本执行默认关闭。启用时设置 `AGENT_SANDBOX_ENABLED=true`，并将 `AGENT_SANDBOX_IMAGE` 指向包含 Python 的镜像，例如 `doctor-assistant/sandbox-python:3.12`。Docker 不可用时启动检查失败，不退回宿主机执行。
+技能脚本执行默认关闭。设置 `AGENT_SKILL_SCRIPT_ENABLED=true` 即可启用，镜像由 `AGENT_SKILL_SCRIPT_IMAGE` 指定，默认使用 `doctor-assistant/sandbox-python:3.12`。保留 `AGENT_SANDBOX_ENABLED=false` 时，普通对话和知识库查询无需启动容器。Docker 或镜像不可用时，本次脚本工具调用失败。
 
 管理员上传 PY 或 ZIP 脚本附件并发布技能；Agent 按需读取技能正文，调用受控的 `run_skill_script`，程序经网关校验当前授权并获取附件。模型不获得通用 Shell 工具。
+
+`AGENT_SANDBOX_ENABLED` 现在只控制 AgentScope 每轮工作区沙箱。此前通过该开关启用脚本的部署，升级时需设置 `AGENT_SKILL_SCRIPT_ENABLED=true`；自定义 Python 镜像需设置到 `AGENT_SKILL_SCRIPT_IMAGE`。
 
 共享工作区通过 `AGENT_WORKSPACE_STORE=jdbc` 配置；沙箱共享路径默认包含 `skills/,large_tool_results/`。其他沙箱配置及当前验证边界见 `agent-service/web/src/main/resources/application.yml` 和 `doc/refactor/TASKS.md`。
 

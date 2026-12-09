@@ -385,8 +385,9 @@ public class AgentServiceProperties {
         this.workspaceStore = workspaceStore == null ? "none" : workspaceStore;
     }
 
-    /** 沙箱（H-05）：技能脚本要不要放到容器里跑。默认关，字段与理由见 {@link Sandbox}。 */
+    /** AgentScope 每轮工作区的沙箱配置。 */
     private Sandbox sandbox = new Sandbox();
+    private SkillScript skillScript = new SkillScript();
 
     public Sandbox getSandbox() {
         return sandbox;
@@ -395,6 +396,15 @@ public class AgentServiceProperties {
     public void setSandbox(Sandbox sandbox) {
         this.sandbox = sandbox == null ? new Sandbox() : sandbox;
     }
+
+    public SkillScript getSkillScript() {
+        return skillScript;
+    }
+
+    public void setSkillScript(SkillScript skillScript) {
+        this.skillScript = skillScript == null ? new SkillScript() : skillScript;
+    }
+
     public String getInstanceId() {
         return instanceId;
     }
@@ -461,20 +471,33 @@ public class AgentServiceProperties {
     public boolean gatewayConfigured() {
         return gatewayUrl != null && !gatewayUrl.isBlank();
     }
+    /** 技能附件的独立执行配置。执行器在工具调用时才访问 Docker。 */
+    public static class SkillScript {
+        private static final String DEFAULT_IMAGE = "doctor-assistant/sandbox-python:3.12";
+
+        private boolean enabled;
+        private String image = DEFAULT_IMAGE;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public String getImage() {
+            return image;
+        }
+
+        public void setImage(String image) {
+            this.image = image == null || image.isBlank() ? DEFAULT_IMAGE : image;
+        }
+    }
+
     /**
-     * 沙箱设置（H-05）：**命令在哪跑**。
-     *
-     * <p><b>默认关着</b>：关着时没有任何执行面——没有容器、没有壳工具，模型能用的只有平台注册的工具
-     * （ADR-31 基线）。这是有意的默认值：执行用户脚本需要额外的运行环境（Docker）与资源，
-     * 不该在"加了依赖"的时候悄悄打开，见台账 DR-43。
-     *
-     * <p><b>打开后会发生三件事</b>：① 容器变成 agent 的主文件系统，命令在容器里跑，碰不到宿主机；
-     * ② {@code shared-prefixes} 里那些路径仍然读写共享库（PG），多副本看到同一份；
-     * ③ 沙箱里的壳工具被放行——这是开关打开后唯一故意偏离 ADR-31 基线的地方。
-     *
-     * <p><b>打开前必须确认</b>：本机（或运行环境）装好了 Docker 且能连上——启动时会自检，
-     * 拿不到 {@code docker version} 就直接拒绝启动。**不会**在 Docker 不可用时偷偷退回本机执行：
-     * "以为隔离了、其实没隔离"比启动失败危险得多。
+     * 每轮沙箱默认关闭。启用后，AgentScope 在 Docker 中管理本轮工作区，
+     * 共享前缀继续读写配置的共享工作区，应用启动时检查 Docker 连通性。
      */
     public static class Sandbox {
 
@@ -513,7 +536,7 @@ public class AgentServiceProperties {
          * 测试 H2 退化成一张锁表。
          *
          * <p><b>打开它有两个代价</b>：后到的那一轮要等（等不到按超时失败，见 {@link #lockTimeout}）；
-         * PG 那条路会占一条数据库连接，时长 = 这一轮沙箱活着的时间，所以并发跑脚本的用户数
+         * PG 那条路会占一条数据库连接，时长 = 这一轮沙箱活着的时间，所以并发使用每轮沙箱的用户数
          * 不能超过连接池大小。只想单实例试沙箱、不想动连接池时可以关掉它。
          */
         private boolean distributedLock = true;

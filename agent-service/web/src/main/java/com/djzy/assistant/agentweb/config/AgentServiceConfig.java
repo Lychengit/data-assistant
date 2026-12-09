@@ -539,8 +539,9 @@ public class AgentServiceConfig {
                 properties.getGatewayKeyId(), properties.getSecrets().getOrDefault(properties.getGatewayKeyId(), ""));
         GatewayClient client = new GatewayClient(
                 properties.getGatewayUrl(), credential, Duration.ofSeconds(2), Duration.ofSeconds(5));
-        SkillScriptRunner scripts = properties.getSandbox().isEnabled()
-                ? new SkillScriptRunner(attachmentReaders.getObject(), properties.getSandbox().getImage()) : null;
+        AgentServiceProperties.SkillScript script = properties.getSkillScript();
+        SkillScriptRunner scripts = script.isEnabled()
+                ? new SkillScriptRunner(attachmentReaders.getObject(), script.getImage()) : null;
         return new GatewayToolPlane(client, scripts);
     }
 

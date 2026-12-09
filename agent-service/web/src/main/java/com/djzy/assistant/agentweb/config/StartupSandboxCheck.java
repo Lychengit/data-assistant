@@ -9,7 +9,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 /**
- * 启动期沙箱自检（H-05）：**开了沙箱就必须真的有 Docker**，否则拒绝启动。
+ * 每轮沙箱的启动自检（H-05）。技能脚本容器在工具调用时启动。
  *
  * <p>为什么不是"起不来就退回本机跑"：那样最坏的情况是——运维以为脚本跑在容器里被隔离了，
  * 实际上它以 agent 服务的身份跑在宿主机上，读得到环境变量、网络和权限范围内的一切。
@@ -56,7 +56,7 @@ public class StartupSandboxCheck {
     void verify() {
         AgentServiceProperties.Sandbox sandbox = properties.getSandbox();
         if (!sandbox.isEnabled()) {
-            log.info("沙箱：关闭（命令不在容器里跑；打开见 agent-service.sandbox.enabled）");
+            log.info("每轮沙箱：关闭（打开见 agent-service.sandbox.enabled）");
             return;
         }
         String version = dockerProbe.get();
@@ -69,7 +69,7 @@ public class StartupSandboxCheck {
                             + "\"以为隔离了、其实没隔离\"。");
         }
         log.info(
-                "沙箱：开（Docker {}，镜像 {}，工作区 {}，共享前缀 {}）",
+                "每轮沙箱：开（Docker {}，镜像 {}，工作区 {}，共享前缀 {}）",
                 version,
                 sandbox.getImage(),
                 sandbox.getWorkspaceRoot(),

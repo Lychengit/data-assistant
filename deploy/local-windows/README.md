@@ -141,7 +141,7 @@ wsl -d docker-desktop -- echo BOOT_OK   # 能打出 BOOT_OK 就说明 WSL 好了
 
 **本机实测结果（2026-09-26 重启后）**：`HypervisorPresent = True`；`wsl -d docker-desktop -- echo BOOT_OK` 打出 `BOOT_OK`；
 Docker Desktop 起来后引擎是 `server 27.0.3`（`docker info`：8 CPU / ~16GB / `overlay2`），`docker run --rm hello-world` 通过。
-**结论：H-05 与 H-06b 都不卡在环境上了**——H-05（沙箱装配）与 H-06b（把技能投影进容器、让技能脚本在容器里执行）都已于 2026-09-26 落地、**默认关着**（怎么打开见下面「沙箱（H-05）怎么在本机打开试一次」）。脚本执行仍是**可选升级档**：Docker 沙箱只在真要跑用户脚本、且需要隔离时才启用（见 `doc/refactor/TASKS.md` 的 DR-43 / DR-44 / DR-45 与 §6「H-06b 落地说明」，以及 L-16）。所以默认档下 Docker 不是「跑 agent 服务的前置条件」——只有把 `AGENT_SANDBOX_ENABLED` 打开时它才是（那时启动期自检拿不到 `docker version` 会拒绝启动）。
+H-05 与 H-06b 当时均已通过本机容器验证。现行版本独立配置每轮工作区沙箱和技能脚本，两项默认关闭。每轮沙箱在服务启动时检查 Docker，技能脚本在实际调用时启动容器。配置见[技能与沙箱](#技能与沙箱)。
 
 两个操作上的注意：
 
@@ -186,14 +186,17 @@ Windows PowerShell 5.1 读没有 BOM 的 `.ps1` 会按 GBK 解，中文注释被
 
 技能名称、说明、正文和接口绑定由管理端维护；管理员可上传 PY 或 ZIP 脚本附件并发布。旧的 manifest 技能包与 `AGENT_WORKSPACE_SKILLS` 配置不再使用。
 
-运行脚本需要 Docker 和包含 Python 的镜像。启动前可设置：
+启用技能脚本时，在启动前设置以下环境变量。
 
 ```powershell
-$env:AGENT_SANDBOX_ENABLED = 'true'
-$env:AGENT_SANDBOX_IMAGE = 'doctor-assistant/sandbox-python:3.12'
+$env:AGENT_SANDBOX_ENABLED = 'false'
+$env:AGENT_SKILL_SCRIPT_ENABLED = 'true'
+$env:AGENT_SKILL_SCRIPT_IMAGE = 'doctor-assistant/sandbox-python:3.12'
 ```
 
-Agent 通过受控工具读取已授权附件并在沙箱运行；模型不能使用通用 Shell 工具。管理服务与 Agent 必须使用同一对象存储，多实例部署应使用共享对象存储。共享工作区使用 `AGENT_WORKSPACE_STORE=jdbc`；默认共享路由包含 `skills/,large_tool_results/`。Docker 不可用时启用沙箱会拒绝启动。
+Agent 按当前授权读取附件，每次脚本调用创建独立 Docker 容器。Docker 或 Python 镜像不可用时，脚本工具调用失败，普通问答和知识库仍可用。管理服务与 Agent 必须使用同一对象存储，多实例部署应使用共享对象存储。共享工作区使用 `AGENT_WORKSPACE_STORE=jdbc`，默认共享路由包含 `skills/,large_tool_results/`。
+
+如需 AgentScope 每轮工作区沙箱，可另外开启 `AGENT_SANDBOX_ENABLED`。该开关启用时，服务在启动阶段检查 Docker。
 
 ## 常见问题
 
