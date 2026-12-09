@@ -517,6 +517,25 @@ tasks:
     depends_on: ["T1-24"]
     notes: "本机网关、管理服务与 Agent 已更新，PostgreSQL 已应用 V39，保留原有 10 条技能与 4 条技能接口绑定。73 项测试通过。真实服务验证角色直授、角色技能授权、正确或错误 skillCode、撤权后同一令牌的目录与旧调用，以及接口直授时带已撤权技能编码被拒绝。权限审计已核对，临时资源已清理。"
 
+  - id: "T1-38"
+    phase: "P1"
+    title: "收口知识库检索组件的返回契约"
+    status: "已完成"
+    depends_on: ["T1-28"]
+    notes: "两个现有客户端分别解析各自的检索返回，业务层继续负责授权、溯源和结果组装。28 个签名 HTTP 替身场景的响应及授权和来源核对记录完全一致，22 项现有相关测试通过。本机知识库服务已更新，真实网关和 Agent 已验证 PageIndex 判断、LightRAG 实体关系和可核对的新版原文 URL。"
+
+  - id: "T1-39"
+    phase: "P1"
+    title: "拆分知识库管理页的目录与资料操作"
+    status: "已完成"
+    notes: "已抽出目录与资料操作模块。保留页面模板、接口及状态规则。前端构建和替身验证通过。本机实际浏览器已通过真实后端验证目录扫描导入、轮询刷新、替换后打开新版详情及版本切换。"
+
+  - id: "T1-40"
+    phase: "P1"
+    title: "拆分 AgentScope 每轮沙箱逻辑"
+    status: "已完成"
+    notes: "抽出 SandboxLifecycle，复用 SandboxArtifactMount，沿用轮前准备、宿主优先读取、doFinally 清理、用户隔离、共享路由及确认快照格式。61 项现有测试通过，含 4 项真实 Docker 测试。本机 Agent 已更新，临时沙箱实例已通过真实技能调用及容器清理验证，并单独用真实容器验证写入挂载产物、关停后读取。"
+
 backlog:
   - id: "H-01"
     title: "跨副本实时的续看本轮：平台实现框架 MessageBus 接口（RedisMessageBus 默认 / InMemoryMessageBus），LiveTurnChannel 收口读写"

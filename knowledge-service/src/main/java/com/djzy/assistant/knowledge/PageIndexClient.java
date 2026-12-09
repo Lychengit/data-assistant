@@ -1,9 +1,10 @@
 package com.djzy.assistant.knowledge;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
@@ -18,6 +19,19 @@ public class PageIndexClient extends InternalModelClient {
             @Value("${knowledge-service.pageindex-secret:}") String secret) {
         super(mapper,jdbc,kek,base,secret,"PageIndex");
     }
+
+    SearchResult search(String library, String query) {
+        JsonNode response = invoke("/internal/search", Map.of("library", library, "query", query), Duration.ofMinutes(2));
+        SearchPayload payload = SearchPayload.read(response);
+        if (!payload.hasResults()) return new SearchResult(payload, null, false, List.of());
+        JsonNode observed = response.path("observedSources");
+        boolean traceComplete = response.path("traceComplete").asBoolean(false) && observed.isArray();
+        JsonNode judgment = response.path("judgment");
+        String text = judgment.isTextual() && !judgment.asText().isBlank() ? judgment.asText() : null;
+        return new SearchResult(payload, text, traceComplete, SearchPayload.readElements(observed, JsonNode::asText));
+    }
+
+    record SearchResult(SearchPayload payload, String judgment, boolean traceComplete, List<String> observedSources) {}
 
     public JsonNode findDocument(String library, UUID documentId) {
         return invokeWithoutModel("/internal/lookup", Map.of("library", library, "documentId", documentId.toString()),

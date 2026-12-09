@@ -7,12 +7,12 @@ import com.djzy.assistant.common.endpoint.AgentEndpoint;
 import com.djzy.assistant.common.endpoint.AgentField;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
-import java.time.Duration;
 import java.util.Map;
 import java.util.UUID;
 import jakarta.validation.Valid;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
@@ -66,68 +66,78 @@ public class KnowledgeApi {
         String capability=args.capability()==null || args.capability().isBlank() ? "relation" : args.capability();
         if (!"relation".equals(capability) && !"document".equals(capability))
             throw new IllegalArgumentException("该检索能力尚未接入");
-        requireAccess(request.caller().userId(),args.libraryCode(),capability);
-        JsonNode result;
-        if("document".equals(capability)) {
-            result=pageindex.invoke("/internal/search",Map.of("library",args.libraryCode(),"query",args.query()),Duration.ofMinutes(2));
-        } else result=lightrag.invoke("/internal/search",Map.of("library",args.libraryCode(),"query",args.query()),Duration.ofMinutes(2));
-        String resultStatus=result.path("status").asText();
-        // Long-running retrieval must not use an authorization decision made before access was revoked.
-        requireAccess(request.caller().userId(),args.libraryCode(),capability);
-        JsonNode retrieval="relation".equals(capability) && result.path("retrieval").isObject() ? result.path("retrieval") : null;
-        if("no_results".equals(resultStatus)) return new SearchResult("no_results","none",List.of(),
+        String user = request.caller().userId();
+        String library = args.libraryCode();
+        requireAccess(user, library, capability);
+        PageIndexClient.SearchResult document = null;
+        LightRagClient.SearchResult relation = null;
+        try {
+            if ("document".equals(capability)) {
+                document = pageindex.search(library, args.query());
+            } else {
+                relation = lightrag.search(library, args.query());
+            }
+        } catch (SearchPayload.InvalidResponse e) {
+            // 返回契约无效时也先核对检索期间是否撤权。
+            requireAccess(user, library, capability);
+            throw e;
+        }
+        requireAccess(user, library, capability);
+        SearchPayload payload = document != null ? document.payload() : relation.payload();
+        JsonNode retrieval = relation != null ? relation.retrieval() : null;
+        if (!payload.hasResults()) return new SearchResult("no_results","none",List.of(),
                 "本次检索没有找到可核对的原文",null,0,List.of(),List.of(),retrieval);
-        if(!"success".equals(resultStatus) || !result.path("chunks").isArray()) throw new IllegalStateException("检索结果无效");
         Map<String,Optional<Source>> sourceCache=new HashMap<>();
         Set<Evidence> evidence = new LinkedHashSet<>();
         Map<String,Evidence> chunksById = new HashMap<>();
         boolean missingSource=false;
-        for(JsonNode chunk:result.path("chunks")) {
-            var excerpt = evidence(chunk, args.libraryCode(), capability, sourceCache, evidence.size()+1);
+        for (var chunk : payload.chunks()) {
+            var excerpt = evidence(chunk, library, capability, sourceCache, evidence.size()+1);
             if (excerpt.isEmpty()) { missingSource=true; continue; }
-            String chunkId = chunk.path("chunkId").asText();
+            String chunkId = chunk.chunkId();
             if (!chunkId.isBlank() && chunksById.putIfAbsent(chunkId, excerpt.get()) != null) continue;
             evidence.add(excerpt.get());
         }
         String judgment=null;
         int observedCount=0;
-        if("document".equals(capability)) {
-            boolean valid=result.path("traceComplete").asBoolean(false) && result.path("observedSources").isArray();
-            var observed=new java.util.HashSet<String>();
-            for(JsonNode item:result.path("observedSources")) {
-                var ref=source(item.asText(),args.libraryCode(),capability,sourceCache);
-                if(ref.isEmpty()) valid=false; else observed.add(item.asText());
+        if (document != null) {
+            boolean valid = document.traceComplete();
+            Set<String> observed = new HashSet<>();
+            for (String sourceId : document.observedSources()) {
+                if (source(sourceId, library, capability, sourceCache).isEmpty()) {
+                    valid = false;
+                } else {
+                    observed.add(sourceId);
+                }
             }
             observedCount=observed.size();
-            if(valid && !missingSource) {
-                if(result.path("judgment").isTextual() && !result.path("judgment").asText().isBlank()) judgment=result.path("judgment").asText();
+            if (valid && !missingSource) {
+                judgment = document.judgment();
             } else missingSource=true;
         }
         List<GraphEntity> entities=new ArrayList<>();
         List<GraphRelation> relations=new ArrayList<>();
-        if("relation".equals(capability)) {
+        if (relation != null) {
             int nextId = evidence.size()+1;
-            for (JsonNode chunk : result.path("supportingChunks")) {
-                String chunkId = chunk.path("chunkId").asText();
+            for (var chunk : relation.supportingChunks()) {
+                String chunkId = chunk.chunkId();
                 if (chunkId.isBlank() || chunksById.containsKey(chunkId)) continue;
-                var excerpt = evidence(chunk, args.libraryCode(), capability, sourceCache, nextId++);
+                var excerpt = evidence(chunk, library, capability, sourceCache, nextId++);
                 excerpt.ifPresent(value -> chunksById.put(chunkId, value));
             }
-            for(JsonNode item:result.path("entities")) {
-                var links=graphLinks(item,args.libraryCode(),sourceCache,chunksById);
+            for (var item : relation.entities()) {
+                var links = graphLinks(item.references(), library, sourceCache, chunksById);
                 if(links.isEmpty()) {missingSource=true;continue;}
                 evidence.addAll(links.get().excerpts());
-                entities.add(new GraphEntity(item.path("name").asText(),item.path("entityType").asText(""),
-                        item.path("description").asText(""),links.get().sources(),links.get().evidenceIds()));
+                entities.add(new GraphEntity(item.name(), item.type(), item.description(),
+                        links.get().sources(), links.get().evidenceIds()));
             }
-            for(JsonNode item:result.path("relations")) {
-                var links=graphLinks(item,args.libraryCode(),sourceCache,chunksById);
+            for (var item : relation.relations()) {
+                var links = graphLinks(item.references(), library, sourceCache, chunksById);
                 if(links.isEmpty()) {missingSource=true;continue;}
                 evidence.addAll(links.get().excerpts());
-                relations.add(new GraphRelation(item.path("sourceEntity").asText(),item.path("targetEntity").asText(),
-                        item.path("description").asText(""),item.path("keywords").asText(""),
-                        item.path("weight").isNumber()?item.path("weight").doubleValue():null,
-                        links.get().sources(),links.get().evidenceIds()));
+                relations.add(new GraphRelation(item.sourceEntity(), item.targetEntity(), item.description(),
+                        item.keywords(), item.weight(), links.get().sources(), links.get().evidenceIds()));
             }
         }
         boolean hasResult=judgment!=null || !evidence.isEmpty();
@@ -156,30 +166,26 @@ public class KnowledgeApi {
             return name==null ? Optional.empty() : Optional.of(new Source(id,name,"/sources/"+id));
         });
     }
-    private Optional<Evidence> evidence(JsonNode chunk, String library, String capability,
+    private Optional<Evidence> evidence(SearchPayload.Chunk chunk, String library, String capability,
             Map<String,Optional<Source>> cache, int id) {
-        String content = chunk.path("content").isTextual() ? chunk.path("content").asText() : "";
-        if (content.isBlank()) return Optional.empty();
-        JsonNode number = chunk.path("page");
-        Integer page = number.isIntegralNumber() && number.canConvertToInt() && number.asInt()>0 ? number.asInt() : null;
-        String referenceId = chunk.path("referenceId").isTextual() ? chunk.path("referenceId").asText() : null;
-        return source(chunk.path("source").asText(),library,capability,cache)
-                .map(s -> new Evidence(content,library,s.documentId(),s.fileName(),s.sourceUrl(),page,referenceId,"e"+id));
+        if (chunk.content().isBlank()) return Optional.empty();
+        return source(chunk.source(), library, capability, cache)
+                .map(s -> new Evidence(chunk.content(), library, s.documentId(), s.fileName(), s.sourceUrl(),
+                        chunk.page(), chunk.referenceId(), "e"+id));
     }
 
-    private Optional<GraphLinks> graphLinks(JsonNode item, String library, Map<String,Optional<Source>> cache,
+    private Optional<GraphLinks> graphLinks(LightRagClient.References references, String library, Map<String,Optional<Source>> cache,
             Map<String,Evidence> chunksById) {
-        if (!item.path("sourcesComplete").asBoolean(false) || !item.path("sources").isArray()
-                || item.path("sources").isEmpty() || !item.path("evidenceChunkIds").isArray()) return Optional.empty();
+        if (!references.complete()) return Optional.empty();
         Set<Source> refs = new LinkedHashSet<>();
-        for(JsonNode value:item.path("sources")) {
-            var ref=source(value.asText(),library,"relation",cache);
+        for (String sourceId : references.sources()) {
+            var ref = source(sourceId, library, "relation", cache);
             if(ref.isEmpty()) return Optional.empty();
             refs.add(ref.get());
         }
         Set<Evidence> excerpts = new LinkedHashSet<>();
-        for (JsonNode value : item.path("evidenceChunkIds")) {
-            Evidence excerpt = chunksById.get(value.asText());
+        for (String chunkId : references.evidenceChunkIds()) {
+            Evidence excerpt = chunksById.get(chunkId);
             if (excerpt == null) return Optional.empty();
             excerpts.add(excerpt);
         }

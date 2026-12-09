@@ -1,264 +1,42 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { request } from "@/api/http";
 import { listRoles, type RoleSummary } from "@/api/admin";
-import { downloadFile } from "@/lib/download";
+import { useKnowledgeDirectory } from "./useKnowledgeDirectory";
+import { useKnowledgeDocuments, type Library } from "./useKnowledgeDocuments";
 
-interface Library { code: string; name: string; description: string; enabled: boolean; relationEnabled: boolean; documentEnabled: boolean; roles: string[] }
 const items = ref<Library[]>([]);
 const roles = ref<RoleSummary[]>([]);
 const form = reactive<Library>({ code:"", name:"", description:"", enabled:true, relationEnabled:false, documentEnabled:false, roles:[] });
 const editing = ref(false);
 const message = ref("");
 const busy = ref(false);
-interface DocumentItem { id: string; fileName: string; sizeBytes: number; status: string; failureReason: string | null; relationStatus: string; relationFailureReason: string | null; documentIndexStatus: string; documentIndexFailureReason: string | null; deletionState: string; deletionFailureReason: string | null; documentGroupId: string; versionNo: number; versionState: string; reprocessState: string; reprocessKind: string | null; reprocessFailureReason: string | null; historicalIndexCleanupState: string; historicalIndexCleanupError: string | null; directorySourceId: string | null; directoryRootPath: string | null; directoryRelativePath: string | null; createdAt: string }
 const selectedLibrary = ref("");
 const library = computed(() => items.value.find((item) => item.code === selectedLibrary.value));
-const documents = ref<DocumentItem[]>([]);
-interface DocumentTask { document_id: string; kind: string; state: string }
-const documentTasks = ref<DocumentTask[]>([]);
-function taskLabel(doc: DocumentItem) {
-  const tasks=documentTasks.value.filter(task=>task.document_id===doc.id);
-  const task=tasks.find(task=>task.state==='reconcile') ?? tasks.find(task=>task.state==='running') ?? tasks[0];
-  if(!task) return '';
-  const action=task.kind==='delete_document' ? '删除' : task.kind==='reprocess_document' ? '重建' : '处理';
-  if(task.state==='reconcile') return `${action}结果待核实`;
-  return task.state==='running' ? `${action}中` : `等待${action}`;
-}
-function groupBusy(doc: DocumentItem) {
-  return documents.value.some(item=>item.documentGroupId===doc.documentGroupId
-    && (!!taskLabel(item) || item.reprocessState==='preparing'));
-}
-const documentQuery = ref("");
-const documentFilter = ref("all");
-const detailId = ref<string | null>(null);
-const deletingId = ref<string | null>(null);
-const processingId = ref<string | null>(null);
-const replacementFile = ref<File | null>(null);
-watch(detailId, () => { replacementFile.value=null; });
-const selectedDocument = computed(() => documents.value.find((doc) => doc.id === detailId.value));
-function parseLabel(status: string) {
-  return ({ stored: "已保存，等待处理或暂不支持", parsed: "结构已解析", failed: "解析失败" } as Record<string,string>)[status] ?? status;
-}
-function indexLabel(status: string) {
-  return ({ pending: "未建立", indexed: "已建立", duplicate: "文本重复，未建立索引", failed: "索引失败" } as Record<string,string>)[status] ?? status;
-}
-function supportsIndex(fileName: string) {
-  return /\.(xmind|pdf|md|markdown)$/i.test(fileName);
-}
-function ready(doc: DocumentItem) {
-  const config = library.value;
-  return config?.enabled && supportsIndex(doc.fileName)
-    && doc.deletionState === "active" && doc.reprocessState === "idle"
-    && (config.relationEnabled || config.documentEnabled)
-    && (!config.relationEnabled || doc.relationStatus === "indexed")
-    && (!config.documentEnabled || doc.documentIndexStatus === "indexed");
-}
-function documentNote(doc: DocumentItem) {
-  const task = taskLabel(doc);
-  if (task) return task;
-  if (doc.deletionState !== "active") return doc.deletionFailureReason || "删除结果待核实";
-  if (doc.reprocessState !== "idle") return doc.reprocessFailureReason || "重建结果待核实";
-  return doc.failureReason || doc.relationFailureReason || doc.documentIndexFailureReason
-    || (doc.status === "stored" && !supportsIndex(doc.fileName) ? "该格式处理尚未接入" : "");
-}
-const visibleDocuments = computed(() => {
-  const query = documentQuery.value.trim().toLocaleLowerCase();
-  return documents.value.filter((doc) => {
-    if (query && !doc.fileName.toLocaleLowerCase().includes(query)) return false;
-    const hasFailure = doc.status === "failed" || doc.relationStatus === "failed" || doc.documentIndexStatus === "failed" || doc.deletionState === "failed" || doc.reprocessState === "failed";
-    const hasIndex = ready(doc);
-    return documentFilter.value === "all"
-      || (documentFilter.value === "failed" && hasFailure)
-      || (documentFilter.value === "indexed" && hasIndex)
-      || (documentFilter.value === "unindexed" && !hasIndex);
-  });
+
+const pageState = { selectedLibrary, busy, message };
+const {
+  documentQuery, documentFilter, detailId, deletingId, processingId, replacementFile,
+  selectedDocument, visibleDocuments, selectedFiles, fileInput,
+  taskLabel, groupBusy, parseLabel, indexLabel, supportsIndex, documentNote,
+  refreshDocuments, resetDocuments, downloadDocument, deleteDocument, replaceDocument,
+  activateVersion, reprocessDocument, retryDocument, retryDocumentIndex, retryRelationIndex, uploadDocument,
+} = useKnowledgeDocuments(pageState, library);
+const {
+  directories, sourceId, sourceForm, sourceDirty, directoryEntries, selectedPaths, scanRevision, importProgress,
+  loadDirectories, resetDirectories, selectDirectory, saveDirectory, scanDirectory, importDirectory,
+  directoryState, replaceDirectoryFile,
+} = useKnowledgeDirectory(pageState, {
+  refreshDocuments,
+  openDocument: (id) => { detailId.value = id; },
 });
-const selectedFiles = ref<File[]>([]);
-const fileInput = ref<HTMLInputElement | null>(null);
-interface DirectorySource { id: string; name: string; rootPath: string; enabled: boolean; revision: number }
-interface DirectoryEntry { relativePath: string; sizeBytes: number; modifiedMillis: number; supported: boolean; state: string; documentId: string | null }
-const directories=ref<DirectorySource[]>([]);
-const sourceId=ref("");
-const sourceForm=reactive({name:"",rootPath:"",enabled:true});
-const sourceDirty=computed(() => {
-  const saved=directories.value.find(item=>item.id===sourceId.value);
-  return !saved || saved.name!==sourceForm.name || saved.rootPath!==sourceForm.rootPath || saved.enabled!==sourceForm.enabled;
-});
-const directoryEntries=ref<DirectoryEntry[]>([]);
-const selectedPaths=ref<string[]>([]);
-const scanRevision=ref<number | null>(null);
-const importProgress=ref("");
-async function loadDirectories() {
-  const code=selectedLibrary.value;
-  if(!code) return;
-  try {
-    const rows=await request<DirectorySource[]>(`/v1/admin/knowledge/${encodeURIComponent(code)}/sources`);
-    if(code===selectedLibrary.value) directories.value=rows;
-  } catch(e) { message.value=e instanceof Error ? e.message : "读取目录来源失败"; }
-}
-function selectDirectory() {
-  const source=directories.value.find(item=>item.id===sourceId.value);
-  Object.assign(sourceForm,source ? {name:source.name,rootPath:source.rootPath,enabled:source.enabled} : {name:"",rootPath:"",enabled:true});
-  directoryEntries.value=[]; selectedPaths.value=[]; scanRevision.value=null; importProgress.value="";
-}
-async function saveDirectory() {
-  const code=selectedLibrary.value;
-  if(!code || busy.value) return;
-  busy.value=true; message.value="";
-  try {
-    if(sourceId.value) await request(`/v1/admin/knowledge/${encodeURIComponent(code)}/sources/${encodeURIComponent(sourceId.value)}`,{method:"PUT",body:{...sourceForm}});
-    else {
-      const created=await request<{id:string}>(`/v1/admin/knowledge/${encodeURIComponent(code)}/sources`,{method:"POST",body:{...sourceForm}});
-      sourceId.value=created.id;
-    }
-    await loadDirectories(); directoryEntries.value=[]; selectedPaths.value=[]; scanRevision.value=null; message.value="目录来源已保存，请扫描确认";
-  } catch(e) { message.value=e instanceof Error ? e.message : "保存目录来源失败"; }
-  finally { busy.value=false; }
-}
-async function scanDirectory() {
-  const source=directories.value.find(item=>item.id===sourceId.value);
-  if(!source || busy.value || sourceDirty.value) return;
-  busy.value=true; message.value=""; directoryEntries.value=[]; selectedPaths.value=[]; scanRevision.value=null;
-  try {
-    const result=await request<{entries:DirectoryEntry[]}>(`/v1/admin/knowledge/${encodeURIComponent(selectedLibrary.value)}/sources/${encodeURIComponent(sourceId.value)}/scan`,{method:"POST",body:{revision:source.revision}});
-    directoryEntries.value=result.entries;
-    scanRevision.value=source.revision;
-    selectedPaths.value=result.entries.filter(entry=>entry.state==='new' && entry.supported && entry.sizeBytes>0).map(entry=>entry.relativePath);
-    message.value=`扫描到 ${result.entries.length} 个文件，请确认导入范围`;
-  } catch(e) { message.value=e instanceof Error ? e.message : "目录扫描失败，请检查知识库服务所在节点的路径"; }
-  finally { busy.value=false; }
-}
-async function importDirectory() {
-  if(!sourceId.value || !selectedPaths.value.length || busy.value || sourceDirty.value || scanRevision.value===null) return;
-  const code=selectedLibrary.value, source=sourceId.value, paths=[...selectedPaths.value], revision=scanRevision.value;
-  let imported=0; busy.value=true; message.value="";
-  try {
-    for(const relativePath of paths) {
-      importProgress.value=`正在导入 ${imported+1} / ${paths.length}：${relativePath}`;
-      const doc=await request<DocumentItem>(`/v1/admin/knowledge/${encodeURIComponent(code)}/sources/${encodeURIComponent(source)}/import`,{method:"POST",body:{relativePath,revision}});
-      const entry=directoryEntries.value.find(item=>item.relativePath===relativePath);
-      if(entry) { entry.state='imported'; entry.documentId=doc.id; }
-      imported++;
-      selectedPaths.value=selectedPaths.value.filter(path=>path!==relativePath);
-    }
-    message.value=`已导入 ${imported} 个文件，后续处理状态请查看资料列表`;
-  } catch(e) { message.value=`已导入 ${imported} 个文件，后续导入中断：${e instanceof Error ? e.message : "导入失败"}`; }
-  finally { busy.value=false; importProgress.value=""; await refreshDocuments(); }
-}
-function directoryState(state: string) {
-  return ({new:"未导入",observed:"已导入，大小和时间未检测到变化（未校验内容）",changed:"可能变化",missing:"来源缺失，已存资料保留",pending:"新版本待处理",imported:"已导入，请重新扫描"} as Record<string,string>)[state] ?? state;
-}
-async function replaceDirectoryFile(entry: DirectoryEntry) {
-  if(busy.value || sourceDirty.value || scanRevision.value===null || !entry.documentId || !sourceId.value) return;
-  busy.value=true; message.value="";
-  try {
-    const result=await request<{document:DocumentItem}>(`/v1/admin/knowledge/${encodeURIComponent(selectedLibrary.value)}/sources/${encodeURIComponent(sourceId.value)}/replace`,
-      {method:"POST",body:{relativePath:entry.relativePath,revision:scanRevision.value,documentId:entry.documentId}});
-    entry.state='pending'; detailId.value=result.document.id; await refreshDocuments();
-    message.value=result.document.versionState === "active" ? "已切换到新版本" : "新版本已保存，处理完成后切换";
-  } catch(e) { message.value=e instanceof Error ? e.message : "目录文件替换失败"; }
-  finally { busy.value=false; }
-}
-async function refreshDocuments() {
-  const code=selectedLibrary.value;
-  if (!code) return;
-  try {
-    const [result,tasks]=await Promise.all([
-      request<DocumentItem[]>(`/v1/admin/knowledge/${encodeURIComponent(code)}/documents`),
-      request<DocumentTask[]>(`/v1/admin/knowledge/${encodeURIComponent(code)}/documents/tasks`),
-    ]);
-    if (code===selectedLibrary.value) { documents.value=result; documentTasks.value=tasks; }
-  } catch(e) { message.value=e instanceof Error ? e.message : "读取资料失败"; }
-}
+
 async function loadDocuments() {
-  documents.value=[]; documentTasks.value=[]; selectedFiles.value=[]; detailId.value=null; directories.value=[]; sourceId.value=""; selectDirectory();
-  if (fileInput.value) fileInput.value.value="";
-  await Promise.all([refreshDocuments(),loadDirectories()]);
+  resetDocuments();
+  resetDirectories();
+  await Promise.all([refreshDocuments(), loadDirectories()]);
 }
-async function downloadDocument(doc: DocumentItem) {
-  try {
-    await downloadFile(`/v1/admin/knowledge/${encodeURIComponent(selectedLibrary.value)}/documents/${encodeURIComponent(doc.id)}/content`,doc.fileName);
-  } catch(e) {
-    if (!(e instanceof DOMException && e.name === "AbortError")) message.value=e instanceof Error ? e.message : "下载失败";
-  }
-}
-async function deleteDocument(doc: DocumentItem) {
-  const wholeDocument=doc.versionState === "active";
-  const description=wholeDocument ? `“${doc.fileName}”及其所有版本、索引和原文件` : `“${doc.fileName}”的版本 ${doc.versionNo} 及其索引和原文件`;
-  if (deletingId.value || (doc.deletionState === "active" && !window.confirm(`确定删除${description}？`))) return;
-  const code=selectedLibrary.value;
-  deletingId.value=doc.id; message.value="";
-  try {
-    await request(`/v1/admin/knowledge/${encodeURIComponent(code)}/documents/${encodeURIComponent(doc.id)}${wholeDocument ? '' : '/version'}`,{method:"DELETE"});
-    message.value="已提交删除，完成后资料将从列表移除";
-  } catch(e) { message.value=e instanceof Error ? e.message : "删除未完成，请查看状态后重试"; }
-  finally { deletingId.value=null; await refreshDocuments(); }
-}
-async function replaceDocument(doc: DocumentItem) {
-  if (!replacementFile.value || busy.value) return;
-  const code=selectedLibrary.value;
-  const data=new FormData(); data.append("file",replacementFile.value);
-  busy.value=true; message.value="";
-  try {
-    const result=await request<{document: DocumentItem}>(`/v1/admin/knowledge/${encodeURIComponent(code)}/documents/${encodeURIComponent(doc.id)}/replace`,{method:"POST",body:data});
-    replacementFile.value=null; await refreshDocuments(); detailId.value=result.document.id;
-    message.value=result.document.versionState === "active" ? "已切换到新版本" : "新版本已保存，处理完成后切换";
-  } catch(e) { message.value=e instanceof Error ? e.message : "替换失败"; }
-  finally { busy.value=false; }
-}
-async function activateVersion(doc: DocumentItem) {
-  try {
-    const result=await request<{activated: boolean}>(`/v1/admin/knowledge/${encodeURIComponent(selectedLibrary.value)}/documents/${encodeURIComponent(doc.id)}/activate-version`,{method:"POST"});
-    await refreshDocuments(); message.value=result.activated ? "新版本已切换" : "新版本尚未就绪或已切换，请查看状态";
-  } catch(e) { message.value=e instanceof Error ? e.message : "版本切换检查失败"; }
-}
-async function reprocessDocument(doc: DocumentItem,kind: string) {
-  if(processingId.value) return;
-  const code=selectedLibrary.value; processingId.value=doc.id; message.value="";
-  try {
-    await request(`/v1/admin/knowledge/${encodeURIComponent(code)}/documents/${encodeURIComponent(doc.id)}/reprocess`,{method:"POST",body:{kind}});
-    message.value="已提交重新处理，后续状态请查看资料列表";
-  } catch(e) { message.value=e instanceof Error ? e.message : "重新处理未完成，请查看状态后重试"; }
-  finally { processingId.value=null; await refreshDocuments(); }
-}
-async function retryDocument(id: string) {
-  try {
-    await request(`/v1/admin/knowledge/${encodeURIComponent(selectedLibrary.value)}/documents/${encodeURIComponent(id)}/retry`,{method:"POST"});
-    await refreshDocuments(); message.value="已提交重试";
-  } catch(e) { message.value=e instanceof Error ? e.message : "重试失败"; }
-}
-async function retryDocumentIndex(id: string) {
-  try {
-    await request(`/v1/admin/knowledge/${encodeURIComponent(selectedLibrary.value)}/documents/${encodeURIComponent(id)}/retry-document-index`,{method:"POST"});
-    await refreshDocuments(); message.value="已提交文档索引重试";
-  } catch(e) { message.value=e instanceof Error ? e.message : "重试失败"; }
-}
-async function retryRelationIndex(id: string) {
-  try {
-    await request(`/v1/admin/knowledge/${encodeURIComponent(selectedLibrary.value)}/documents/${encodeURIComponent(id)}/retry-relation-index`,{method:"POST"});
-    await refreshDocuments(); message.value="已提交关系索引重试";
-  } catch(e) { message.value=e instanceof Error ? e.message : "重试失败"; }
-}
-async function uploadDocument() {
-  if (!selectedFiles.value.length || !selectedLibrary.value) return;
-  const code=selectedLibrary.value; const files=selectedFiles.value; let uploaded=0;
-  busy.value=true; message.value="";
-  try {
-    for (const file of files) {
-      const data=new FormData(); data.append("file",file);
-      await request(`/v1/admin/knowledge/${encodeURIComponent(code)}/documents`,{method:"POST",body:data});
-      uploaded++;
-    }
-    if (fileInput.value) fileInput.value.value="";
-    selectedFiles.value=[]; await refreshDocuments(); message.value=`已保存 ${uploaded} 个文件，处理状态请查看列表`;
-  } catch(e) {
-    if (fileInput.value) fileInput.value.value="";
-    selectedFiles.value=[]; await refreshDocuments();
-    message.value=`已保存 ${uploaded} 个文件，后续文件上传失败，请重新选择未上传的文件：${e instanceof Error ? e.message : "上传失败"}`;
-  }
-  finally { busy.value=false; }
-}
+
 async function load() {
   try { [items.value, roles.value] = await Promise.all([request<Library[]>("/v1/admin/knowledge"), listRoles()]); }
   catch (e) { message.value = e instanceof Error ? e.message : "加载失败"; }

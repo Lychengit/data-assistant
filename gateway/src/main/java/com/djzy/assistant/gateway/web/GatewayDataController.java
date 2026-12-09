@@ -23,6 +23,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -174,7 +175,11 @@ public class GatewayDataController {
         ApiEnvelope<Map<String, Object>> envelope = new ApiEnvelope<>(caller, request.args());
         try {
             DownstreamResponse response = downstream.send(envelope, descriptor);
-            breaker.recordSuccess();
+            if (HttpStatusCode.valueOf(response.status()).is5xxServerError()) {
+                breaker.recordFailure();
+            } else {
+                breaker.recordSuccess();
+            }
             int status = response.isSuccess() ? HttpStatus.OK.value() : response.status();
             return ResponseEntity.status(status)
                     .contentType(MediaType.APPLICATION_JSON)

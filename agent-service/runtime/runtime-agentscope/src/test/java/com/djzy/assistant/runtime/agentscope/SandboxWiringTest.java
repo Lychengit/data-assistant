@@ -341,7 +341,7 @@ class SandboxWiringTest {
         Path stagingRoot = WORKSPACE.resolve("sandbox-skills");
         recreate(stagingRoot);
 
-        runtime.prepareSandbox(ctx);
+        runtime.sandboxLifecycle().prepareSandbox(ctx);
 
         Path userDir = stagingRoot.resolve("alice");
         assertFalse(Files.exists(userDir.resolve("skills/demo/SKILL.md")));
@@ -362,7 +362,7 @@ class SandboxWiringTest {
         Path stagingRoot = WORKSPACE.resolve("sandbox-skills");
         recreate(stagingRoot);
 
-        runtime.prepareSandbox(ctx);
+        runtime.sandboxLifecycle().prepareSandbox(ctx);
 
         assertNull(ctx.get(SandboxContext.class), "没开沙箱就不该有沙箱上下文");
         assertFalse(

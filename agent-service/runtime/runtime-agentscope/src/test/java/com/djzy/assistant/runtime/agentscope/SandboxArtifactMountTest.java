@@ -146,8 +146,8 @@ class SandboxArtifactMountTest {
         RuntimeContext ctx = RuntimeContext.builder().userId(userId).sessionId("s1").build();
         AgentSession session = runtime.start(request(userId));
         HarnessAgent agent = ((AgentscopeRuntimeAdapter.AgentscopeSession) session).agent;
-        runtime.prepareSandbox(ctx);
-        runtime.mountSandboxArtifactReader(agent, ctx);
+        runtime.sandboxLifecycle().prepareSandbox(ctx);
+        runtime.sandboxLifecycle().mountSandboxArtifactReader(agent, ctx);
         return new Fixture(ctx);
     }
 
