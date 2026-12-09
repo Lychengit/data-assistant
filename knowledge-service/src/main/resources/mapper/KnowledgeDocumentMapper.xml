@@ -1,0 +1,141 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.knowledge.KnowledgeDocumentMapper">
+  <resultMap id="document" type="com.djzy.assistant.knowledge.KnowledgeDocuments$Document">
+    <constructor>
+      <idArg column="id" javaType="java.util.UUID" typeHandler="org.apache.ibatis.type.ObjectTypeHandler"/>
+      <arg column="library_code" javaType="string"/>
+      <arg column="file_name" javaType="string"/>
+      <arg column="size_bytes" javaType="_long"/>
+      <arg column="status" javaType="string"/>
+      <arg column="failure_reason" javaType="string"/>
+      <arg column="relation_status" javaType="string"/>
+      <arg column="relation_failure_reason" javaType="string"/>
+      <arg column="document_index_status" javaType="string"/>
+      <arg column="document_index_failure_reason" javaType="string"/>
+      <arg column="deletion_state" javaType="string"/>
+      <arg column="deletion_failure_reason" javaType="string"/>
+      <arg column="document_group_id" javaType="java.util.UUID" typeHandler="org.apache.ibatis.type.ObjectTypeHandler"/>
+      <arg column="version_no" javaType="_int"/>
+      <arg column="version_state" javaType="string"/>
+      <arg column="reprocess_state" javaType="string"/>
+      <arg column="reprocess_kind" javaType="string"/>
+      <arg column="reprocess_failure_reason" javaType="string"/>
+      <arg column="historical_index_cleanup_state" javaType="string"/>
+      <arg column="historical_index_cleanup_error" javaType="string"/>
+      <arg column="directory_source_id" javaType="java.util.UUID" typeHandler="org.apache.ibatis.type.ObjectTypeHandler"/>
+      <arg column="directory_root_path" javaType="string"/>
+      <arg column="directory_relative_path" javaType="string"/>
+      <arg column="created_at" javaType="java.time.Instant"/>
+    </constructor>
+  </resultMap>
+  <sql id="documentColumns">
+    d.id,d.library_code,d.file_name,d.size_bytes,d.status,d.failure_reason,d.relation_status,d.relation_failure_reason,
+    d.document_index_status,d.document_index_failure_reason,d.deletion_state,d.deletion_failure_reason,d.document_group_id,
+    d.version_no,d.version_state,d.reprocess_state,d.reprocess_kind,d.reprocess_failure_reason,
+    d.historical_index_cleanup_state,d.historical_index_cleanup_error,d.directory_source_id,d.directory_root_path,
+    d.directory_relative_path,d.created_at
+  </sql>
+  <select id="libraryExists" resultType="boolean">
+    SELECT EXISTS(SELECT 1 FROM knowledge_library WHERE code=#{library})
+  </select>
+  <select id="list" resultMap="document">
+    SELECT <include refid="documentColumns"/> FROM knowledge_document d
+     WHERE d.library_code=#{library} AND d.deletion_state&lt;&gt;'deleted' ORDER BY d.created_at DESC,d.id
+  </select>
+  <select id="activeTasks" resultType="map">
+    SELECT t.document_id,t.kind,t.state FROM knowledge_document_task t JOIN knowledge_document d ON d.id=t.document_id
+     WHERE d.library_code=#{library} AND d.deletion_state&lt;&gt;'deleted' AND t.state IN ('queued','running','reconcile')
+     ORDER BY t.id
+  </select>
+  <select id="find" resultMap="document">
+    SELECT <include refid="documentColumns"/> FROM knowledge_document d WHERE d.library_code=#{library} AND d.id=#{id}
+  </select>
+  <select id="registeredUpload" resultMap="document">
+    SELECT <include refid="documentColumns"/> FROM knowledge_document d
+     WHERE d.id=#{upload.documentId} AND d.library_code=#{upload.library} AND d.file_name=#{upload.fileName}
+       AND d.size_bytes=#{upload.sizeBytes} AND d.created_by=#{upload.userId} AND d.directory_source_id IS NULL
+    <choose>
+      <when test="upload.replacesDocumentId != null">
+        AND EXISTS (SELECT 1 FROM knowledge_document previous
+                      WHERE previous.id=#{upload.replacesDocumentId} AND previous.library_code=d.library_code
+                        AND previous.document_group_id=d.document_group_id AND previous.version_no&lt;d.version_no)
+      </when>
+      <otherwise>AND d.id=d.document_group_id</otherwise>
+    </choose>
+  </select>
+  <select id="registeredDirectory" resultMap="document">
+    SELECT <include refid="documentColumns"/> FROM knowledge_document d
+     WHERE d.id=#{source.documentId} AND d.library_code=#{source.library} AND d.created_by=#{source.userId}
+       AND d.directory_source_id=#{source.sourceId} AND d.directory_relative_path=#{source.relativePath}
+    <choose>
+      <when test="source.replacesDocumentId != null">
+        AND EXISTS (SELECT 1 FROM knowledge_document previous
+                      WHERE previous.id=#{source.replacesDocumentId} AND previous.library_code=d.library_code
+                        AND previous.document_group_id=d.document_group_id AND previous.version_no&lt;d.version_no)
+      </when>
+      <otherwise>AND d.id=d.document_group_id</otherwise>
+    </choose>
+  </select>
+  <insert id="insert">
+    INSERT INTO knowledge_document(id,library_code,file_name,size_bytes,storage_key,status,created_by,document_group_id)
+    VALUES(#{upload.documentId},#{upload.library},#{upload.fileName},#{upload.sizeBytes},#{key},'stored',#{upload.userId},#{upload.documentId})
+    ON CONFLICT (id) DO NOTHING
+  </insert>
+  <select id="lockActive" resultType="string">
+    SELECT CAST(document_group_id AS text) FROM knowledge_document
+     WHERE library_code=#{library} AND id=#{id} AND deletion_state='active' AND reprocess_state='idle' AND version_state='active'
+     FOR UPDATE
+  </select>
+  <select id="hasStaged" resultType="boolean">
+    SELECT EXISTS(SELECT 1 FROM knowledge_document WHERE document_group_id=#{group} AND version_state='staged' AND deletion_state='active')
+  </select>
+  <update id="stage">
+    UPDATE knowledge_document SET document_group_id=#{group},version_state='staged',
+      version_no=(SELECT COALESCE(MAX(version_no),0)+1 FROM knowledge_document WHERE document_group_id=#{group})
+     WHERE id=#{id} AND deletion_state='active'
+  </update>
+  <select id="directoryReplacementMatches" resultType="boolean">
+    SELECT EXISTS(SELECT 1 FROM knowledge_directory_source s
+      JOIN knowledge_document d ON d.directory_source_id=s.id AND d.library_code=s.library_code AND d.directory_root_path=s.root_path
+      JOIN knowledge_document current_doc ON current_doc.document_group_id=d.document_group_id AND current_doc.library_code=d.library_code
+           AND current_doc.version_state='active' AND current_doc.deletion_state='active'
+     WHERE s.library_code=#{library} AND s.id=#{sourceId} AND s.revision=#{revision} AND s.enabled=TRUE
+       AND d.directory_relative_path=#{relative} AND d.deletion_state='active' AND current_doc.id=#{id})
+  </select>
+  <update id="attachDirectory">
+    WITH source AS (
+      SELECT id,root_path FROM knowledge_directory_source
+       WHERE id=#{sourceId} AND library_code=#{library} AND enabled AND revision=#{revision} FOR SHARE
+    )
+    UPDATE knowledge_document d SET directory_source_id=s.id,directory_root_path=s.root_path,
+      directory_relative_path=#{relative},directory_modified_millis=#{modified}
+      FROM source s WHERE d.id=#{id} AND d.library_code=#{library}
+  </update>
+  <select id="lockDocument" resultType="string">
+    SELECT CAST(id AS text) FROM knowledge_document WHERE library_code=#{library} AND id=#{id} FOR UPDATE
+  </select>
+  <update id="retryParse">
+    UPDATE knowledge_document SET status='stored',failure_reason=NULL
+     WHERE library_code=#{library} AND id=#{id} AND deletion_state='active' AND reprocess_state='idle'
+       AND version_state IN ('active','staged') AND content_format='xmind' AND status='failed'
+  </update>
+  <update id="retryIndex">
+    UPDATE knowledge_document d
+    <choose>
+      <when test="relation">
+        SET relation_status=CASE WHEN d.relation_status='failed' THEN 'pending' ELSE d.relation_status END,
+            relation_retry_requested=(d.relation_status='duplicate'),relation_failure_reason=NULL
+      </when>
+      <otherwise>SET document_index_status='pending',document_index_failure_reason=NULL</otherwise>
+    </choose>
+    FROM knowledge_library k
+    WHERE k.code=d.library_code AND k.enabled AND d.library_code=#{library} AND d.id=#{id}
+      AND d.deletion_state='active' AND d.reprocess_state='idle' AND d.version_state IN ('active','staged')
+      AND (d.content_format IN ('pdf','markdown') OR (d.content_format='xmind' AND d.status='parsed'))
+    <choose>
+      <when test="relation">AND k.relation_enabled AND d.relation_status IN ('failed','duplicate') AND NOT d.relation_retry_requested</when>
+      <otherwise>AND k.document_enabled AND d.document_index_status='failed'</otherwise>
+    </choose>
+  </update>
+</mapper>

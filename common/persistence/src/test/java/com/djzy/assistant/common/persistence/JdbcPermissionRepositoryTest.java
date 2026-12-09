@@ -41,9 +41,8 @@ class JdbcPermissionRepositoryTest {
                 + "(101,'医生清单','interface-doctor','POST','/doctor/list','read','doctor',TRUE),"
                 + "(102,'导出报表','interface-doctor','POST','/report/export','write','report',TRUE),"
                 + "(103,'停用接口','interface-doctor','POST','/doctor/disabled','read','doctor',FALSE)");
-        jdbc.update("INSERT INTO sys_skill (id, skill_code, owner_type, owner_id) VALUES "
-                + "(20,'perf_report','platform',NULL),(21,'my_skill','personal',1)");
-        jdbc.update("INSERT INTO skill_definition_published (skill_code, revision) VALUES ('perf_report',1),('my_skill',1)");
+        jdbc.update("INSERT INTO sys_skill (id, skill_code) VALUES (20,'perf_report'),(21,'unassigned')");
+        jdbc.update("INSERT INTO skill_definition_published (skill_code, revision) VALUES ('perf_report',1),('unassigned',1)");
         jdbc.update("INSERT INTO role_skill (role_id, skill_id, can_view) VALUES (10,20,TRUE)");
         jdbc.update("INSERT INTO skill_api (skill_id, api_id, approved) VALUES (20,100,TRUE),(20,102,FALSE)");
         // role_api 现在是纯关联表：授权只说"能不能调"，不说"能看多大范围"（§19.1）
@@ -107,17 +106,10 @@ class JdbcPermissionRepositoryTest {
     }
 
     @Test
-    void disabledPersonalSkillIsNotVisible() {
-        jdbc.update("UPDATE sys_skill SET status = 'disabled' WHERE skill_code = 'my_skill'");
-        assertFalse(authorization.viewableSkills("alice").contains("my_skill"));
-        assertFalse(authorization.canTrigger("alice", "my_skill"));
-    }
-
-    @Test
-    void personalSkillsAreVisibleToOwner() {
-        assertEquals(Set.of("perf_report", "my_skill"), authorization.viewableSkills("alice"));
-        assertTrue(authorization.canTrigger("alice", "my_skill"));
-        assertFalse(authorization.canTrigger("bob", "my_skill"));
+    void publishedSkillWithoutRoleGrantCannotBeSeenOrTriggered() {
+        assertEquals(Set.of("perf_report"), authorization.viewableSkills("alice"));
+        assertFalse(authorization.canTrigger("alice", "unassigned"));
+        assertEquals("SKILL_NOT_TRIGGERABLE", authorization.decideApiCall("alice", PERF, "unassigned").reason());
     }
 
     @Test

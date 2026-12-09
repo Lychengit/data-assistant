@@ -1,6 +1,7 @@
 package com.djzy.assistant.knowledge;
 
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -38,7 +39,8 @@ public class PageIndexing {
                 tasks.finish(task.id(),task.executionId(),"cancelled","资料或知识库状态已变化");
                 return;
             }
-            input=Map.of("library",doc.get("library_code"),"documentId",task.documentId().toString());
+            input=new HashMap<>(Map.of("library",doc.get("library_code"),"documentId",task.documentId().toString()));
+            if(Boolean.TRUE.equals(doc.get("page_task_scoped"))) input.put("taskId",Long.toString(task.id()));
         } catch (RuntimeException e) {
             log.warn("文档索引准备失败 documentId={} type={}",task.documentId(),e.getClass().getSimpleName());
             tasks.failDocumentIndex(task.id(),task.executionId(),"无法读取待索引资料，请检查后重试");

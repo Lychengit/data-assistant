@@ -17,7 +17,9 @@
   <select id="next" resultType="map">
     SELECT t.id, t.document_id, t.kind, t.detail::text AS detail
       FROM knowledge_document_task t JOIN knowledge_document d ON d.id=t.document_id
-     WHERE t.kind=#{kind} AND t.state='queued'
+     WHERE t.kind IN <foreach collection="kinds" item="kind" open="(" separator="," close=")">#{kind}</foreach>
+       AND (t.state='queued' OR (t.kind='pageindex_duplicate_cleanup' AND t.state='failed'
+                                AND t.updated_at &lt; CURRENT_TIMESTAMP - INTERVAL '1 minute'))
        AND NOT EXISTS (SELECT 1 FROM knowledge_document_task active
                         WHERE active.document_id=t.document_id AND active.state IN ('running','reconcile'))
        AND NOT EXISTS (SELECT 1 FROM knowledge_document_task earlier
@@ -27,31 +29,67 @@
   <update id="claim">
     UPDATE knowledge_document_task SET state='running', execution_id=#{executionId}, worker_id=#{workerId},
            attempt=attempt+1, started_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP, error_message=NULL
-     WHERE id=#{id} AND state='queued'
+     WHERE id=#{id} AND (state='queued' OR (kind='pageindex_duplicate_cleanup' AND state='failed'))
   </update>
   <select id="staleByAge" resultType="map">
-    SELECT id,document_id,kind,detail::text AS detail,execution_id FROM knowledge_document_task
+    SELECT id,document_id,kind,detail::text AS detail,execution_id,detail-&gt;&gt;'cleanupStep' AS cleanup_step
+      FROM knowledge_document_task
      WHERE state='running' AND updated_at &lt; CURRENT_TIMESTAMP - (#{seconds} * INTERVAL '1 second')
      ORDER BY updated_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
   </select>
   <select id="uncertainTasks" resultType="map">
-    SELECT t.id,t.document_id,t.execution_id,t.kind,t.detail-&gt;&gt;'parsedKey' AS parsed_key,d.library_code
+    SELECT t.id,t.document_id,t.execution_id,t.kind,t.detail-&gt;&gt;'parsedKey' AS parsed_key,d.library_code,d.pageindex_id,
+           (t.detail-&gt;'pageTaskScoped' = 'true'::jsonb) AS page_task_scoped
       FROM knowledge_document_task t
       JOIN knowledge_document d ON d.id=t.document_id
-     WHERE t.kind IN ('parse','document_index','relation_index') AND t.state='reconcile'
+     WHERE t.kind IN ('parse','document_index','relation_index','pageindex_duplicate_cleanup','delete_document','reprocess_document')
+       AND t.state='reconcile'
+       AND (t.kind NOT IN ('delete_document','reprocess_document') OR (t.detail-&gt;&gt;'cleanupStep') IS NULL)
      ORDER BY t.updated_at,t.id LIMIT 10
   </select>
+  <!-- Track recovery selection separately from the lightweight status scanner. -->
+  <select id="takeRelationRecoveryCandidate" resultType="map" affectData="true" flushCache="true">
+    WITH candidate AS (
+      SELECT t.id, d.library_code FROM knowledge_document_task t
+        JOIN knowledge_document d ON d.id=t.document_id
+        JOIN knowledge_library k ON k.code=d.library_code
+       WHERE t.kind='relation_index' AND t.state='reconcile'
+         AND d.deletion_state='active' AND d.reprocess_state='idle' AND d.version_state IN ('active','staged')
+         AND k.enabled=true AND k.relation_enabled=true
+       ORDER BY COALESCE((t.detail-&gt;&gt;'relationRecoveryCheckedAt')::timestamptz,t.created_at),t.id
+       LIMIT 1 FOR UPDATE OF t SKIP LOCKED
+    )
+    UPDATE knowledge_document_task t
+       SET detail=jsonb_set(t.detail,'{relationRecoveryCheckedAt}',to_jsonb(CURRENT_TIMESTAMP))
+      FROM candidate c WHERE t.id=c.id
+      RETURNING t.id,t.document_id,t.execution_id,c.library_code
+  </select>
   <update id="touchUncertain">
-    UPDATE knowledge_document_task SET updated_at=CURRENT_TIMESTAMP
+    UPDATE knowledge_document_task SET updated_at=CURRENT_TIMESTAMP,error_message=COALESCE(#{reason},error_message)
      WHERE id=#{id} AND execution_id=#{executionId} AND state='reconcile'
   </update>
   <select id="lockOwned" resultType="map">
-    SELECT t.document_id, t.kind, d.library_code
+    SELECT t.document_id,t.kind,t.requested_by,d.library_code,t.detail-&gt;&gt;'parsedKey' AS parsed_key,
+           t.detail-&gt;&gt;'cleanupStep' AS cleanup_step,
+           (t.detail-&gt;'missingParseObjectRetried' = 'true'::jsonb) AS missing_parse_object_retried
       FROM knowledge_document_task t JOIN knowledge_document d ON d.id=t.document_id
      WHERE t.id=#{id} AND t.execution_id=#{executionId} AND t.state=#{state}
        AND d.deletion_state IN ('active','deleting')
      FOR UPDATE OF t,d
   </select>
+  <update id="setCleanupStep">
+    UPDATE knowledge_document_task
+       SET detail=CASE WHEN #{step,jdbcType=VARCHAR} IS NULL THEN detail-'cleanupStep'
+                       ELSE jsonb_set(detail,'{cleanupStep}',to_jsonb(CAST(#{step,jdbcType=VARCHAR} AS text))) END,
+           updated_at=CURRENT_TIMESTAMP
+     WHERE id=#{id} AND execution_id=#{executionId} AND state='running' AND kind IN ('delete_document','reprocess_document')
+  </update>
+  <update id="retryMaintenanceBetweenSteps">
+    UPDATE knowledge_document_task SET state='queued',execution_id=NULL,worker_id=NULL,error_message=NULL,
+           updated_at=CURRENT_TIMESTAMP
+     WHERE id=#{id} AND execution_id=#{reconciliationId} AND state='reconcile'
+       AND kind IN ('delete_document','reprocess_document') AND (detail-&gt;&gt;'cleanupStep') IS NULL
+  </update>
   <select id="parseSource" resultType="map">
     SELECT d.storage_key FROM knowledge_document_task t JOIN knowledge_document d ON d.id=t.document_id
      WHERE t.id=#{id} AND t.execution_id=#{executionId} AND t.state='running' AND t.kind='parse'
@@ -73,7 +111,8 @@
      ORDER BY d.created_at,d.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED
   </select>
   <select id="documentIndexSource" resultType="map">
-    SELECT d.library_code FROM knowledge_document_task t JOIN knowledge_document d ON d.id=t.document_id
+    SELECT d.library_code,(t.detail-&gt;'pageTaskScoped' = 'true'::jsonb) AS page_task_scoped
+      FROM knowledge_document_task t JOIN knowledge_document d ON d.id=t.document_id
       JOIN knowledge_library k ON k.code=d.library_code
      WHERE t.id=#{id} AND t.execution_id=#{executionId} AND t.state='running' AND t.kind='document_index'
        AND <include refid="indexableContent"/>
@@ -146,6 +185,57 @@
      WHERE id=#{id} AND execution_id=#{reconciliationId} AND state='reconcile'
        AND kind='parse' AND detail-&gt;'parsedKey' IS NULL
   </update>
+  <update id="retryMissingParseObject">
+    UPDATE knowledge_document_task
+       SET state='queued',execution_id=NULL,worker_id=NULL,started_at=NULL,updated_at=CURRENT_TIMESTAMP,error_message=NULL,
+           detail=(detail - 'parsedKey') || jsonb_build_object('previousParsedKey',CAST(#{storageKey} AS text),
+                                                              'missingParseObjectRetried',true)
+     WHERE id=#{id} AND execution_id=#{reconciliationId} AND state='reconcile'
+       AND kind='parse' AND detail-&gt;&gt;'parsedKey'=#{storageKey}
+  </update>
+  <update id="retryMissingPageIndex">
+    UPDATE knowledge_document_task t
+       SET state='queued',execution_id=NULL,worker_id=NULL,started_at=NULL,updated_at=CURRENT_TIMESTAMP,error_message=NULL
+      FROM knowledge_document d JOIN knowledge_library k ON k.code=d.library_code
+     WHERE d.id=t.document_id AND t.id=#{id} AND t.execution_id=#{reconciliationId}
+       AND t.state='reconcile' AND t.kind='document_index' AND t.attempt=1
+       AND d.deletion_state='active' AND d.reprocess_state='idle' AND d.version_state IN ('active','staged')
+       AND d.document_index_status='pending' AND d.pageindex_id IS NULL AND k.enabled AND k.document_enabled
+  </update>
+  <update id="retryPageCleanup">
+    UPDATE knowledge_document_task
+       SET state='queued',execution_id=NULL,worker_id=NULL,started_at=NULL,updated_at=CURRENT_TIMESTAMP,error_message=NULL
+     WHERE id=#{id} AND execution_id=#{reconciliationId} AND state='reconcile' AND kind='pageindex_duplicate_cleanup'
+  </update>
+  <sql id="pageCleanupColumns">
+    d.library_code,d.pageindex_id,d.document_index_status,d.deletion_state,d.reprocess_state,
+    d.version_state,d.historical_index_cleanup_state
+  </sql>
+  <select id="pageCleanupDocument" resultType="map">
+    SELECT <include refid="pageCleanupColumns"/>
+      FROM knowledge_document d WHERE d.id=#{documentId} AND d.library_code=#{library} FOR UPDATE
+  </select>
+  <select id="pageCleanupDocuments" resultType="map">
+    SELECT d.id,d.pageindex_id,d.deletion_state,
+           (d.version_state='historical' AND d.historical_index_cleanup_state IN ('done','none')) AS historical_cleanup_done
+      FROM knowledge_document d WHERE d.library_code=#{library} AND d.id IN
+    <foreach collection="documentIds" item="id" open="(" separator="," close=")">CAST(#{id} AS uuid)</foreach>
+  </select>
+  <select id="lockPageCleanup" resultType="map">
+    SELECT <include refid="pageCleanupColumns"/>
+      FROM knowledge_document_task t JOIN knowledge_document d ON d.id=t.document_id
+     WHERE t.id=#{id} AND t.execution_id=#{executionId} AND t.kind='pageindex_duplicate_cleanup' AND t.state='running'
+     FOR UPDATE OF t,d
+  </select>
+  <select id="hasPageCleanupFor" resultType="boolean">
+    SELECT EXISTS(SELECT 1 FROM knowledge_document_task
+      WHERE document_id=#{documentId} AND kind='pageindex_duplicate_cleanup' AND state='failed'
+        AND detail-&gt;&gt;'indexId'=#{indexId})
+  </select>
+  <select id="pageIndexLibraries" resultType="string">
+    SELECT code FROM knowledge_library
+     WHERE mod(abs(CAST(hashtext(code) AS bigint)),#{shards})=#{shard} ORDER BY code
+  </select>
   <update id="succeed">
     UPDATE knowledge_document_task SET state='succeeded', error_message=NULL,
            updated_at=CURRENT_TIMESTAMP, finished_at=CURRENT_TIMESTAMP

@@ -70,8 +70,7 @@ public final class EndpointDetailsController {
                     .body(Map.of("error", UnifiedErrors.SERVICE_UNAVAILABLE));
         }
         List<Map<String, Object>> endpoints = new ArrayList<>();
-        for (var entry : catalog.endpoints()) {
-            var item = entry.metadata();
+        for (var item : catalog.endpoints()) {
             Map<String, Object> summary = new LinkedHashMap<>();
             summary.put("endpointCode", item.code());
             summary.put("name", item.name());
@@ -79,7 +78,6 @@ public final class EndpointDetailsController {
             summary.put("whenToUse", item.whenToUse() == null ? List.of() : item.whenToUse());
             summary.put("whenNotToUse", item.whenNotToUse() == null ? List.of() : item.whenNotToUse());
             summary.put("write", item.write());
-            summary.put("directCallable", entry.directCallable());
             endpoints.add(summary);
         }
         return ResponseEntity.ok(Map.of("skills", catalog.skills(), "endpoints", endpoints,

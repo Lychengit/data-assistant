@@ -13,6 +13,7 @@
 >
 > - 接口主线以 `endpointCode` 为身份，Agent 使用精简目录、按需详情和统一调用；历史章节中的三元组身份及 `/v1/gateway/api-call`、`/v1/permission/capabilities` 已不适用，两个旧 HTTP 入口已移除。现状与未完成工作以 [接口能力重构](接口能力重构.md) 为准。
 > - 已有登录、流式对话、演示接口、角色接口/技能授权、验签、审计、管理页面、会话持久化和跨实例实时续看；总线不可用时续看才降级为等本轮结束后补发。实际部署能力以配置及测试为准。
+> - 技能由管理员发布，使用权限统一通过角色分配。目录中的接口均可省略 `skillCode`，传入时由网关实时核验角色技能授权及该接口的批准关系。个人归属授权已取消，原有自建技能讨论保留为历史设计。见 [T1-37](refactor/TASKS.md#t1-37-技能授权统一走角色)。
 > - **数据范围不做配置管理**：接真实业务接口时，由接口使用网关验签后传入的登录用户身份，结合业务数据和代码推导范围并在自己的查询中实施；无法推导时拒绝访问，审计记录实际条件。当前演示接口尚未实现这条过滤，不能据此接入真实敏感数据。接口授权的多角色并集只决定能否调用，不决定数据范围。
 > - 数字台账与算式复算有独立领域组件和测试，但尚未发现接入对话结果校验的调用链；§6 所述端到端校验及降级是目标，不能视为已启用。
 > - 技能包管理、内容下发、可选 Docker 沙箱及示例宿主代理已有实现；完整 S0–S7 执行服务、所有技能/脚本工具统一进入平台管线及用户自建技能隔离契约尚不能视为已完成。开启沙箱时存在运行时内执行的 shell 工具，需按实际链路验证，不应声称所有工具均通过 `ToolInvoker`。
@@ -290,7 +291,7 @@ permission_audit(id, trace_id, user_id, role_ids, tool_name, decision, reason, s
 ### 4.6 技能与接口权限（技能执行服务，ADR-19）
 
 - **适用范围（后置，仅定契约）**：技能执行服务为后续扩展（用户/医生自定义技能、脚本执行与沙箱隔离），骨架期不实现。本节固化表结构、授权公式与控制节点，作为后续接入的契约（与 §7.2 / §8.2 同类后置）。
-- **技能（Skill）**：一个可命名、可执行的单元（固定分析流程 / 脚本），含入参 schema、只读标记、作者与归属（platform / dept / personal）。
+- **技能（Skill）**：管理员发布的分析流程或脚本，可通过角色分配给用户。
 - **接口（API）**：技能取数的数据访问单元（映射接口服务接口或内部数据服务接口），含**副作用等级（read / write，只决定确认 / 重试 / 审计 / 超时，不是权限）**、数据源、入参 schema 与字段白名单。
 - **授权单元模型**：给角色配技能 = 把技能连同其声明接口一起授权，不再为每个角色逐接口重复配置。
 
@@ -316,8 +317,6 @@ permission_audit(id, trace_id, user_id, role_ids, tool_name, decision, reason, s
 ```sql
 -- 技能主表
 sys_skill(id BIGSERIAL, skill_code VARCHAR UNIQUE, name VARCHAR, description TEXT,
-          owner_type VARCHAR,            -- platform / dept / personal
-          owner_id BIGINT,               -- 管理员 / 科室 / 作者 id
           read_only BOOLEAN DEFAULT TRUE,
           param_schema JSONB,            -- 入参格式（JSON Schema）
           status VARCHAR DEFAULT 'draft',-- draft / active / disabled
@@ -431,25 +430,14 @@ role_api(role_id BIGINT, api_id BIGINT,
 
 ##### 节点 A · 技能 / 接口可见性注入（体验层）
 - **职责**：Agent 只“看得见”该用户可触发的技能与直连接口（降低误触发与幻觉面）。
-- **时机**：会话建立 / 每轮调用前刷新。
-- **逻辑**：`viewableSkills(user)` = role_skill[其角色] ∪ personal 且 owner=本人 的技能；`apiSet(user)` = Σ(角色配置技能的 skill_api) ∪ role_api 直连接口 → 技能注册为工具 `skill_<id>`（param_schema 作为入参契约）、直连接口注册为工具 `iface_<apiCode>`（sys_api.param_schema 作为入参契约）→ 替换 Toolkit 现有工具。
-- **性质**：体验层，可被绕过，不承担安全；权限中心故障时降级为“空工具列表 + 告警”（宁缺毋滥）。
-- **伪代码**
-```text
-onSessionStart(credential):
-  user   = parseToken(credential)
-  skills = permissionCenter.viewableSkills(user)     # role_skill ∪ 本人 personal 技能
-  apis   = permissionCenter.apiSet(user)             # Σ(角色技能的 skill_api) ∪ role_api
-  toolkit.replaceTools(
-      skills.map(s => tool("skill_" + s.id, schema = s.param_schema, handler = callSkillExecutor)),
-      apis.map(a   => tool("iface_" + a.api_code, schema = a.param_schema, handler = callInterface)))
-```
-- **边界**：工具数 > 50 改为“目录索引 + 检索加载”（防上下文膨胀）；技能/接口下架即时剔除。
+- **时机**：每轮开始时读取当前用户的目录。
+- **逻辑**：`viewableSkills(user)` 读取用户角色获授的技能。`apiSet(user)` 合并角色直授接口与角色技能已批准的接口。Agent 看到精简目录，按编码获取详情并统一调用，见 [接口能力重构](接口能力重构.md)。
+- **边界**：目录用于模型选择，实际调用时网关重新核验权限。授权无法读取时返回错误，业务服务目录局部不可用时仍可使用健康服务的接口。
 
 ##### 节点 B · 技能触发鉴权（强制层①）
 - **职责**：技能执行服务唯一入口，无权限一律拒绝；不信任上游。
 - **时机**：每个执行技能请求到达时。
-- **逻辑**：解析凭证 → `rolesOf(user)` → 校验 requestId → `canTrigger(user, skillId)`（skill ∈ role_skill[其角色] 或 personal owner=本人）→ param_schema 入参校验 → 通过写审计 approved 后进入节点 C。
+- **逻辑**：解析凭证 → `rolesOf(user)` → 校验 requestId → `canTrigger(user, skillId)`（技能由用户角色授予）→ param_schema 入参校验 → 通过写审计 approved 后进入节点 C。
 - **伪代码**
 ```text
 POST /v1/skills/{skillId}/execute
@@ -464,7 +452,7 @@ handle(req):
   audit(req.requestId, user.id, req.skillId, "approved")
   return executor.run(req.skillId, req.params, user)     # 节点 C
 ```
-- **边界**：技能不存在 / 未上架 → 404；personal 且非本人 → 403；对话 / 直连 / A2A / 后台任务都进此入口，无内部免检。
+- **边界**：只有通过角色获授且仍处于启用、已发布状态的技能才可触发。
 
 ##### 节点 C · 技能执行器隔离（代码层强制）
 - **职责**：技能代码只能调用它自己绑定（approved）的接口，无法绕行直连数据源。
@@ -534,7 +522,7 @@ queryWithScope(apiId, params, caller):
 ### 4.9 判定函数与发布规则
 
 - **判定函数（权限模块统一实现，任何入口不可绕过）**：授权判定链 rolesOf(user) → viewableSkills(user) → canTrigger(user, skill) → runtimeApis(skill) → apiSet(user)（并集公式为 apiSet 唯一实现）。**对象范围 `scopeFor(user, api)` 不再由权限模块计算**：它落在接口服务里，由接口基于登录人 + 自己的业务表结构推导（§19.1 / ADR-37；D 已合并进 I4）。多角色并集口径见 §19.1，服务间验签与信任边界见 §20.1。
-- **技能发布规则**：作者声明 skill_api 并提交 → 管理员一次审核（approved=true）后才生效；platform / dept 技能必须审核；personal 技能默认仅本人可触发，自用可豁免审核，开放分享时强制审核。
+- **技能发布规则**：管理员在发布时配置技能关联的接口，已批准的绑定才生效。技能通过角色授权后可见、可用。
   - 补充（实现侧，2026-09-27）：`skill_api` 不再只有「包内 manifest → 评审批准」一条写路径。技能包页可直接改绑
     （`PUT /v1/admin/skill/{skillCode}/apis`，整体替换、与上传时同一套校验、写 `config_audit`），用于审核之后的日常调整；
     仍受本句约束——不得绕过审核把**写接口**绑进技能（ADR-19 ②），且重新发布该技能版本时按包内 manifest 重置。
@@ -542,8 +530,8 @@ queryWithScope(apiId, params, caller):
 
 **判定函数语义（权限模块统一实现，任何入口不可绕过）**
 - `rolesOf(userId)` → 查 sys_user_role：凭证解析出的角色集（多角色并存）。
-- `viewableSkills(user)` → role_skill[其角色] ∪ personal(owner=本人)：供节点 A。
-- `canTrigger(user, skillId)` → skill ∈ role_skill[其角色] 或 personal 且 owner=本人：供节点 B / E。
+- `viewableSkills(user)` 读取用户角色授予的启用且已发布技能，供节点 A 使用。
+- `canTrigger(user, skillId)` 检查技能是否在 `viewableSkills(user)` 中，供节点 B / E 使用。
 - `runtimeApis(skillId)` → skill_api(approved=true)：供节点 C 执行器白名单与节点 E 技能链路。
 - `apiSet(user)` → Σ(各角色 role_skill → skill_api) ∪ role_api：并集公式唯一实现，供节点 E 直连链路。
 - `scopeFor(user, apiId)` → **不再由平台 / 网关计算**：范围是「业务表结构 + 登录人」的知识，由**接口服务基于登录人自行推导**（ADR-37）；推导不出来（缺归属信息）→ 403。授权侧仍取并集（`apiSet`，见上一条）。
@@ -1317,7 +1305,7 @@ golden 测试集（含权限/口径/越权/注入/边界用例）+ 发版前自�
 #### 18.5.8 数据表（每张表干什么）
 
 - 账号角色类：`sys_user / sys_role / sys_user_role`
-- 权限配置类：`role_api`（角色直配接口，不含范围）、`role_skill`（角色配技能）、`skill_api`（技能绑定接口，含审核状态）、`personal_skill`（个人技能，二期）
+- 权限配置类包括 `role_api`（角色直配接口）、`role_skill`（角色配技能）和 `skill_api`（技能绑定接口及审核状态）。
 - 元数据类：`sys_skill / sys_skill_version`（技能与版本）、`sys_api`（接口注册）、口径字典
 - 运行类：`artifact_registry`（工件）、数字台账与算式（随 `conversation_turn` 落库，见 §8.3 / §6.3）、`skill_exec_audit`（技能执行明细）、`permission_audit`（权限判定记录）、会话表、`user_feedback`（反馈）
 
@@ -1573,7 +1561,9 @@ public class AgentscopeRuntimeAdapter implements AgentRuntimePort {
 
 > **为什么这不是过度设计**：端口只有 10 个方法，边界就是「一次对话」这一粒度；而且 §8.4 的 EventBus 已经是同款先例（`EventPublisher` / `EventConsumer` + `event.bus.type=…`）。本节只是把同一套路再用一次。
 
-### 18.12 用户自建技能与脚本的执行归属（ADR-33）
+### 18.12 用户自建技能与脚本的执行归属（ADR-33，历史设计）
+
+> 本节保留当时对框架沙箱的调查。当前技能由管理员发布，使用权限通过角色授予，见 [T1-37](refactor/TASKS.md#t1-37-技能授权统一走角色)。
 
 > 本节回答一个产品向的问题：**能不能让用户自己写技能、自己写 py 脚本执行任务？** 结论是 **「定义可以下放，执行不行」**——技能的定义与审批可以交给用户，技能的**执行**必须留在平台侧沙箱。
 

@@ -14,5 +14,4 @@ public interface KnowledgeDirectoryMapper {
     List<Map<String,Object>> list(@Param("library") String library);
     int currentRevision(@Param("library") String library,@Param("id") UUID id,@Param("revision") long revision);
     List<Map<String,Object>> imported(@Param("library") String library,@Param("id") UUID id,@Param("revision") long revision);
-    int replacementMapping(@Param("library") String library,@Param("id") UUID id,@Param("revision") long revision,@Param("relative") String relative,@Param("documentId") UUID documentId);
 }

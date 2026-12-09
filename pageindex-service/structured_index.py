@@ -52,7 +52,8 @@ async def markdown_tree(path):
     return nodes
 
 
-def save_tree(directory, document_id, source_format, nodes):
+def save_tree(directory, metadata, nodes):
+    document_id, source_format = metadata["document_id"], metadata["source_format"]
     pages = []
 
     def encode(node):
@@ -83,7 +84,7 @@ def save_tree(directory, document_id, source_format, nodes):
             "createdAt": datetime.now(timezone.utc).isoformat(),
             "pageNum": len(pages),
             "folderId": None,
-            "metadata": {"document_id": document_id, "source_format": source_format},
+            "metadata": metadata,
             "mode": "flash",
         }, tree, pages)
     return index_id

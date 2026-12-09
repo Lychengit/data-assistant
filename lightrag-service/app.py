@@ -8,6 +8,7 @@ import os
 import re
 import time
 import uuid
+from collections import defaultdict
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -55,7 +56,7 @@ async def lifespan(app):
     app.state.tokenizer = ModelTokenizer.from_str(app.state.model.model.tokenizer.to_str())
     app.state.tokenizer.no_truncation()
     app.state.tokenizer.no_padding()
-    app.state.lock = asyncio.Lock()
+    app.state.write_locks = defaultdict(lambda: asyncio.BoundedSemaphore(1))
     Path(WORKDIR).mkdir(parents=True, exist_ok=True)
     try:
         yield
@@ -122,17 +123,24 @@ def rag_for(workspace, cfg):
         chunk_overlap_token_size=min(40, app.state.chunk_tokens // 10), enable_llm_cache=False, enable_llm_cache_for_entity_extract=False)
 
 async def with_rag(workspace, cfg, action):
-    # LightRAG has not been validated with multiple adapter processes sharing a workspace.
-    async with app.state.lock:
-        rag = rag_for(workspace, cfg)
-        try:
-            await rag.initialize_storages()
-            for store in (rag.full_docs,rag.doc_status,rag.chunks_vdb,rag.chunk_entity_relation_graph):
-                if store.workspace != workspace:
-                    raise RuntimeError("workspace override detected")
-            return await action(rag)
-        finally:
-            await rag.finalize_storages()
+    rag = rag_for(workspace, cfg)
+    try:
+        await rag.initialize_storages()
+        for store in (rag.full_docs, rag.doc_status, rag.chunks_vdb, rag.chunk_entity_relation_graph):
+            if store.workspace != workspace:
+                raise RuntimeError("workspace override detected")
+        return await action(rag)
+    finally:
+        await rag.finalize_storages()
+
+
+async def with_workspace_write(workspace, cfg, action, *, if_idle=False):
+    # This lock coordinates writes within one adapter process.
+    lock = app.state.write_locks[workspace]
+    if if_idle and lock.locked():
+        return {"status": "busy"}
+    async with lock:
+        return await with_rag(workspace, cfg, action)
 
 
 async def graph_evidence(rag, tracking, key, chunk_cache, retrieved):
@@ -161,6 +169,40 @@ async def graph_evidence(rag, tracking, key, chunk_cache, retrieved):
             by_source[doc] = {"source": doc, "chunkId": chunk_id, "content": content}
     return by_source
 
+async def read_document_status(rag, source):
+    record = await rag.doc_status.get_by_id(source)
+    if record is None:
+        return {"status": "not_found"}
+    value = record.get("status")
+    value = getattr(value, "value", value)
+    if not isinstance(value, str) or not value:
+        raise RuntimeError("document status unavailable")
+    return {"status": "found", "documentStatus": value.lower()}
+
+
+async def purge_document_indexes(rag, source, *, allow_changes):
+    # The SDK gives duplicate records their own IDs, with the original source as file_path.
+    duplicates = []
+    page = 1
+    while True:
+        rows, total = await rag.doc_status.get_docs_paginated(page=page, page_size=200, sort_field="id", sort_direction="asc")
+        for entry_id, entry in rows:
+            if entry.file_path == source and (entry.metadata or {}).get("is_duplicate"):
+                duplicates.append(entry_id)
+        if page * 200 >= total:
+            break
+        if not rows:
+            raise RuntimeError("incomplete LightRAG document listing")
+        page += 1
+    if not allow_changes:
+        return not duplicates and await rag.doc_status.get_by_id(source) is None
+    for entry_id in dict.fromkeys([*duplicates, source]):
+        result = await rag.adelete_by_doc_id(entry_id)
+        if result.status not in ("success", "not_found"):
+            raise RuntimeError("LightRAG deletion did not complete")
+    return True
+
+
 @app.post("/internal/status")
 async def document_status(request: Request):
     raw = await request.body()
@@ -175,19 +217,42 @@ async def document_status(request: Request):
             await rag.doc_status.initialize()
             if rag.doc_status.workspace != workspace:
                 raise RuntimeError("workspace override detected")
-            record = await rag.doc_status.get_by_id(source)
-            if record is None:
-                return {"status": "not_found"}
-            value = record.get("status")
-            value = getattr(value, "value", value)
-            if not isinstance(value, str) or not value:
-                raise RuntimeError("document status unavailable")
-            return {"status": "found", "documentStatus": value.lower()}
+            return await read_document_status(rag, source)
         finally:
             await rag.doc_status.finalize()
     except Exception as e:
         log.warning("document status request failed: %s", type(e).__name__)
         return JSONResponse({"error": "status_unavailable"}, status_code=500)
+
+
+@app.post("/internal/recover")
+async def recover_document(request: Request):
+    raw = await request.body()
+    if not await authorized(request, raw):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    try:
+        body = await request.json()
+        workspace, cfg = parse_payload(body)
+        source = "doc_" + uuid.UUID(str(body.get("documentId", ""))).hex
+
+        async def execute(rag):
+            current = await read_document_status(rag, source)
+            if current.get("documentStatus") in ("pending", "parsing", "analyzing", "processing"):
+                # The SDK resumes pending and interrupted documents in this workspace.
+                await rag.apipeline_process_enqueue_documents()
+                current = await read_document_status(rag, source)
+            if current.get("documentStatus") == "failed":
+                await purge_document_indexes(rag, source, allow_changes=True)
+                if (await read_document_status(rag, source))["status"] != "not_found":
+                    raise RuntimeError("failed LightRAG document still exists after cleanup")
+                return {"status": "failed_cleaned"}
+            return current
+
+        return await with_workspace_write(workspace, cfg, execute, if_idle=True)
+    except Exception as e:
+        log.warning("document recovery request failed: %s", type(e).__name__)
+        return JSONResponse({"error": "recovery_failed"}, status_code=500)
+
 
 @app.post("/internal/index")
 async def index(request: Request):
@@ -222,7 +287,7 @@ async def index(request: Request):
                 if path==source and metadata and metadata.get("is_duplicate"):
                     return {"status":"duplicate","source":source}
             raise RuntimeError("document was not processed")
-        return await with_rag(workspace,cfg,execute)
+        return await with_workspace_write(workspace, cfg, execute)
     except Exception as e:
         log.warning("index request failed: %s", type(e).__name__)
         return JSONResponse({"error":"index_failed"},status_code=500)
@@ -237,31 +302,10 @@ async def delete_document(request: Request):
         cfg = parse_payload(body)[1] if "model" in body else None
         source = "doc_" + uuid.UUID(str(body.get("documentId", ""))).hex
         async def execute(rag):
-            # A duplicate insertion is recorded under a separate SDK-generated ID.
-            # Collect only duplicate records belonging to this document before deleting.
-            duplicates = []
-            page = 1
-            while True:
-                rows, total = await rag.doc_status.get_docs_paginated(page=page, page_size=200, sort_field="id", sort_direction="asc")
-                for entry_id, entry in rows:
-                    if entry.file_path == source and (entry.metadata or {}).get("is_duplicate"):
-                        duplicates.append(entry_id)
-                if page * 200 >= total:
-                    break
-                if not rows:
-                    raise RuntimeError("incomplete LightRAG document listing")
-                page += 1
-            if cfg is None:
-                # Without a model, confirm the no-op before running any graph mutations.
-                if duplicates or await rag.doc_status.get_by_id(source) is not None:
-                    return JSONResponse({"error": "model_required_for_index_cleanup"}, status_code=503)
-                return {"status": "deleted"}
-            for entry_id in dict.fromkeys([*duplicates, source]):
-                result = await rag.adelete_by_doc_id(entry_id)
-                if result.status not in ("success", "not_found"):
-                    raise RuntimeError("LightRAG deletion did not complete")
+            if not await purge_document_indexes(rag, source, allow_changes=cfg is not None):
+                return JSONResponse({"error": "model_required_for_index_cleanup"}, status_code=503)
             return {"status": "deleted"}
-        return await with_rag(workspace, cfg, execute)
+        return await with_workspace_write(workspace, cfg, execute)
     except Exception as e:
         log.warning("delete request failed: %s", type(e).__name__)
         return JSONResponse({"error": "delete_failed"}, status_code=500)

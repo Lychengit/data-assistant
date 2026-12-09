@@ -28,8 +28,6 @@ CREATE TABLE sys_skill (
     skill_code   VARCHAR(64)  NOT NULL UNIQUE,
     name         VARCHAR(128) NOT NULL DEFAULT '',
     description  VARCHAR(4000),
-    owner_type   VARCHAR(16)  NOT NULL DEFAULT 'platform',
-    owner_id     BIGINT,
     read_only    BOOLEAN      NOT NULL DEFAULT TRUE,
     param_schema VARCHAR(4000),
     status       VARCHAR(16)  NOT NULL DEFAULT 'draft',

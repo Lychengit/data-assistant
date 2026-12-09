@@ -12,10 +12,11 @@ public interface KnowledgeTaskMapper {
     boolean hasUnfinished(@Param("documentId") UUID documentId);
     int enqueue(@Param("documentId") UUID documentId, @Param("kind") String kind,
                 @Param("requestedBy") String requestedBy, @Param("detail") String detail);
-    Map<String,Object> next(@Param("kind") String kind);
+    Map<String,Object> next(@Param("kinds") List<String> kinds);
     Map<String,Object> staleByAge(@Param("seconds") long seconds);
     List<Map<String,Object>> uncertainTasks();
-    int touchUncertain(@Param("id") long id, @Param("executionId") UUID executionId);
+    Map<String,Object> takeRelationRecoveryCandidate();
+    int touchUncertain(@Param("id") long id, @Param("executionId") UUID executionId, @Param("reason") String reason);
     Map<String,Object> lockOwned(@Param("id") long id, @Param("executionId") UUID executionId, @Param("state") String state);
     Map<String,Object> parseSource(@Param("id") long id, @Param("executionId") UUID executionId);
     Map<String,Object> pendingDocumentIndex();
@@ -34,6 +35,17 @@ public interface KnowledgeTaskMapper {
                 @Param("state") String state, @Param("reason") String reason);
     int retry(@Param("id") long id, @Param("reconciliationId") UUID reconciliationId);
     int retryParseWithoutTarget(@Param("id") long id, @Param("reconciliationId") UUID reconciliationId);
+    int retryMissingParseObject(@Param("id") long id, @Param("reconciliationId") UUID reconciliationId,
+                                @Param("storageKey") String storageKey);
+    int retryMissingPageIndex(@Param("id") long id,@Param("reconciliationId") UUID reconciliationId);
+    int retryPageCleanup(@Param("id") long id,@Param("reconciliationId") UUID reconciliationId);
+    int retryMaintenanceBetweenSteps(@Param("id") long id,@Param("reconciliationId") UUID reconciliationId);
+    int setCleanupStep(@Param("id") long id,@Param("executionId") UUID executionId,@Param("step") String step);
+    Map<String,Object> pageCleanupDocument(@Param("library") String library,@Param("documentId") UUID documentId);
+    List<Map<String,Object>> pageCleanupDocuments(@Param("library") String library,@Param("documentIds") List<String> documentIds);
+    boolean hasPageCleanupFor(@Param("documentId") UUID documentId,@Param("indexId") String indexId);
+    Map<String,Object> lockPageCleanup(@Param("id") long id,@Param("executionId") UUID executionId);
+    List<String> pageIndexLibraries(@Param("shard") int shard,@Param("shards") int shards);
     int succeed(@Param("id") long id, @Param("executionId") UUID executionId, @Param("state") String state);
     int saveParse(@Param("documentId") UUID documentId, @Param("storageKey") String storageKey);
     int failParse(@Param("documentId") UUID documentId, @Param("reason") String reason);

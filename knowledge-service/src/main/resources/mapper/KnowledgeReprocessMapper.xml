@@ -15,7 +15,7 @@
       AND NOT EXISTS (SELECT 1 FROM knowledge_document_task t WHERE t.document_id=d.id AND t.state IN ('queued','running','reconcile'))
       AND NOT EXISTS (SELECT 1 FROM knowledge_document v WHERE v.document_group_id=d.document_group_id AND v.version_state='staged' AND v.deletion_state='active')
   </update>
-  <update id="resume">UPDATE knowledge_document SET reprocess_state='preparing',reprocess_failure_reason=NULL WHERE library_code=#{library} AND id=#{id} AND deletion_state='active' AND version_state='active' AND reprocess_state IN ('failed','preparing') AND reprocess_kind=#{kind}</update>
+  <update id="resume">UPDATE knowledge_document SET reprocess_state='preparing',reprocess_failure_reason=NULL WHERE library_code=#{library} AND id=#{id} AND deletion_state='active' AND version_state='active' AND reprocess_state='failed' AND reprocess_kind=#{kind}</update>
   <update id="setPageId">UPDATE knowledge_document SET pageindex_id=#{pageId} WHERE id=#{id} AND deletion_state='active' AND reprocess_state='preparing'</update>
   <update id="relationDone">UPDATE knowledge_document SET reprocess_relation_done=TRUE WHERE id=#{id} AND deletion_state='active' AND reprocess_state='preparing'</update>
   <update id="pageDone">UPDATE knowledge_document SET reprocess_page_done=TRUE WHERE id=#{id} AND deletion_state='active' AND reprocess_state='preparing'</update>
@@ -37,16 +37,5 @@
      WHERE id=#{id} AND deletion_state='active' AND reprocess_state='preparing'
        AND reprocess_relation_done AND reprocess_page_done AND reprocess_parsed_done
   </update>
-  <insert id="finishAndEnqueueParse">
-    WITH finished AS (
-      UPDATE knowledge_document SET <include refid="finishState"/>
-       WHERE id=#{id} AND deletion_state='active' AND reprocess_state='preparing'
-         AND reprocess_kind='full' AND content_format='xmind'
-         AND reprocess_relation_done AND reprocess_page_done AND reprocess_parsed_done
-       RETURNING id,created_by
-    )
-    INSERT INTO knowledge_document_task(document_id,kind,requested_by)
-    SELECT id,'parse',created_by FROM finished
-  </insert>
   <update id="fail">UPDATE knowledge_document SET reprocess_state='failed',reprocess_failure_reason=#{reason} WHERE id=#{id} AND deletion_state='active' AND reprocess_state='preparing'</update>
 </mapper>

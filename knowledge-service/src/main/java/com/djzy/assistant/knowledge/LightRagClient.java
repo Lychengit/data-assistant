@@ -23,6 +23,20 @@ public class LightRagClient extends InternalModelClient {
         return invokeWithoutModel("/internal/status",Map.of("library",library,"documentId",documentId.toString()),Duration.ofSeconds(4));
     }
 
+    public JsonNode recoverDocument(String library, UUID documentId) {
+        return invoke("/internal/recover", Map.of("library", library, "documentId", documentId.toString()),
+                Duration.ofMinutes(30));
+    }
+
+    static boolean isProcessed(JsonNode result) {
+        return "found".equals(result.path("status").asText())
+                && "processed".equals(result.path("documentStatus").asText());
+    }
+
+    static boolean isFailedAndCleaned(JsonNode result) {
+        return "failed_cleaned".equals(result.path("status").asText());
+    }
+
     public JsonNode deleteDocument(String library, UUID documentId) {
         return invokeWithModel("/internal/delete", Map.of("library", library, "documentId", documentId.toString()),
                 Duration.ofMinutes(30), false);

@@ -89,6 +89,13 @@ public class KnowledgeApplication {
         return filter(new ServiceVerifier(StaticSecretResolver.of(callers), nonce), audit,
                 "/internal/directory/", "/internal/directory/*", 16);
     }
+    @Bean FilterRegistrationBean<SignatureVerificationFilter> documentManagementFilter(
+            @Value("${knowledge-service.management-secret:}") String secret, NonceStore nonce, SecurityAuditLog audit) {
+        var callers = new java.util.LinkedHashMap<String,String>();
+        if (secret != null && !secret.isBlank()) callers.put("management-service", secret);
+        return filter(new ServiceVerifier(StaticSecretResolver.of(callers), nonce), audit,
+                "/internal/documents/", "/internal/documents/*", 17);
+    }
     private FilterRegistrationBean<SignatureVerificationFilter> filter(ServiceVerifier verifier, SecurityAuditLog audit,
             String prefix, String pattern, int order) {
         var registration = new FilterRegistrationBean<>(new SignatureVerificationFilter(verifier, audit, "knowledge-service", prefix));

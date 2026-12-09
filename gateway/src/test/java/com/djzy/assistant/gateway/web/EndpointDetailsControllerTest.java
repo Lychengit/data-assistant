@@ -26,12 +26,11 @@ class EndpointDetailsControllerTest {
             List.of("查名单"), List.of(), "interface-doctor", "POST", "/doctor/list", false,
             Map.of("type", "object"), Map.of("type", "object", "properties", Map.of("name", Map.of("type", "string"))), "a".repeat(64));
     private boolean allowed = true;
-    private boolean personalSkill = false;
+    private boolean roleSkillGranted;
     private final PermissionRepository permissions = new PermissionRepository() {
         public List<String> roleIdsOf(String userId) { return List.of("role"); }
-        public List<String> skillCodesOfRoles(List<String> roles) { return List.of(); }
-        public List<String> personalSkillCodesOf(String userId) { return personalSkill ? List.of("personal") : List.of(); }
-        public List<Long> approvedApiIdsOfSkill(String skill) { return personalSkill && skill.equals("personal") ? List.of(7L) : List.of(); }
+        public List<String> skillCodesOfRoles(List<String> roles) { return roleSkillGranted ? List.of("report") : List.of(); }
+        public List<Long> approvedApiIdsOfSkill(String skill) { return skill.equals("report") ? List.of(7L) : List.of(); }
         public List<Long> directApiIdsOfRoles(List<String> roles) { return allowed ? List.of(7L) : List.of(); }
     };
     private final ApiRegistry registry = new ApiRegistry() {
@@ -68,16 +67,19 @@ class EndpointDetailsControllerTest {
     }
 
     @Test
-    void 个人技能接口可发现且目录只显示当前可见技能的绑定() {
+    void 角色技能接口可发现且目录只显示当前可见技能的绑定() {
         allowed = false;
-        personalSkill = true;
+        roleSkillGranted = true;
         var controller = controller(ignored -> Map.of("doctor.list", metadata));
         @SuppressWarnings("unchecked") Map<String, Object> body =
                 (Map<String, Object>) controller.catalog(UserContext.of("alice")).getBody();
-        assertEquals(Map.of("personal", List.of("doctor.list")), body.get("skillEndpoints"));
+        assertEquals(Map.of("report", List.of("doctor.list")), body.get("skillEndpoints"));
+        @SuppressWarnings("unchecked") List<Map<String, Object>> endpoints = (List<Map<String, Object>>) body.get("endpoints");
+        assertEquals("doctor.list", endpoints.getFirst().get("endpointCode"));
+        assertFalse(endpoints.getFirst().containsKey("directCallable"));
         assertEquals(200, controller.resolve(UserContext.of("alice"),
                 new EndpointDetailsController.Request("doctor.list")).getStatusCode().value());
-        personalSkill = false;
+        roleSkillGranted = false;
         assertEquals(404, controller.resolve(UserContext.of("alice"),
                 new EndpointDetailsController.Request("doctor.list")).getStatusCode().value());
     }

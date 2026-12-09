@@ -1,7 +1,9 @@
 package com.djzy.assistant.common.permission;
 
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -9,7 +11,7 @@ import java.util.Set;
  *
  * <pre>
  * rolesOf(user)            → 角色集（多角色并存）
- * viewableSkills(user)     → role_skill[其角色] ∪ personal(owner=本人)
+ * viewableSkills(user)     → role_skill[其角色]
  * canTrigger(user, skill)  → 节点 B / E 的技能触发校验
  * runtimeApis(skill)       → skill_api(approved=true)
  * apiSet(user)             → Σ(各角色 role_skill → skill_api) ∪ role_api    ← 并集公式唯一实现
@@ -34,10 +36,7 @@ public final class AuthorizationService {
 
     /** 节点 A：该用户可见（即可执行）的技能。 */
     public Set<String> viewableSkills(String userId) {
-        List<String> roles = repository.roleIdsOf(userId);
-        Set<String> skills = new LinkedHashSet<>(repository.skillCodesOfRoles(roles));
-        skills.addAll(repository.personalSkillCodesOf(userId));
-        return Set.copyOf(skills);
+        return Set.copyOf(repository.skillCodesOfRoles(repository.roleIdsOf(userId)));
     }
 
     /** 节点 B / E：技能触发校验。 */
@@ -45,9 +44,7 @@ public final class AuthorizationService {
         if (skillCode == null || skillCode.isBlank()) {
             return false;
         }
-        List<String> roles = repository.roleIdsOf(userId);
-        return repository.skillCodesOfRoles(roles).contains(skillCode)
-                || repository.personalSkillCodesOf(userId).contains(skillCode);
+        return viewableSkills(userId).contains(skillCode);
     }
 
     /** 节点 C：技能执行器白名单（只暴露该技能自己声明且审核通过的接口）。 */
@@ -57,22 +54,26 @@ public final class AuthorizationService {
 
     /** 授权并集公式唯一实现（§4.6）：Σ(角色配置技能 → skill_api) ∪ 角色直配接口。 */
     public Set<Long> apiSet(String userId) {
+        return interfaceGrants(userId).apiIds();
+    }
+
+    /** 一次读取目录所需的接口授权并集及技能绑定。 */
+    public InterfaceGrants interfaceGrants(String userId) {
         List<String> roles = repository.roleIdsOf(userId);
-        Set<Long> apis = new LinkedHashSet<>();
+        Set<Long> apis = new LinkedHashSet<>(repository.directApiIdsOfRoles(roles));
+        Map<String, Set<Long>> skillApis = new LinkedHashMap<>();
         for (String skillCode : repository.skillCodesOfRoles(roles)) {
-            apis.addAll(repository.approvedApiIdsOfSkill(skillCode));
+            Set<Long> ids = runtimeApis(skillCode);
+            skillApis.put(skillCode, ids);
+            apis.addAll(ids);
         }
-        apis.addAll(repository.directApiIdsOfRoles(roles));
-        return Set.copyOf(apis);
+        return new InterfaceGrants(Set.copyOf(apis), Map.copyOf(skillApis));
     }
 
     /** 节点 E：网关单点判定（授权）。 */
     public ApiCallDecision decideApiCall(String userId, long apiId, String skillCode) {
-        List<String> roles = repository.roleIdsOf(userId);
         if (skillCode != null && !skillCode.isBlank()) {
-            boolean triggerable = repository.skillCodesOfRoles(roles).contains(skillCode)
-                    || repository.personalSkillCodesOf(userId).contains(skillCode);
-            if (!triggerable) {
+            if (!canTrigger(userId, skillCode)) {
                 return ApiCallDecision.deny("SKILL_NOT_TRIGGERABLE");
             }
             if (!repository.approvedApiIdsOfSkill(skillCode).contains(apiId)) {
@@ -90,4 +91,6 @@ public final class AuthorizationService {
     public boolean skillDeclaresApi(String skillCode, long apiId) {
         return skillCode != null && !skillCode.isBlank() && runtimeApis(skillCode).contains(apiId);
     }
+
+    public record InterfaceGrants(Set<Long> apiIds, Map<String, Set<Long>> skillApiIds) {}
 }

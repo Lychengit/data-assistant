@@ -16,12 +16,4 @@
      WHERE s.library_code=#{library} AND s.id=#{id} AND s.revision=#{revision} AND s.enabled=TRUE AND d.directory_relative_path IS NOT NULL AND d.deletion_state='active'
      ORDER BY d.directory_relative_path,d.created_at DESC,d.id DESC
   </select>
-  <select id="replacementMapping" resultType="int">
-    SELECT COUNT(*) FROM knowledge_directory_source s
-      JOIN knowledge_document d ON d.directory_source_id=s.id AND d.library_code=s.library_code AND d.directory_root_path=s.root_path
-      JOIN knowledge_document current_doc ON current_doc.document_group_id=d.document_group_id AND current_doc.library_code=d.library_code
-           AND current_doc.version_state='active' AND current_doc.deletion_state='active'
-     WHERE s.library_code=#{library} AND s.id=#{id} AND s.revision=#{revision} AND s.enabled=TRUE
-       AND d.directory_relative_path=#{relative} AND d.deletion_state='active' AND current_doc.id=#{documentId}
-  </select>
 </mapper>

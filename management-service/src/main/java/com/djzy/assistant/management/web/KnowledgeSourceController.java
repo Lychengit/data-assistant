@@ -23,7 +23,7 @@ public class KnowledgeSourceController {
     public KnowledgeSourceController(CurrentUserService users,KnowledgeDocumentService documents,KnowledgeSourceAccess access) {
         this.users=users;this.documents=documents;this.access=access;
     }
-    private KnowledgeDocumentService.Document checked(UUID id,String auth) {
+    private KnowledgeDocumentService.SourceFile checked(UUID id,String auth) {
         var user=users.requireUser(auth); var doc=documents.findById(id);
         if(doc==null || !access.allowed(user.userId(),doc.libraryCode())) throw new ForbiddenException();
         if(!"active".equals(doc.deletionState())) throw new SourceUnavailableException();

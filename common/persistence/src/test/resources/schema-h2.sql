@@ -23,8 +23,6 @@ CREATE TABLE sys_user_role (
 CREATE TABLE sys_skill (
     id         BIGINT PRIMARY KEY,
     skill_code VARCHAR(64) NOT NULL UNIQUE,
-    owner_type VARCHAR(16) NOT NULL DEFAULT 'platform',
-    owner_id   BIGINT,
     status     VARCHAR(16) NOT NULL DEFAULT 'active'
 );
 

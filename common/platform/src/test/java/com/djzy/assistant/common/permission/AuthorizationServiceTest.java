@@ -106,11 +106,6 @@ class AuthorizationServiceTest {
         }
 
         @Override
-        public List<String> personalSkillCodesOf(String userId) {
-            return List.of();
-        }
-
-        @Override
         public List<Long> approvedApiIdsOfSkill(String skillCode) {
             return approvedApis.getOrDefault(skillCode, List.of());
         }

@@ -39,7 +39,7 @@ public final class JdbcSkillRepository implements SkillRepository {
         if (count != null && count > 0) {
             jdbc.update("UPDATE sys_skill SET name=?, description=?, param_schema=?" + jsonCast + ", status='active', updated_at=? WHERE skill_code=?", name, description, schema, now, code);
         } else {
-            jdbc.update("INSERT INTO sys_skill (skill_code,name,description,owner_type,read_only,param_schema,status,created_at,updated_at) VALUES (?,?,?,'platform',TRUE,?" + jsonCast + ",'active',?,?)", code, name, description, schema, now, now);
+            jdbc.update("INSERT INTO sys_skill (skill_code,name,description,read_only,param_schema,status,created_at,updated_at) VALUES (?,?,?,TRUE,?" + jsonCast + ",'active',?,?)", code, name, description, schema, now, now);
         }
     }
     @Override public void replaceBoundEndpointCodes(String code, List<String> codes, String who, Instant time) {

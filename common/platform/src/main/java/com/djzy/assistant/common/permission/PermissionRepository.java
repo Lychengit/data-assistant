@@ -18,9 +18,6 @@ public interface PermissionRepository {
     /** {@code role_skill} 命中的技能（可见即可执行，§4.7）。 */
     List<String> skillCodesOfRoles(List<String> roleIds);
 
-    /** 本人 personal 技能（owner=本人）。 */
-    List<String> personalSkillCodesOf(String userId);
-
     /** {@code skill_api(approved=true)}：技能声明的、审核通过的接口（注册行 id）。 */
     List<Long> approvedApiIdsOfSkill(String skillCode);
 

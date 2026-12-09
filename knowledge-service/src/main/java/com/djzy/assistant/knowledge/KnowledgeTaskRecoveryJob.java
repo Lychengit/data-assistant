@@ -40,16 +40,24 @@ public class KnowledgeTaskRecoveryJob {
             UUID document=(UUID)row.get("document_id");
             String kind=(String)row.get("kind");
             String library=(String)row.get("library_code");
+            String reason=null;
             try {
                 switch(kind) {
-                    case "parse" -> verifyParse(id,execution,document,(String)row.get("parsed_key"));
+                    case "parse" -> reason=verifyParse(id,execution,document,(String)row.get("parsed_key"));
                     case "document_index" -> {
-                        var indexId=pageIndex.findCompletedDocument(library,document).path("indexId");
+                        String taskId=Boolean.TRUE.equals(row.get("page_task_scoped"))?Long.toString(id):null;
+                        var outcome=pageIndex.findCompletedDocument(library,document,taskId,(String)row.get("pageindex_id"));
+                        var indexId=outcome.path("indexId");
                         if(indexId.isTextual()) tasks.confirmDocumentIndex(id,execution,indexId.asText());
+                        else if("missing".equals(outcome.path("status").asText()))
+                            tasks.retryMissingPageIndex(id,execution);
                     }
+                    case KnowledgeTasks.PAGE_DUPLICATE_CLEANUP -> tasks.retryPageCleanup(id,execution);
+                    case KnowledgeTasks.DELETE_DOCUMENT, KnowledgeTasks.REPROCESS_DOCUMENT ->
+                            mapper.retryMaintenanceBetweenSteps(id,execution);
                     case "relation_index" -> {
                         var status=relation.documentStatus(library,document);
-                        if("found".equals(status.path("status").asText()) && "processed".equals(status.path("documentStatus").asText()))
+                        if(LightRagClient.isProcessed(status))
                             tasks.confirmRelation(id,execution,"indexed");
                     }
                     default -> throw new IllegalStateException("无法核实的任务类型");
@@ -57,21 +65,30 @@ public class KnowledgeTaskRecoveryJob {
             } catch(RuntimeException e) {
                 log.warn("任务状态暂不可核实 kind={} documentId={} type={}",kind,document,e.getClass().getSimpleName());
             } finally {
-                mapper.touchUncertain(id,execution);
+                mapper.touchUncertain(id,execution,reason);
             }
         }
     }
 
-    private void verifyParse(long id,UUID execution,UUID document,String key) {
+    private String verifyParse(long id,UUID execution,UUID document,String key) {
         if(key==null) {
             tasks.retryParseWithoutTarget(id,execution);
-            return;
+            return null;
         }
         String prefix="knowledge-parsed/"+document+"/";
         if(!key.startsWith(prefix) || !key.substring(prefix.length()).matches("[0-9a-f-]{36}\\.json"))
             throw new IllegalStateException("解析产物路径与任务不匹配");
-        // Both the filesystem and S3 implementations publish an immutable
-        // target only after the entire parsed output has been written.
-        if(storage.exists(key)) tasks.confirmParse(id,execution,key);
+        boolean exists;
+        try {
+            // S3 HEAD may return 404 for either a missing key or a missing bucket.
+            // A successful prefix listing distinguishes absence from a storage error.
+            exists=storage.exists(key) || storage.list(key).contains(key);
+        } catch(RuntimeException e) {
+            log.warn("解析产物暂不可查询 documentId={} type={}",document,e.getClass().getSimpleName());
+            return "解析产物暂不可查询，等待对象存储恢复";
+        }
+        if(exists) tasks.confirmParse(id,execution,key);
+        else tasks.confirmMissingParseObject(id,execution,key);
+        return null;
     }
 }

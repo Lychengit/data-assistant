@@ -36,8 +36,28 @@ public class RelationIndexing {
     public void processNext() {
         tasks.enqueuePendingRelationIndex();
         var task=tasks.claim("relation_index",workerId);
-        if(task==null) return;
-        try (var ignored=heartbeat.watch(task)) { process(task); }
+        if(task!=null) {
+            try (var ignored=heartbeat.watch(task)) { process(task); }
+        }
+        recoverNext();
+    }
+
+    private void recoverNext() {
+        var row=taskMapper.takeRelationRecoveryCandidate();
+        if(row==null) return;
+        long id=((Number)row.get("id")).longValue();
+        UUID reconciliationId=(UUID)row.get("execution_id");
+        UUID document=(UUID)row.get("document_id");
+        try {
+            var result=client.recoverDocument((String)row.get("library_code"),document);
+            if(LightRagClient.isProcessed(result)) {
+                tasks.confirmRelation(id,reconciliationId,"indexed");
+            } else if(LightRagClient.isFailedAndCleaned(result)) {
+                tasks.confirmRelationFailed(id,reconciliationId,"关系索引建立失败，请检查模型服务后重试");
+            }
+        } catch(RuntimeException e) {
+            log.warn("关系索引恢复结果待核实 documentId={} type={}",document,e.getClass().getSimpleName());
+        }
     }
 
     private void process(KnowledgeTasks.Claimed task) {

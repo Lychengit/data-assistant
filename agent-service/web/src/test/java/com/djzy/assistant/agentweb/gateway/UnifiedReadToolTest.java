@@ -31,8 +31,8 @@ class UnifiedReadToolTest {
     private volatile int callStatus = 200;
     private volatile String skillDirectory = "{\"skills\":[]}";
     private volatile String directory = "{\"skills\":[\"doctor_skill\"],\"endpoints\":["
-            + "{\"endpointCode\":\"doctor.list\",\"name\":\"医生名单\",\"summary\":\"查询名单\",\"write\":false,\"directCallable\":true},"
-            + "{\"endpointCode\":\"doctor.upload\",\"name\":\"上传\",\"summary\":\"上传文件\",\"write\":true,\"directCallable\":true}],"
+            + "{\"endpointCode\":\"doctor.list\",\"name\":\"医生名单\",\"summary\":\"查询名单\",\"write\":false},"
+            + "{\"endpointCode\":\"doctor.upload\",\"name\":\"上传\",\"summary\":\"上传文件\",\"write\":true}],"
             + "\"skillEndpoints\":{\"doctor_skill\":[\"doctor.list\"]}}";
     private volatile String response = "{\"httpPath\":\"/doctor/list\",\"rows\":[{\"id\":1}],"
             + "\"provenance\":{\"service\":\"interface-doctor\",\"httpPath\":\"/doctor/list\",\"basis\":\"口径\"}}";

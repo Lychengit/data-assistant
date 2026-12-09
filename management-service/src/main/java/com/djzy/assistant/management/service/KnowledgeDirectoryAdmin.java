@@ -59,10 +59,6 @@ public class KnowledgeDirectoryAdmin {
         result.sort(java.util.Comparator.comparing(Entry::relativePath));
         return result;
     }
-    public void requireReplacementMapping(String library,UUID id,long revision,String relative,UUID documentId) {
-        if(relative==null || relative.isBlank() || documentId==null || sources.replacementMapping(library,id,revision,relative,documentId)<1)
-            throw new DirectorySourceException("资料与目录文件的对应关系已变化，请重新扫描");
-    }
     private void validate(Input input) {
         if(input==null || input.name()==null || input.name().isBlank() || input.name().trim().length()>128 || input.rootPath()==null || input.rootPath().isBlank())
             throw new IllegalArgumentException("请填写来源名称和知识库服务可访问的目录");

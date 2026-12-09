@@ -36,15 +36,6 @@ public final class JdbcPermissionRepository implements PermissionRepository {
                AND r.role_code IN (
             """;
 
-    private static final String PERSONAL_SKILLS = """
-            SELECT DISTINCT s.skill_code
-              FROM sys_skill s
-              JOIN sys_user u ON u.id = s.owner_id
-             WHERE s.owner_type = 'personal' AND s.status = 'active' AND u.username = ?
-               AND EXISTS (SELECT 1 FROM skill_definition_published p WHERE p.skill_code = s.skill_code)
-             ORDER BY s.skill_code
-            """;
-
     private static final String APPROVED_APIS_OF_SKILL = """
             SELECT DISTINCT a.id
               FROM skill_api sa
@@ -88,14 +79,6 @@ public final class JdbcPermissionRepository implements PermissionRepository {
         }
         String sql = SKILLS_OF_ROLES_PREFIX + placeholders(roleIds.size()) + ") ORDER BY s.skill_code";
         return jdbc.queryForList(sql, String.class, roleIds.toArray());
-    }
-
-    @Override
-    public List<String> personalSkillCodesOf(String userId) {
-        if (isBlank(userId)) {
-            return List.of();
-        }
-        return jdbc.queryForList(PERSONAL_SKILLS, String.class, userId);
     }
 
     @Override

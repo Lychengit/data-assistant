@@ -11,8 +11,10 @@ services:
       - xxl_mysql:/var/lib/mysql
       - ./tables_xxl_job.sql:/docker-entrypoint-initdb.d/tables_xxl_job.sql:ro
       - ./update-admin-password.sh:/docker-entrypoint-initdb.d/update-admin-password.sh:ro
+      - ./document-maintenance-job.sql:/docker-entrypoint-initdb.d/zy-document-maintenance-job.sql:ro
+      - ./pageindex-cleanup-job.sql:/docker-entrypoint-initdb.d/zz-pageindex-cleanup-job.sql:ro
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      test: ["CMD", "mysqladmin", "ping", "--protocol=TCP", "-h", "127.0.0.1"]
       interval: 5s
       timeout: 10s
       retries: 30

@@ -56,8 +56,6 @@ public final class GatewayToolPlane implements ToolPlane {
         Set<String> visibleSkills = skills.stream().map(SkillSummary::code).collect(java.util.stream.Collectors.toSet());
         List<Summary> entries = summaries(directory.get("endpoints")).stream()
                 .filter(entry -> !unavailable.containsKey(entry.code()))
-                .filter(entry -> !Boolean.FALSE.equals(entry.directCallable())
-                        || bindings.getOrDefault(entry.code(), List.of()).stream().anyMatch(visibleSkills::contains))
                 .toList();
         if (!skills.isEmpty()) {
             var skillCode = Map.of("type", "string", "enum", skills.stream().map(SkillSummary::code).toList(),
@@ -87,10 +85,10 @@ public final class GatewayToolPlane implements ToolPlane {
         Set<String> policies = entries.stream().map(item -> EndpointToolPolicy.tag(item.code(), item.write()))
                 .collect(java.util.stream.Collectors.toUnmodifiableSet());
         var call = new ToolSpec(CALL_TOOL, "调用数据接口。先用 interface_details 了解参数，可用接口："
-                + choices + "。通过技能调用时填写对应 skillCode，执行权限以网关校验为准",
+                + choices + "。目录中的接口均可直接调用。按技能步骤调用时可填写对应 skillCode，执行权限由网关核验",
                 Map.of("type", "object", "properties", Map.of("endpointCode", code,
                                 "args", Map.of("type", "object", "additionalProperties", true),
-                                "skillCode", Map.of("type", "string", "description", "按所选接口的说明填写技能编码；可直接调用的接口可省略")),
+                                "skillCode", Map.of("type", "string", "description", "可选。使用技能步骤时填写该接口关联的技能编码")),
                         "required", List.of("endpointCode", "args"), "additionalProperties", false),
                 entries.stream().anyMatch(Summary::write) ? SideEffect.WRITE : SideEffect.READ, ToolCategory.IFACE, policies);
         tools.add(details);
@@ -124,14 +122,12 @@ public final class GatewayToolPlane implements ToolPlane {
                     || !code.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}") || !seen.add(code)
                     || !(item.get("name") instanceof String name) || name.isBlank()
                     || !(item.get("summary") instanceof String summary)) throw ApiException.unavailable();
-            Object direct = item.get("directCallable");
-            if (direct != null && !(direct instanceof Boolean)) throw ApiException.unavailable();
-            result.add(new Summary(code, name, summary, write, (Boolean) direct));
+            result.add(new Summary(code, name, summary, write));
         }
         return List.copyOf(result);
     }
 
-    private record Summary(String code, String name, String summary, boolean write, Boolean directCallable) {}
+    private record Summary(String code, String name, String summary, boolean write) {}
 
     private record SkillSummary(String code, String name, String description, List<String> whenToUse, List<String> whenNotToUse, boolean hasAttachment) {}
 
@@ -177,12 +173,7 @@ public final class GatewayToolPlane implements ToolPlane {
         String label = entry.code() + "：" + entry.name() + "：" + entry.summary();
         List<String> skills = bindings.getOrDefault(entry.code(), List.of()).stream()
                 .filter(visibleSkills::contains).distinct().sorted().toList();
-        if (entry.directCallable() == null) {
-            return skills.isEmpty() ? label : label + "（可选技能：" + String.join("、", skills) + "）";
-        }
-        if (!entry.directCallable()) return label + "（须填写 skillCode，可选 " + String.join("、", skills) + "）";
-        return label + (skills.isEmpty() ? "（可直接调用）"
-                : "（可直接调用，也可随技能调用：" + String.join("、", skills) + "）");
+        return skills.isEmpty() ? label : label + "（关联技能：" + String.join("、", skills) + "）";
     }
 
     private static Map<String, String> unavailableEndpoints(Object value) {

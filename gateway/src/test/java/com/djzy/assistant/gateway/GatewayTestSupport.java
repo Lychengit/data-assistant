@@ -377,11 +377,6 @@ public final class GatewayTestSupport {
             }
 
             @Override
-            public List<String> personalSkillCodesOf(String userId) {
-                return List.of();
-            }
-
-            @Override
             public List<Long> approvedApiIdsOfSkill(String skillCode) {
                 return List.copyOf(apisBySkill.getOrDefault(skillCode, Set.of()));
             }

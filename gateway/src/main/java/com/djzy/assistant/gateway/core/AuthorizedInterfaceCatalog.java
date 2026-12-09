@@ -6,7 +6,6 @@ import com.djzy.assistant.common.permission.AuthorizationService;
 import com.djzy.assistant.common.web.auth.UserContext;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -34,15 +33,8 @@ public final class AuthorizedInterfaceCatalog {
     }
 
     public Catalog accessible(UserContext user) {
-        Set<Long> directIds = authorization.apiSet(user.userId());
-        Set<String> skills = authorization.viewableSkills(user.userId());
-        Map<String, Set<Long>> skillGrants = new LinkedHashMap<>();
-        var visibleIds = new LinkedHashSet<>(directIds);
-        for (String skill : skills) {
-            Set<Long> ids = authorization.runtimeApis(skill);
-            skillGrants.put(skill, ids);
-            visibleIds.addAll(ids);
-        }
+        var grants = authorization.interfaceGrants(user.userId());
+        Set<Long> visibleIds = grants.apiIds();
         Map<String, List<ApiDescriptor>> byService = new LinkedHashMap<>();
         for (ApiDescriptor api : registry.findByIds(visibleIds)) {
             if (api.enabled() && api.endpointCode() != null && visibleIds.contains(api.id())) {
@@ -50,7 +42,7 @@ public final class AuthorizedInterfaceCatalog {
             }
         }
 
-        List<Entry> entries = new ArrayList<>();
+        List<InterfaceMetadata> entries = new ArrayList<>();
         List<UnavailableEndpoint> unavailable = new ArrayList<>();
         Map<Long, String> availableCodes = new LinkedHashMap<>();
         Map<String, CompletableFuture<Map<ApiDescriptor, InterfaceMetadata>>> reads = new LinkedHashMap<>();
@@ -65,14 +57,14 @@ public final class AuthorizedInterfaceCatalog {
                 continue;
             }
             verified.forEach((api, item) -> {
-                entries.add(new Entry(item, directIds.contains(api.id())));
+                entries.add(item);
                 availableCodes.put(api.id(), item.code());
             });
         }
         Map<String, List<String>> bindings = new LinkedHashMap<>();
-        skillGrants.forEach((skill, ids) -> bindings.put(skill, ids.stream().filter(availableCodes::containsKey)
+        grants.skillApiIds().forEach((skill, ids) -> bindings.put(skill, ids.stream().filter(availableCodes::containsKey)
                 .map(availableCodes::get).sorted().toList()));
-        return new Catalog(skills, List.copyOf(entries), Map.copyOf(bindings), List.copyOf(unavailable));
+        return new Catalog(grants.skillApiIds().keySet(), List.copyOf(entries), Map.copyOf(bindings), List.copyOf(unavailable));
     }
 
     private Map<ApiDescriptor, InterfaceMetadata> serviceMetadata(List<ApiDescriptor> apis) {
@@ -100,7 +92,7 @@ public final class AuthorizedInterfaceCatalog {
     public InterfaceMetadata findAccessible(UserContext user, String endpointCode) {
         ApiDescriptor api = registry.findByCode(endpointCode).orElse(null);
         if (api == null || !api.enabled()) return null;
-        if (!accessibleIds(user).contains(api.id())) return null;
+        if (!authorization.apiSet(user.userId()).contains(api.id())) return null;
         return metadataFor(api, catalogs.snapshot(api));
     }
 
@@ -111,16 +103,7 @@ public final class AuthorizedInterfaceCatalog {
         return item;
     }
 
-    private Set<Long> accessibleIds(UserContext user) {
-        var ids = new LinkedHashSet<>(authorization.apiSet(user.userId()));
-        for (String skill : authorization.viewableSkills(user.userId())) {
-            ids.addAll(authorization.runtimeApis(skill));
-        }
-        return ids;
-    }
-
-    public record Entry(InterfaceMetadata metadata, boolean directCallable) {}
     public record UnavailableEndpoint(String endpointCode, String name) {}
-    public record Catalog(Set<String> skills, List<Entry> endpoints, Map<String, List<String>> skillEndpoints,
+    public record Catalog(Set<String> skills, List<InterfaceMetadata> endpoints, Map<String, List<String>> skillEndpoints,
                           List<UnavailableEndpoint> unavailableEndpoints) {}
 }

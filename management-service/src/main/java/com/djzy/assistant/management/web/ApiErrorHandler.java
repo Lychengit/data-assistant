@@ -52,6 +52,13 @@ public class ApiErrorHandler {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", e.getMessage()));
     }
 
+    @ExceptionHandler(com.djzy.assistant.management.service.KnowledgeDocumentService.RegistrationUnknown.class)
+    public ResponseEntity<Map<String, String>> registrationUnknown(
+            com.djzy.assistant.management.service.KnowledgeDocumentService.RegistrationUnknown e) {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .body(Map.of("error", e.getMessage(), "documentId", e.documentId().toString()));
+    }
+
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<Map<String, String>> badRequest(IllegalArgumentException e) {
         log.warn("请求不合法：{}", e.getMessage());

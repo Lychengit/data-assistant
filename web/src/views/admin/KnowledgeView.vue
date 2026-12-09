@@ -19,12 +19,15 @@ interface DocumentTask { document_id: string; kind: string; state: string }
 const documentTasks = ref<DocumentTask[]>([]);
 function taskLabel(doc: DocumentItem) {
   const tasks=documentTasks.value.filter(task=>task.document_id===doc.id);
-  if(tasks.some(task=>task.state==='reconcile')) return '处理结果待核实';
-  if(tasks.some(task=>task.state==='running')) return '处理中';
-  return tasks.length ? '等待处理' : '';
+  const task=tasks.find(task=>task.state==='reconcile') ?? tasks.find(task=>task.state==='running') ?? tasks[0];
+  if(!task) return '';
+  const action=task.kind==='delete_document' ? '删除' : task.kind==='reprocess_document' ? '重建' : '处理';
+  if(task.state==='reconcile') return `${action}结果待核实`;
+  return task.state==='running' ? `${action}中` : `等待${action}`;
 }
 function groupBusy(doc: DocumentItem) {
-  return documents.value.some(item=>item.documentGroupId===doc.documentGroupId && !!taskLabel(item));
+  return documents.value.some(item=>item.documentGroupId===doc.documentGroupId
+    && (!!taskLabel(item) || item.reprocessState==='preparing'));
 }
 const documentQuery = ref("");
 const documentFilter = ref("all");
@@ -46,9 +49,18 @@ function supportsIndex(fileName: string) {
 function ready(doc: DocumentItem) {
   const config = library.value;
   return config?.enabled && supportsIndex(doc.fileName)
+    && doc.deletionState === "active" && doc.reprocessState === "idle"
     && (config.relationEnabled || config.documentEnabled)
     && (!config.relationEnabled || doc.relationStatus === "indexed")
     && (!config.documentEnabled || doc.documentIndexStatus === "indexed");
+}
+function documentNote(doc: DocumentItem) {
+  const task = taskLabel(doc);
+  if (task) return task;
+  if (doc.deletionState !== "active") return doc.deletionFailureReason || "删除结果待核实";
+  if (doc.reprocessState !== "idle") return doc.reprocessFailureReason || "重建结果待核实";
+  return doc.failureReason || doc.relationFailureReason || doc.documentIndexFailureReason
+    || (doc.status === "stored" && !supportsIndex(doc.fileName) ? "该格式处理尚未接入" : "");
 }
 const visibleDocuments = computed(() => {
   const query = documentQuery.value.trim().toLocaleLowerCase();
@@ -141,10 +153,10 @@ async function replaceDirectoryFile(entry: DirectoryEntry) {
   if(busy.value || sourceDirty.value || scanRevision.value===null || !entry.documentId || !sourceId.value) return;
   busy.value=true; message.value="";
   try {
-    const result=await request<{document:DocumentItem;activationChecked:boolean}>(`/v1/admin/knowledge/${encodeURIComponent(selectedLibrary.value)}/sources/${encodeURIComponent(sourceId.value)}/replace`,
+    const result=await request<{document:DocumentItem}>(`/v1/admin/knowledge/${encodeURIComponent(selectedLibrary.value)}/sources/${encodeURIComponent(sourceId.value)}/replace`,
       {method:"POST",body:{relativePath:entry.relativePath,revision:scanRevision.value,documentId:entry.documentId}});
     entry.state='pending'; detailId.value=result.document.id; await refreshDocuments();
-    message.value=result.activationChecked ? "新版本已保存，处理完成后切换" : "新版本已保存，版本切换检查暂不可用，请稍后重试";
+    message.value=result.document.versionState === "active" ? "已切换到新版本" : "新版本已保存，处理完成后切换";
   } catch(e) { message.value=e instanceof Error ? e.message : "目录文件替换失败"; }
   finally { busy.value=false; }
 }
@@ -179,7 +191,7 @@ async function deleteDocument(doc: DocumentItem) {
   deletingId.value=doc.id; message.value="";
   try {
     await request(`/v1/admin/knowledge/${encodeURIComponent(code)}/documents/${encodeURIComponent(doc.id)}${wholeDocument ? '' : '/version'}`,{method:"DELETE"});
-    message.value="资料已删除";
+    message.value="已提交删除，完成后资料将从列表移除";
   } catch(e) { message.value=e instanceof Error ? e.message : "删除未完成，请查看状态后重试"; }
   finally { deletingId.value=null; await refreshDocuments(); }
 }
@@ -189,9 +201,9 @@ async function replaceDocument(doc: DocumentItem) {
   const data=new FormData(); data.append("file",replacementFile.value);
   busy.value=true; message.value="";
   try {
-    const result=await request<{ document: DocumentItem; activationChecked: boolean }>(`/v1/admin/knowledge/${encodeURIComponent(code)}/documents/${encodeURIComponent(doc.id)}/replace`,{method:"POST",body:data});
+    const result=await request<{document: DocumentItem}>(`/v1/admin/knowledge/${encodeURIComponent(code)}/documents/${encodeURIComponent(doc.id)}/replace`,{method:"POST",body:data});
     replacementFile.value=null; await refreshDocuments(); detailId.value=result.document.id;
-    message.value=result.activationChecked ? "新版本已保存，处理完成后切换" : "新版本已保存，版本切换检查暂不可用，请稍后重试";
+    message.value=result.document.versionState === "active" ? "已切换到新版本" : "新版本已保存，处理完成后切换";
   } catch(e) { message.value=e instanceof Error ? e.message : "替换失败"; }
   finally { busy.value=false; }
 }
@@ -313,7 +325,24 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer); });
         <label>状态 <select v-model="documentFilter"><option value="all">全部</option><option value="failed">包含失败</option><option value="indexed">有已建立索引</option><option value="unindexed">尚无已建立索引</option></select></label>
       </div>
       <table v-if="selectedLibrary"><thead><tr><th>文件名</th><th>大小</th><th>解析状态</th><th>关系索引</th><th>文档索引</th><th>说明</th><th>操作</th></tr></thead>
-        <tbody><tr v-for="doc in visibleDocuments" :key="doc.id"><td>{{ doc.fileName }}（版本 {{ doc.versionNo }}：{{ doc.versionState === 'active' ? '当前' : doc.versionState === 'staged' ? '待切换' : '历史' }}）</td><td>{{ doc.sizeBytes }} 字节</td><td>{{ doc.status === "parsed" ? "结构已解析" : doc.status === "failed" ? "解析失败" : "已保存" }}</td><td>{{ doc.relationStatus === "indexed" ? "已建立" : doc.relationStatus === "duplicate" ? "文本重复，未建立索引" : doc.relationStatus === "failed" ? "索引失败" : "未建立" }}</td><td>{{ doc.documentIndexStatus === 'indexed' ? '已建立' : doc.documentIndexStatus === 'failed' ? '索引失败' : '未建立' }}</td><td>{{ doc.deletionState !== 'active' ? (doc.deletionFailureReason || '删除处理中') : (taskLabel(doc) || doc.failureReason || doc.relationFailureReason || doc.documentIndexFailureReason || (doc.status === "stored" && !supportsIndex(doc.fileName) ? "该格式处理尚未接入" : "")) }}</td><td><button type="button" @click="detailId=doc.id">详情</button><button v-if="doc.deletionState === 'active' && doc.reprocessState === 'idle' && doc.versionState !== 'historical' && doc.status === 'failed'" type="button" @click="retryDocument(doc.id)">重试解析</button><button v-if="doc.deletionState === 'active' && doc.reprocessState === 'idle' && doc.versionState !== 'historical' && library?.relationEnabled && (doc.relationStatus === 'failed' || doc.relationStatus === 'duplicate')" type="button" @click="retryRelationIndex(doc.id)">{{ doc.relationStatus === 'duplicate' ? '建立关系索引' : '重试关系索引' }}</button><button v-if="doc.deletionState === 'active' && doc.reprocessState === 'idle' && doc.versionState !== 'historical' && library?.documentEnabled && doc.documentIndexStatus === 'failed'" type="button" @click="retryDocumentIndex(doc.id)">重试文档索引</button></td></tr></tbody>
+        <tbody>
+          <tr v-for="doc in visibleDocuments" :key="doc.id">
+            <td>{{ doc.fileName }}（版本 {{ doc.versionNo }}：{{ doc.versionState === 'active' ? '当前' : doc.versionState === 'staged' ? '待切换' : '历史' }}）</td>
+            <td>{{ doc.sizeBytes }} 字节</td>
+            <td>{{ doc.status === 'parsed' ? '结构已解析' : doc.status === 'failed' ? '解析失败' : '已保存' }}</td>
+            <td>{{ indexLabel(doc.relationStatus) }}</td>
+            <td>{{ indexLabel(doc.documentIndexStatus) }}</td>
+            <td>{{ documentNote(doc) }}</td>
+            <td>
+              <button type="button" @click="detailId=doc.id">详情</button>
+              <template v-if="doc.deletionState === 'active' && doc.reprocessState === 'idle' && doc.versionState !== 'historical' && !taskLabel(doc)">
+                <button v-if="doc.status === 'failed'" type="button" @click="retryDocument(doc.id)">重试解析</button>
+                <button v-if="library?.relationEnabled && (doc.relationStatus === 'failed' || doc.relationStatus === 'duplicate')" type="button" @click="retryRelationIndex(doc.id)">{{ doc.relationStatus === 'duplicate' ? '建立关系索引' : '重试关系索引' }}</button>
+                <button v-if="library?.documentEnabled && doc.documentIndexStatus === 'failed'" type="button" @click="retryDocumentIndex(doc.id)">重试文档索引</button>
+              </template>
+            </td>
+          </tr>
+        </tbody>
       </table>
       <p v-if="selectedLibrary && !visibleDocuments.length" class="muted">没有符合条件的资料</p>
       <div v-if="selectedDocument" class="card">
@@ -333,8 +362,10 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer); });
         <p>文档索引：{{ indexLabel(selectedDocument.documentIndexStatus) }}<span v-if="selectedDocument.documentIndexFailureReason">（{{ selectedDocument.documentIndexFailureReason }}）</span></p>
         <p v-if="taskLabel(selectedDocument)">当前任务：{{ taskLabel(selectedDocument) }}</p>
         <p v-if="groupBusy(selectedDocument)">资料处理中或结果待核实，相关操作暂不可用。</p>
-        <p v-if="selectedDocument.reprocessState !== 'idle'">重新处理：{{ selectedDocument.reprocessState === 'failed' ? '准备失败，可重试' : '准备中；如服务中断可重试' }}<span v-if="selectedDocument.reprocessFailureReason">（{{ selectedDocument.reprocessFailureReason }}）</span></p>
-        <p v-if="selectedDocument.deletionState !== 'active'">删除状态：{{ selectedDocument.deletionState === 'failed' ? '删除失败，可重试' : '删除中；如服务中断可重试' }}<span v-if="selectedDocument.deletionFailureReason">（{{ selectedDocument.deletionFailureReason }}）</span></p>
+        <p v-if="selectedDocument.reprocessState === 'failed'">重建失败，可重试<span v-if="selectedDocument.reprocessFailureReason">（{{ selectedDocument.reprocessFailureReason }}）</span></p>
+        <p v-else-if="selectedDocument.reprocessState === 'preparing' && !taskLabel(selectedDocument)">重建结果待核实</p>
+        <p v-if="selectedDocument.deletionState === 'failed'">删除失败，可重试<span v-if="selectedDocument.deletionFailureReason">（{{ selectedDocument.deletionFailureReason }}）</span></p>
+        <p v-else-if="selectedDocument.deletionState === 'deleting' && !taskLabel(selectedDocument)">删除结果待核实</p>
         <button v-if="selectedDocument.deletionState === 'active'" type="button" @click="downloadDocument(selectedDocument)">下载原文件</button>
         <template v-if="selectedDocument.deletionState === 'active' && selectedDocument.versionState === 'active' && selectedDocument.reprocessState === 'idle'">
           <input type="file" @change="replacementFile=($event.target as HTMLInputElement).files?.[0] ?? null" />
@@ -343,9 +374,9 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer); });
           <button v-if="library?.relationEnabled && supportsIndex(selectedDocument.fileName) && (!/\.xmind$/i.test(selectedDocument.fileName) || selectedDocument.status === 'parsed')" type="button" :disabled="processingId === selectedDocument.id || !!taskLabel(selectedDocument)" @click="reprocessDocument(selectedDocument,'relation')">重建关系索引</button>
           <button v-if="library?.documentEnabled && supportsIndex(selectedDocument.fileName) && (!/\.xmind$/i.test(selectedDocument.fileName) || selectedDocument.status === 'parsed')" type="button" :disabled="processingId === selectedDocument.id || !!taskLabel(selectedDocument)" @click="reprocessDocument(selectedDocument,'document')">重建文档索引</button>
         </template>
-        <button v-if="selectedDocument.deletionState === 'active' && selectedDocument.reprocessState !== 'idle' && selectedDocument.reprocessKind" type="button" :disabled="processingId === selectedDocument.id || !!taskLabel(selectedDocument)" @click="reprocessDocument(selectedDocument,selectedDocument.reprocessKind)">重试重新处理</button>
+        <button v-if="selectedDocument.deletionState === 'active' && selectedDocument.reprocessState === 'failed' && selectedDocument.reprocessKind" type="button" :disabled="processingId === selectedDocument.id || !!taskLabel(selectedDocument)" @click="reprocessDocument(selectedDocument,selectedDocument.reprocessKind)">重试重新处理</button>
         <button v-if="selectedDocument.deletionState === 'active' && selectedDocument.versionState === 'staged'" type="button" @click="activateVersion(selectedDocument)">检查是否可以切换</button>
-        <button type="button" :disabled="deletingId === selectedDocument.id || (selectedDocument.versionState === 'active' ? groupBusy(selectedDocument) : !!taskLabel(selectedDocument))" @click="deleteDocument(selectedDocument)">{{ selectedDocument.deletionState !== 'active' ? '重试删除' : selectedDocument.versionState === 'active' ? '删除资料及全部版本' : '删除此版本' }}</button>
+        <button type="button" :disabled="deletingId === selectedDocument.id || selectedDocument.reprocessState === 'preparing' || (selectedDocument.versionState === 'active' ? groupBusy(selectedDocument) : !!taskLabel(selectedDocument))" @click="deleteDocument(selectedDocument)">{{ selectedDocument.deletionState === 'failed' ? '重试删除' : selectedDocument.versionState === 'active' ? '删除资料及全部版本' : '删除此版本' }}</button>
         <button type="button" @click="detailId=null">关闭</button>
       </div>
     </div>

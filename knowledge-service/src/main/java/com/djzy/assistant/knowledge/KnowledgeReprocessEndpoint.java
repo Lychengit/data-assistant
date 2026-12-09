@@ -13,7 +13,7 @@ import org.springframework.context.annotation.Configuration;
 
 @Configuration
 public class KnowledgeReprocessEndpoint {
-    public record ReprocessRequest(String library,UUID documentId,String kind) {}
+    public record ReprocessRequest(String library,UUID documentId,String kind,String userId) {}
     @Bean ServletRegistrationBean<HttpServlet> documentReprocessServlet(KnowledgeReprocess reprocess,ObjectMapper mapper) {
         return new ServletRegistrationBean<>(new HttpServlet() {
             @Override protected void doPost(HttpServletRequest request,HttpServletResponse response) throws IOException {
@@ -22,10 +22,11 @@ public class KnowledgeReprocessEndpoint {
                 catch(IOException e) { response.sendError(400); return; }
                 if(body==null || body.library()==null || body.documentId()==null || body.kind()==null) { response.sendError(400); return; }
                 try {
-                    reprocess.prepare(body.library(),body.documentId(),body.kind());
+                    reprocess.submit(body.library(),body.documentId(),body.kind(),body.userId());
+                    response.setStatus(202);
                     response.setContentType("application/json");
                     mapper.writeValue(response.getOutputStream(),Map.of("status","accepted"));
-                } catch(KnowledgeReprocess.Busy e) { response.sendError(409); }
+                } catch(KnowledgeDocuments.Conflict e) { response.sendError(409); }
                 catch(IllegalArgumentException e) { response.sendError(400); }
                 catch(Exception e) { response.sendError(500); }
             }

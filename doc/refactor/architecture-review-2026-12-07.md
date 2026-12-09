@@ -23,6 +23,8 @@
 
 ### 发现 2 · 中优先级：模型得到的选项与真正可直调的选项不完全一致
 
+> 此条记录审查时的个人技能路径。当前授权规则和处理结果见 [T1-37](TASKS.md#t1-37-技能授权统一走角色)。
+
 目录会把个人技能绑定的接口合并到总接口列表，调用工具把所有接口编码都列为可选项，`skillCode` 是可选参数。一个仅通过个人技能获得的接口，模型按目录直接选择后会被网关正确拒绝。现有工具说明列出技能与接口绑定，但没有直接标出“此用户只能通过该技能调用”。建议让目录用同一次授权计算给出直调资格或可用技能上下文，保留其他接口直调。这个改动解决模型误选，也可去掉目录组装过程中对角色、技能和已批准接口的重复查询。[目录构建](../../gateway/src/main/java/com/djzy/assistant/gateway/core/AuthorizedInterfaceCatalog.java) · [调用判定](../../common/platform/src/main/java/com/djzy/assistant/common/permission/AuthorizationService.java)
 
 接口摘要原有适用和不适用场景，Agent 构造接口候选时主要保留编码、名称、简介和读写属性。编码和简介又出现在工具描述、枚举及轮次提示中。建议先去掉重复表达，保留能区分相似接口的短场景，完整契约继续按编码读取。共用系统提示保留授权、证据和外部文本规则，具体业务示例尽量归相应技能。验收用两个用途相近的接口，分别观察首选命中和每轮目录 token。[Agent 工具目录](../../agent-service/web/src/main/java/com/djzy/assistant/agentweb/gateway/GatewayToolPlane.java) · [系统提示](../../agent-service/web/src/main/java/com/djzy/assistant/agentweb/prompt/SystemPromptComposer.java)

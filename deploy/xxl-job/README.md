@@ -6,10 +6,52 @@
 
 知识库执行器使用 `KNOWLEDGE_JOBS_ENABLED=true` 开启，并提供 `KNOWLEDGE_JOBS_ADMIN_ADDRESS`、`KNOWLEDGE_JOBS_ACCESS_TOKEN`。`KNOWLEDGE_JOBS_EXECUTOR_ADDRESS` 必须配置成调度中心可访问的执行器地址；多个执行器需分别配置不同的可达地址和端口。执行器令牌需与调度中心该执行器组配置的令牌相同。
 
-初始化时注册六个分片广播任务：`knowledgeXmindParse`（解析）、`knowledgeRelationIndex`（关系索引）、`knowledgeDocumentIndex`（文档索引）、`knowledgeTaskRecoveryScan`（核实失联任务）、`knowledgeHistoricalRelationCleanup` 和 `knowledgeHistoricalDocumentCleanup`（历史索引清理）。解析和索引每次执行最多领取一份资料任务；多节点的互斥依靠业务 PostgreSQL 中的任务状态与锁，不依赖分片参数保证。清理任务失败状态保存在业务 PostgreSQL 中，过一分钟后才可再次处理。失联扫描将任务转为待核实，并检查组件状态或对象存储。已完成的结果直接登记。XMind 解析尚未登记产物路径时可以重新入队。仍无法确认结果的任务保持待核实。
+初始化时注册八个分片广播任务，包括解析、关系索引、文档索引、失联核实、历史关系索引清理、历史文档索引清理、重复文档索引清理和资料删除及重建。解析、索引及资料维护每次最多领取一份资料任务。多节点同资料互斥依靠业务 PostgreSQL 中的任务状态与锁。失联扫描核实组件状态或对象存储，找到已完成结果时直接登记。PageIndex 查询成功且没有完整结果时可补跑一次。XMind 解析尚未登记产物路径时可以重新入队。
+
+已有 MySQL 数据卷可在 `deploy/xxl-job` 目录用下列命令登记重复索引清理任务。命令读取容器的数据库凭据并沿用历史文档清理任务的触发周期，可以重复执行。
+
+```powershell
+Get-Content -Raw pageindex-cleanup-job.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --protocol=socket -u root xxl_job'
+```
+
+已有 MySQL 数据卷使用同一方式登记 `knowledgeDocumentMaintenance`。命令沿用失联核实任务的周期，可以重复执行：
+
+```powershell
+Get-Content -Raw document-maintenance-job.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --protocol=socket -u root xxl_job'
+```
+
+管理端受理删除或重建后，由 `knowledgeDocumentMaintenance` 从业务任务表领取。部署时同步更新管理服务和知识库服务，并确认旧版同步清理已结束。后台清理只在已确认的步骤之间自动恢复；若组件动作已经登记但结果未核实，资料继续保持占用，相关删除、重建或替换须等待核实。
 
 知识库解析与建索引不再由 Spring 定时注解触发；未开启 XXL-JOB 执行器或调度中心不可用时，相关任务不会自动执行。旧 MySQL 数据卷不会重新运行初始化脚本，升级已有环境时须在调度中心补建上述解析、索引及失联检查任务并启用。
 
-迁移到新服务器时，新建的 MySQL 数据卷会自动导入项目内的默认任务定义；这不会带上用户在旧调度中心调整过的执行频率、启停状态或其他配置。如需原样保留这些调整，还需迁移旧调度中心的 MySQL 数据，并安全提供调度中心密码和执行器令牌；恢复后检查执行器地址是否适用于新服务器。当前项目尚未提供包含业务数据和调度配置的一键备份恢复工具，上述迁移路径尚未完成端到端验证。
+LightRAG 中断后的主动恢复复用已有的 `knowledgeRelationIndex`，无需额外登记调度任务。失联检查继续按资料核对已完成结果。主动恢复与建索引、删除共用 LightRAG 进程内的知识库写锁，适用于同一个 workspace 由单个 LightRAG 进程写入的部署。多台知识库 Java 执行器连接同一个 LightRAG 时仍由该进程协调写入；多个独立 LightRAG 进程对同一个 workspace 写入需要另行处理写入归属和交接。
+
+## 迁移调度配置
+
+新建 MySQL 数据卷会导入项目定义的八项默认调度。需要保留旧调度中心的执行频率、启停状态、参数和执行器组配置时，迁移 XXL-JOB 的配置表。业务 PostgreSQL 和对象存储按各自的迁移流程处理。
+
+1. 在源环境的 `deploy/xxl-job` 目录停止调度中心，等已触发的任务结束。将下例中的 `$backup` 设为仓库外受保护的文件路径。备份包含管理员密码哈希和执行器令牌。
+
+   ```powershell
+   docker compose stop admin
+   docker compose exec -T mysql sh -c 'umask 077; MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump --protocol=socket --single-transaction --no-tablespaces --set-gtid-purged=OFF --default-character-set=utf8mb4 -u root xxl_job xxl_job_group xxl_job_info xxl_job_logglue xxl_job_user > /tmp/xxl-job-config.sql'
+   $mysql = docker compose ps -q mysql
+   docker cp "${mysql}:/tmp/xxl-job-config.sql" $backup
+   docker compose exec -T mysql rm -f /tmp/xxl-job-config.sql
+   ```
+
+2. 在目标环境准备一个新的 MySQL 卷，启动 MySQL 并等到初始化完成。MySQL 的 TCP 健康检查在正式服务启动后通过。保持目标调度中心停止，再导入并替换目标的四张配置表。自动注册组清空源环境的缓存地址，由新执行器重新注册。若使用手填地址，在启动调度前将其更新为目标执行器地址。
+
+   ```powershell
+   docker compose up -d --wait mysql
+   $mysql = docker compose ps -q mysql
+   docker cp $backup "${mysql}:/tmp/xxl-job-config.sql"
+   docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --protocol=socket --default-character-set=utf8mb4 -u root xxl_job < /tmp/xxl-job-config.sql'
+   docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --protocol=socket -u root xxl_job -e "UPDATE xxl_job_group SET address_list=NULL WHERE address_type=0"'
+   docker compose exec -T mysql rm -f /tmp/xxl-job-config.sql
+   docker compose up -d admin
+   ```
+
+3. 使用源调度中心的管理员账号登录目标调度中心。目标知识库服务的执行器令牌应与恢复后的执行器组一致，并配置目标调度地址与可达的执行器地址。检查任务的 Cron、启停和参数，再核对已启用任务的执行和回调。等待目标环境运行稳定后完成切换，期间只启用一套调度中心。
 
 部署前须检查调度服务版本、令牌、端口连通性和 MySQL 持久卷，并验证任务在目标部署环境中的注册、执行、重试和多实例行为。任务失联后的状态核实和恢复仍需按任务台账继续完成。

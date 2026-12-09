@@ -23,6 +23,7 @@ from structured_index import InvalidSource, SOURCE_SUFFIXES, markdown_tree, save
 
 log = logging.getLogger("knowledge.pageindex")
 LIBRARY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+INDEX_ID = re.compile(r"pi-[a-f0-9]{32}\Z")
 SECRET = os.environ.get("KNOWLEDGE_PAGE_SECRET", "")
 SOURCE_SECRET = os.environ.get("KNOWLEDGE_PAGE_SOURCE_SECRET", "")
 SOURCE_URL = os.environ.get("KNOWLEDGE_PAGE_SOURCE_URL", "").rstrip("/")
@@ -102,36 +103,55 @@ def signed_source_headers(path, body):
             "X-Signature": "v1:" + sig, "Content-Type": "application/json"}
 
 
-def existing_document(client, document_id):
+def documents(client, size=200):
     offset = 0
-    match = None
     while True:
-        result = client.list_documents(limit=100, offset=offset)
-        docs = result.get("documents", [])
-        for doc in docs:
-            if (doc.get("metadata") or {}).get("document_id") == document_id:
-                if match is not None:
-                    raise RuntimeError("duplicate PageIndex document mapping")
-                match = doc["id"]
-        offset += len(docs)
-        if not docs or offset >= result.get("total", 0):
-            return match
+        result = client.list_documents(limit=size, offset=offset)
+        batch = result["documents"]
+        yield from batch
+        offset += len(batch)
+        if not batch or offset >= result["total"]:
+            return
+
+
+def index_task_id(body):
+    value = body.get("taskId")
+    if value is not None and (not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", value)):
+        raise ValueError("invalid indexing task ID")
+    return value
+
+
+def completed_index(client, document_id, task_id=None, preferred=None):
+    matches = []
+    for entry in documents(client):
+        metadata = entry.get("metadata") or {}
+        if metadata.get("document_id") != document_id:
+            continue
+        if task_id is not None and metadata.get("index_task_id") != task_id:
+            continue
+        index_id = entry["id"]
+        if entry.get("status") != "completed" or not INDEX_ID.fullmatch(index_id):
+            raise RuntimeError("PageIndex index is not complete")
+        matches.append(index_id)
+    if preferred in matches:
+        return preferred
+    return min(matches, default=None)
 
 
 def document_source(item):
     metadata = item["metadata"]
     document_id = str(uuid.UUID(str(metadata["document_id"])))
     source_format = metadata.get("source_format", "pdf")
-    if item["name"] != document_id + SOURCE_SUFFIXES[source_format]:
-        raise ValueError("document name does not match source")
+    if source_format not in SOURCE_SUFFIXES:
+        raise ValueError("unknown document format")
     return document_id, source_format
 
 
 def inspected_sources(client, messages):
     """Extract the documents exposed by the SDK's local tool transcript."""
     if not isinstance(messages, list):
-        return [], False
-    calls, responses, documents = {}, set(), set()
+        return [], set(), False
+    calls, responses, sources, read_indexes = {}, set(), set(), set()
     complete = True
     for message in messages:
         if not isinstance(message, dict):
@@ -167,7 +187,7 @@ def inspected_sources(client, messages):
                     continue
                 for item in result["documents"]:
                     document_id, _ = document_source(item)
-                    documents.add(document_id)
+                    sources.add(document_id)
             elif name in ("get_document", "get_document_structure", "get_page_content"):
                 doc_name = args["doc_name"]
                 indexed = client.get_document(client.get_document_id(doc_name))
@@ -175,12 +195,14 @@ def inspected_sources(client, messages):
                 if indexed.get("name") != doc_name:
                     complete = False
                     continue
-                documents.add(document_id)
+                sources.add(document_id)
+                read_indexes.add(indexed["id"])
             else:
                 complete = False
         except (KeyError, TypeError, ValueError, PageIndexAPIError):
             complete = False
-    return ["doc_" + uuid.UUID(value).hex for value in sorted(documents)], bool(calls) and complete and set(calls) == responses
+    return (["doc_" + uuid.UUID(value).hex for value in sorted(sources)], read_indexes,
+            bool(calls) and complete and set(calls) == responses)
 
 
 @app.post("/internal/index")
@@ -192,9 +214,10 @@ async def index(request: Request):
         body = await request.json()
         library, cfg = parse(body)
         document_id = str(uuid.UUID(str(body.get("documentId", ""))))
+        task_id = index_task_id(body)
         async with app.state.lock:
             client = client_for(library, cfg)
-            old = await asyncio.to_thread(existing_document, client, document_id)
+            old = await asyncio.to_thread(completed_index, client, document_id, task_id)
             if old:
                 return {"status": "indexed", "indexId": old}
             path = "/internal/page-source"
@@ -213,9 +236,12 @@ async def index(request: Request):
                         with source.open("wb") as target:
                             async for chunk in response.aiter_bytes():
                                 target.write(chunk)
+                metadata = {"document_id": document_id, "source_format": source_format}
+                if task_id is not None:
+                    metadata["index_task_id"] = task_id
                 if source_format == "pdf":
                     try:
-                        result = await asyncio.to_thread(client.submit_document, str(source), metadata={"document_id": document_id})
+                        result = await asyncio.to_thread(client.submit_document, str(source), metadata=metadata)
                     except PageIndexAPIError as exc:
                         # In 0.8.3 these input errors occur before the SDK writes an index.
                         if str(exc).startswith(("Failed to submit document: could not read PDF:",
@@ -226,7 +252,7 @@ async def index(request: Request):
                 else:
                     nodes = (await asyncio.to_thread(xmind_tree, source) if source_format == "xmind"
                              else await markdown_tree(source))
-                    index_id = await asyncio.to_thread(save_tree, library_directory(library), document_id, source_format, nodes)
+                    index_id = await asyncio.to_thread(save_tree, library_directory(library), metadata, nodes)
             return {"status": "indexed", "indexId": index_id}
     except (InvalidSource, UnicodeDecodeError, json.JSONDecodeError):
         return {"status": "invalid_source"}
@@ -247,17 +273,14 @@ async def lookup_document(request: Request):
         body = await request.json()
         library = library_for(body)
         document_id = str(uuid.UUID(str(body.get("documentId", ""))))
+        task_id = index_task_id(body)
         if_idle = body.get("ifIdle") is True
         if if_idle and app.state.lock.locked():
             return {"status": "busy"}
         async with app.state.lock:
             client = PageIndexLocalClient(storage_path=str(library_directory(library)))
-            index_id = await asyncio.to_thread(existing_document, client, document_id)
-            if if_idle and index_id:
-                indexed = await asyncio.to_thread(client.get_document, index_id)
-                if indexed.get("status") != "completed":
-                    return {"status": "not_complete"}
-        return {"indexId": index_id}
+            index_id = await asyncio.to_thread(completed_index, client, document_id, task_id, body.get("preferredIndexId"))
+        return {"status": "found" if index_id else "missing", "indexId": index_id}
     except Exception as e:
         log.warning("PageIndex lookup failed: %s", type(e).__name__)
         return JSONResponse({"error": "lookup_failed"}, status_code=500)
@@ -273,17 +296,28 @@ async def delete_document(request: Request):
         library = library_for(body)
         document_id = str(uuid.UUID(str(body.get("documentId", ""))))
         index_id = body.get("indexId")
-        if not isinstance(index_id, str) or not re.fullmatch(r"pi-[a-f0-9]{32}", index_id):
+        keep_id = body.get("keepIndexId")
+        if not isinstance(index_id, str) or not INDEX_ID.fullmatch(index_id):
             raise ValueError("missing trusted PageIndex ID")
+        if keep_id is not None and (not isinstance(keep_id, str) or not INDEX_ID.fullmatch(keep_id) or keep_id == index_id):
+            raise ValueError("invalid retained PageIndex ID")
         # PageIndex 0.8.3 may remove doc.json before failing to remove other
         # files. The caller must persist the trusted index ID before deletion so
         # retries can find the same local SDK directory even without metadata.
         directory = library_directory(library) / "docs" / index_id
+        if body.get("ifIdle") is True and app.state.lock.locked():
+            return {"status": "busy"}
         async with app.state.lock:
             client = PageIndexLocalClient(storage_path=str(library_directory(library)))
-            mapped_id = await asyncio.to_thread(existing_document, client, document_id)
-            if mapped_id and mapped_id != index_id:
-                raise RuntimeError("PageIndex document mapping mismatch")
+            if keep_id is not None:
+                try:
+                    keep = await asyncio.to_thread(client.get_document, keep_id)
+                except PageIndexAPIError as e:
+                    if "document not found" not in str(e).lower():
+                        raise
+                    return {"status": "keep_unavailable"}
+                if keep.get("status") != "completed" or (keep.get("metadata") or {}).get("document_id") != document_id:
+                    return {"status": "keep_unavailable"}
             try:
                 indexed = await asyncio.to_thread(client.get_document, index_id)
             except PageIndexAPIError as e:
@@ -311,6 +345,41 @@ async def delete_document(request: Request):
         return JSONResponse({"error": "delete_failed"}, status_code=500)
 
 
+@app.post("/internal/completed-indexes")
+async def completed_indexes(request: Request):
+    raw = await request.body()
+    if not await authorized(request, raw):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    try:
+        body = await request.json()
+        library = library_for(body)
+        offset = body.get("offset", 0)
+        if type(offset) is not int or offset < 0:
+            raise ValueError("invalid index list offset")
+        if app.state.lock.locked():
+            return {"status": "busy"}
+        async with app.state.lock:
+            client = PageIndexLocalClient(storage_path=str(library_directory(library)))
+            result = await asyncio.to_thread(client.list_documents, limit=200, offset=offset)
+        batch = result["documents"]
+        indexes = []
+        for item in batch:
+            index_id = item.get("id")
+            if item.get("status") != "completed" or not isinstance(index_id, str) or not INDEX_ID.fullmatch(index_id):
+                continue
+            try:
+                document_id, _ = document_source(item)
+            except (KeyError, TypeError, ValueError):
+                continue
+            indexes.append({"documentId": document_id, "indexId": index_id})
+        end = offset + len(batch)
+        return {"status": "ok", "indexes": indexes,
+                "nextOffset": end if batch and end < result["total"] else None}
+    except Exception as e:
+        log.warning("PageIndex list failed: %s", type(e).__name__)
+        return JSONResponse({"error": "list_failed"}, status_code=500)
+
+
 @app.post("/internal/search")
 async def search(request: Request):
     raw = await request.body()
@@ -332,7 +401,7 @@ async def search(request: Request):
                 if choice.get("finish_reason") not in ("stop", None):
                     raise RuntimeError("PageIndex answer incomplete")
                 answer = choice["message"].get("content") or ""
-                observed, trace_complete = inspected_sources(client, response.get("messages"))
+                observed, read_indexes, trace_complete = inspected_sources(client, response.get("messages"))
                 citations = client.get_citations(answer)
                 chunks = []
                 remaining = 10000
@@ -348,7 +417,7 @@ async def search(request: Request):
                     indexed = client.get_document(index_id)
                     doc, source_format = document_source(indexed)
                     has_structured_source |= source_format != "pdf"
-                    if "doc_" + uuid.UUID(doc).hex not in observed:
+                    if index_id not in read_indexes:
                         trace_complete = False
                     pages = client.get_page_content(index_id, str(page))
                     has_content = False

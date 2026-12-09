@@ -15,6 +15,5 @@ public interface KnowledgeReprocessMapper {
     int pageDone(@Param("id") UUID id);
     int parsedDone(@Param("id") UUID id);
     int finish(@Param("id") UUID id);
-    int finishAndEnqueueParse(@Param("id") UUID id);
     int fail(@Param("id") UUID id,@Param("reason") String reason);
 }
