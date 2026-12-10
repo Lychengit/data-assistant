@@ -7,6 +7,7 @@ import static org.mockito.Mockito.*;
 import com.djzy.assistant.agentweb.gateway.SkillAttachmentReader;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -27,12 +28,12 @@ class SkillScriptRunnerDockerTest {
         var reader = mock(SkillAttachmentReader.class);
         when(reader.read("token", "skill_timeout")).thenReturn(new SkillAttachmentReader.Attachment(
                 1, "slow.py", "import time\ntime.sleep(90)\n".getBytes(StandardCharsets.UTF_8)));
-        var runner = new SkillScriptRunner(reader, "doctor-assistant/sandbox-python:3.12");
+        var runner = new SkillScriptRunner(reader, "doctor-assistant/sandbox-python:3.12", Duration.ofSeconds(3));
         long start = System.nanoTime();
         assertThrows(io.agentscope.harness.agent.sandbox.SandboxException.ExecTimeoutException.class,
                 () -> runner.run("token", "skill_timeout", "slow.py", List.of()));
         long seconds = java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - start);
-        assertTrue(seconds >= 55 && seconds < 100, "超时耗时不符：" + seconds);
+        assertTrue(seconds >= 3 && seconds < 60, "超时耗时不符：" + seconds);
     }
 
     @Test void 容器内存不足时脚本失败而非返回成功() throws Exception {

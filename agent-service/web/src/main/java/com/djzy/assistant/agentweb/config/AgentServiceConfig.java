@@ -541,7 +541,7 @@ public class AgentServiceConfig {
                 properties.getGatewayUrl(), credential, Duration.ofSeconds(2), Duration.ofSeconds(5));
         AgentServiceProperties.SkillScript script = properties.getSkillScript();
         SkillScriptRunner scripts = script.isEnabled()
-                ? new SkillScriptRunner(attachmentReaders.getObject(), script.getImage()) : null;
+                ? new SkillScriptRunner(attachmentReaders.getObject(), script.getImage(), script.getTimeout()) : null;
         return new GatewayToolPlane(client, scripts);
     }
 

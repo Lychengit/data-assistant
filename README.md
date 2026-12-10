@@ -608,6 +608,8 @@ $env:AGENT_TCK_PASSED = "noop,agentscope"
 
 技能脚本执行默认关闭。设置 `AGENT_SKILL_SCRIPT_ENABLED=true` 即可启用，镜像由 `AGENT_SKILL_SCRIPT_IMAGE` 指定，默认使用 `doctor-assistant/sandbox-python:3.12`。保留 `AGENT_SANDBOX_ENABLED=false` 时，普通对话和知识库查询无需启动容器。Docker 或镜像不可用时，本次脚本工具调用失败。
 
+单次脚本默认有 180 秒执行时间，可用 `AGENT_SKILL_SCRIPT_TIMEOUT` 调整，例如 `120s`。执行期间的等待计入同一时限。
+
 管理员可上传单个 `.py`、`.sh`、`.js`，也可上传含受支持脚本的 `.zip`。技能正文应写清入口及参数，Agent 通过 `run_skill_script` 传入附件内的相对路径和参数。程序经网关复核当前授权，再按扩展名选择 `python3`、`sh` 或 `node`。Shell 脚本使用 POSIX 语法和 LF 换行。
 
 现有镜像需要用新版 Dockerfile 重建才能执行 JavaScript。在项目根目录运行 `docker build -t doctor-assistant/sandbox-python:3.12 tools/sandbox-runner`。混合 ZIP 可以在一次调用的容器里使用镜像中已安装的解释器。

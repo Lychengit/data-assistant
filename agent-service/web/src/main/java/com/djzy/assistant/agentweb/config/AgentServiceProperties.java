@@ -1,5 +1,6 @@
 package com.djzy.assistant.agentweb.config;
 
+import com.djzy.assistant.agentweb.skill.SkillScriptRunner;
 import com.djzy.assistant.common.eventlog.EventLogConfig;
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -477,6 +478,7 @@ public class AgentServiceProperties {
 
         private boolean enabled;
         private String image = DEFAULT_IMAGE;
+        private Duration timeout = SkillScriptRunner.DEFAULT_TIMEOUT;
 
         public boolean isEnabled() {
             return enabled;
@@ -492,6 +494,14 @@ public class AgentServiceProperties {
 
         public void setImage(String image) {
             this.image = image == null || image.isBlank() ? DEFAULT_IMAGE : image;
+        }
+
+        public Duration getTimeout() {
+            return timeout;
+        }
+
+        public void setTimeout(Duration timeout) {
+            this.timeout = timeout;
         }
     }
 

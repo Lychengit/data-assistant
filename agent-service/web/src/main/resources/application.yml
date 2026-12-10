@@ -81,6 +81,8 @@ agent-service:
   skill-script:
     enabled: ${AGENT_SKILL_SCRIPT_ENABLED:false}
     image: "${AGENT_SKILL_SCRIPT_IMAGE:doctor-assistant/sandbox-python:3.12}"
+    # 整次脚本执行的时限，执行期间的等待也计入。
+    timeout: ${AGENT_SKILL_SCRIPT_TIMEOUT:180s}
   # AgentScope 每轮工作区沙箱默认关闭。启用后会在服务启动时检查 Docker。
   sandbox:
     enabled: ${AGENT_SANDBOX_ENABLED:false}

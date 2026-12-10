@@ -10,6 +10,7 @@ import io.agentscope.harness.agent.sandbox.impl.docker.DockerSandboxClientOption
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.List;
@@ -17,6 +18,8 @@ import java.util.Map;
 
 /** 仅运行当前授权附件中的受支持脚本，每次使用独立、无网络的临时容器。 */
 public final class SkillScriptRunner {
+    public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(180);
+
     private static final String LAUNCHER = """
             import base64, json, os, runpy, sys
             data = json.loads(base64.b64decode(sys.argv[1]).decode('utf-8'))
@@ -33,11 +36,21 @@ public final class SkillScriptRunner {
             """;
     private final SkillAttachmentReader reader;
     private final String image;
+    private final int timeoutSeconds;
     private final ObjectMapper mapper = new ObjectMapper();
 
     public SkillScriptRunner(SkillAttachmentReader reader, String image) {
+        this(reader, image, DEFAULT_TIMEOUT);
+    }
+
+    public SkillScriptRunner(SkillAttachmentReader reader, String image, Duration timeout) {
+        long seconds = timeout.getSeconds();
+        if (seconds < 1 || seconds > Integer.MAX_VALUE || timeout.getNano() != 0) {
+            throw new IllegalArgumentException("agent-service.skill-script.timeout 必须为正整秒");
+        }
         this.reader = reader;
         this.image = image;
+        this.timeoutSeconds = (int) seconds;
     }
 
     public String run(String token, String code, String script, List<String> args) throws Exception {
@@ -69,7 +82,7 @@ public final class SkillScriptRunner {
                 sandbox.start();
                 // 解释器来自固定映射，脚本路径和参数在容器内解码后按参数数组传入。
                 var result = sandbox.exec(RuntimeContext.empty(),
-                        "python3 /workspace/skills/__launcher__.py " + encoded + " " + interpreter, 60);
+                        "python3 /workspace/skills/__launcher__.py " + encoded + " " + interpreter, timeoutSeconds);
                 if (!result.ok()) throw new IllegalStateException("脚本执行失败");
                 if (result.truncated()) throw new IllegalStateException("脚本输出被沙箱截断，请缩小结果范围");
                 return result.combinedOutput();
