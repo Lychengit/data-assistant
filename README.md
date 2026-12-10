@@ -317,7 +317,7 @@ GET    /v1/admin/audit/data-access | permission | config | reads | trace | overv
 - H-04 工作区共享（2026-09-26）：会话状态之外的第二块「不能跟进程走」的东西——agent 的工作区（技能 `SKILL.md` 与配套脚本、被写下的文件）。
   `agent-service.workspace-store=jdbc` 时接到共享 PG 表 `agentscope_store`（框架 `RemoteFilesystemSpec` + 框架自带的 `JdbcStore`，平台不写一行存储逻辑），
   隔离粒度是**用户**（`IsolationScope.USER`）；默认 `none` 与改造前逐字一致，真正用上它的是 H-06a（技能下发）。
-- 技能发现：管理员发布数据库技能并授予角色后，网关按当前授权提供摘要；Agent 通过 `skill_details` 按需读取正文。旧技能包上传与工作区下发已移除；新技能支持上传并执行 PY/ZIP 脚本附件。
+- 技能发现：管理员发布数据库技能并授予角色后，网关按当前授权提供摘要；Agent 通过 `skill_details` 按需读取正文。旧技能包上传与工作区下发已移除；新技能支持上传并执行 PY、SH、JS 和 ZIP 附件。
 - AgentScope 每轮工作区沙箱默认关闭（`agent-service.sandbox.enabled`）。启用后使用 `DockerFilesystemSpec` 装配容器工作区，
   共享路径继续通过框架的 `RemoteFilesystemSpec` 访问共享库。服务启动时检查 Docker。技能脚本通过独立配置按需执行，见[技能脚本沙箱](#技能脚本沙箱)。
   隔离粒度是**用户**（一个用户一个容器槽位），这条假设有用例钉着：`SandboxIsolationTest` 6 例（不需要 Docker）证明
@@ -417,7 +417,7 @@ GET    /v1/admin/audit/data-access | permission | config | reads | trace | overv
   取数与上传都由**容器外的宿主代理**持令牌经网关代调。上传**不带 `skillCode`**，网关因此按「角色直配接口」判定；
   这正是「沙箱永远拿不到凭据」那条边界。（技能现在也能绑写接口了——2026-09-27 取消旧 ADR-19 ② 的绑定禁令；
   宿主代理这条路保持不变，绑不绑都不影响它。）
-- 旧版 manifest 技能包及其演示样例已移除；当前技能通过管理端维护正文、绑定接口，并可上传 PY 或 ZIP 脚本附件。
+- 管理员通过管理端维护技能正文和接口绑定，可上传 PY、SH、JS 或 ZIP 脚本附件。
 
 - 管理端一张页管住「角色 × 技能 / 角色 × 接口」（`/admin/role-grant`，旧地址 `/admin/role-api` 留重定向）：
   角色下拉由新增的只读端点 `GET /v1/admin/role` 提供——此前没有任何端点能列出角色，配置只能靠背编码，
@@ -604,9 +604,13 @@ $env:AGENT_TCK_PASSED = "noop,agentscope"
 
 ### 技能脚本沙箱
 
+沙箱执行流程、镜像分发、服务器迁移和验收见 [沙箱运行与迁移手册](doc/沙箱运行与迁移手册.md)。
+
 技能脚本执行默认关闭。设置 `AGENT_SKILL_SCRIPT_ENABLED=true` 即可启用，镜像由 `AGENT_SKILL_SCRIPT_IMAGE` 指定，默认使用 `doctor-assistant/sandbox-python:3.12`。保留 `AGENT_SANDBOX_ENABLED=false` 时，普通对话和知识库查询无需启动容器。Docker 或镜像不可用时，本次脚本工具调用失败。
 
-管理员上传 PY 或 ZIP 脚本附件并发布技能；Agent 按需读取技能正文，调用受控的 `run_skill_script`，程序经网关校验当前授权并获取附件。模型不获得通用 Shell 工具。
+管理员可上传单个 `.py`、`.sh`、`.js`，也可上传含受支持脚本的 `.zip`。技能正文应写清入口及参数，Agent 通过 `run_skill_script` 传入附件内的相对路径和参数。程序经网关复核当前授权，再按扩展名选择 `python3`、`sh` 或 `node`。Shell 脚本使用 POSIX 语法和 LF 换行。
+
+现有镜像需要用新版 Dockerfile 重建才能执行 JavaScript。在项目根目录运行 `docker build -t doctor-assistant/sandbox-python:3.12 tools/sandbox-runner`。混合 ZIP 可以在一次调用的容器里使用镜像中已安装的解释器。
 
 `AGENT_SANDBOX_ENABLED` 现在只控制 AgentScope 每轮工作区沙箱。此前通过该开关启用脚本的部署，升级时需设置 `AGENT_SKILL_SCRIPT_ENABLED=true`；自定义 Python 镜像需设置到 `AGENT_SKILL_SCRIPT_IMAGE`。
 

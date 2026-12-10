@@ -69,7 +69,7 @@ public final class GatewayToolPlane implements ToolPlane {
         }
         List<String> scriptSkills = skills.stream().filter(SkillSummary::hasAttachment).map(SkillSummary::code).toList();
         if (scripts != null && !scriptSkills.isEmpty()) {
-            tools.add(ToolSpec.read(SCRIPT_TOOL, "根据技能步骤运行该技能附件中的 Python 脚本；script 为附件内相对路径，args 为字符串参数。",
+            tools.add(ToolSpec.read(SCRIPT_TOOL, "根据技能步骤运行附件中的 .py、.sh 或 .js 脚本。script 为附件内相对路径，args 为字符串参数。",
                     Map.of("type", "object", "properties", Map.of("skillCode", Map.of("type", "string", "enum", scriptSkills),
                             "script", Map.of("type", "string"), "args", Map.of("type", "array", "items", Map.of("type", "string"))),
                             "required", List.of("skillCode", "script", "args"), "additionalProperties", false), ToolCategory.SKILL));

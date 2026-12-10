@@ -1,12 +1,12 @@
 package com.djzy.assistant.agentweb.gateway;
 
 import com.djzy.assistant.agentweb.web.ApiException;
+import com.djzy.assistant.common.skill.SkillScriptArchive;
 import com.djzy.assistant.common.storage.ObjectStorage;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.Locale;
 
 /** 供执行层按当前登录态读取附件；内容和对象定位信息不返回模型。 */
 public final class SkillAttachmentReader {
@@ -39,9 +39,8 @@ public final class SkillAttachmentReader {
                 throw ApiException.unavailable();
             String name = body.path("name").asText();
             String key = body.path("objectKey").asText();
-            String lower = name.toLowerCase(Locale.ROOT);
             if (name.isBlank() || name.length() > 255 || name.contains("/") || name.contains("\\")
-                    || !(lower.endsWith(".py") || lower.endsWith(".zip"))
+                    || !SkillScriptArchive.supportsAttachment(name)
                     || !key.matches("skill-attachments/" + code + "/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))
                 throw ApiException.unavailable();
             try (InputStream stream = storage.openStream(key).orElseThrow(ApiException::unavailable)) {

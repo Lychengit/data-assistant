@@ -107,8 +107,8 @@ onMounted(async () => { try { await refresh(); } catch (e) { fail(e); } });
       <p><label>技能名称 <input v-model="form.name" required maxlength="128" /></label></p>
       <p><label>简短说明 <textarea v-model="form.description" maxlength="4000" rows="2" /></label></p>
       <p><label>执行步骤 <textarea v-model="form.content" maxlength="20000" rows="5" /></label></p>
-      <p><label>脚本附件（可选，PY 或 ZIP，最大 5 MB）
-        <input type="file" accept=".py,.zip" :disabled="busy" @change="selectedFile = ($event.target as HTMLInputElement).files?.[0] ?? null; removeAttachment = false" />
+      <p><label>脚本附件（可选，PY、SH、JS 或 ZIP，最大 5 MB）
+        <input type="file" accept=".py,.sh,.js,.zip" :disabled="busy" @change="selectedFile = ($event.target as HTMLInputElement).files?.[0] ?? null; removeAttachment = false" />
       </label></p>
       <p class="muted">启用脚本沙箱后，技能可以按照执行步骤运行附件中的脚本。</p>
       <p v-if="attachmentName && !removeAttachment">当前附件：{{ attachmentName }} <button type="button" :disabled="busy" @click="removeAttachment = true; selectedFile = null">移除附件</button></p>

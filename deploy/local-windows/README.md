@@ -184,7 +184,9 @@ Windows PowerShell 5.1 读没有 BOM 的 `.ps1` 会按 GBK 解，中文注释被
 
 ## 技能与沙箱
 
-技能名称、说明、正文和接口绑定由管理端维护；管理员可上传 PY 或 ZIP 脚本附件并发布。旧的 manifest 技能包与 `AGENT_WORKSPACE_SKILLS` 配置不再使用。
+需要迁移到服务器或排查执行链路时，见 [沙箱运行与迁移手册](../../doc/沙箱运行与迁移手册.md)。
+
+技能名称、说明、正文和接口绑定由管理端维护。管理员可上传 PY、SH、JS 或 ZIP 脚本附件并发布。Shell 入口使用 POSIX `sh` 和 LF 换行，JavaScript 入口使用 `node`。旧的 manifest 技能包与 `AGENT_WORKSPACE_SKILLS` 配置不再使用。
 
 启用技能脚本时，在启动前设置以下环境变量。
 
@@ -194,7 +196,9 @@ $env:AGENT_SKILL_SCRIPT_ENABLED = 'true'
 $env:AGENT_SKILL_SCRIPT_IMAGE = 'doctor-assistant/sandbox-python:3.12'
 ```
 
-Agent 按当前授权读取附件，每次脚本调用创建独立 Docker 容器。Docker 或 Python 镜像不可用时，脚本工具调用失败，普通问答和知识库仍可用。管理服务与 Agent 必须使用同一对象存储，多实例部署应使用共享对象存储。共享工作区使用 `AGENT_WORKSPACE_STORE=jdbc`，默认共享路由包含 `skills/,large_tool_results/`。
+Agent 按当前授权读取附件，每次脚本调用创建独立 Docker 容器。Docker 或脚本镜像不可用时，脚本工具调用失败，普通问答和知识库仍可用。管理服务与 Agent 必须使用同一对象存储，多实例部署应使用共享对象存储。共享工作区使用 `AGENT_WORKSPACE_STORE=jdbc`，默认共享路由包含 `skills/,large_tool_results/`。
+
+启用 JavaScript 前，在项目根目录用 `docker build -t doctor-assistant/sandbox-python:3.12 tools/sandbox-runner` 重建镜像。新版镜像包含 Python、`sh` 和 Node.js。
 
 如需 AgentScope 每轮工作区沙箱，可另外开启 `AGENT_SANDBOX_ENABLED`。该开关启用时，服务在启动阶段检查 Docker。
 

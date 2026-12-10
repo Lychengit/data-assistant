@@ -15,17 +15,21 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 
-/** 仅运行当前授权附件中的 Python 文件；每次使用独立、无网络的临时容器。 */
+/** 仅运行当前授权附件中的受支持脚本，每次使用独立、无网络的临时容器。 */
 public final class SkillScriptRunner {
     private static final String LAUNCHER = """
             import base64, json, os, runpy, sys
             data = json.loads(base64.b64decode(sys.argv[1]).decode('utf-8'))
+            interpreter = sys.argv[2]
             root = '/workspace/skills/attachment'
             script = os.path.join(root, data['script'])
             os.chdir(os.path.dirname(script))
-            sys.path.insert(0, os.path.dirname(script))
-            sys.argv = [script] + data['args']
-            runpy.run_path(script, run_name='__main__')
+            if interpreter == 'python3':
+                sys.path.insert(0, os.path.dirname(script))
+                sys.argv = [script] + data['args']
+                runpy.run_path(script, run_name='__main__')
+            else:
+                os.execvp(interpreter, [interpreter, script, *data['args']])
             """;
     private final SkillAttachmentReader reader;
     private final String image;
@@ -41,8 +45,10 @@ public final class SkillScriptRunner {
             throw new IllegalArgumentException("脚本参数无效");
         var attachment = reader.read(token, code);
         var contents = new SkillScriptArchive().inspect(attachment.filename(), attachment.bytes()).files();
-        if (!script.toLowerCase(java.util.Locale.ROOT).endsWith(".py") || !contents.containsKey(script))
+        if (!contents.containsKey(script))
             throw new IllegalArgumentException("脚本不属于当前技能附件");
+        String interpreter = SkillScriptArchive.interpreterFor(script)
+                .orElseThrow(() -> new IllegalArgumentException("脚本类型不受支持"));
         Path stage = Files.createTempDirectory("data-assistant-skill-");
         try {
             Path skills = stage.resolve("skills");
@@ -61,7 +67,9 @@ public final class SkillScriptRunner {
             var options = (DockerSandboxClientOptions) context.getClientOptions();
             try (Sandbox sandbox = options.createClient().create(context.getWorkspaceSpec(), context.getSnapshotSpec(), options)) {
                 sandbox.start();
-                var result = sandbox.exec(RuntimeContext.empty(), "python3 /workspace/skills/__launcher__.py " + encoded, 60);
+                // 解释器来自固定映射，脚本路径和参数在容器内解码后按参数数组传入。
+                var result = sandbox.exec(RuntimeContext.empty(),
+                        "python3 /workspace/skills/__launcher__.py " + encoded + " " + interpreter, 60);
                 if (!result.ok()) throw new IllegalStateException("脚本执行失败");
                 if (result.truncated()) throw new IllegalStateException("脚本输出被沙箱截断，请缩小结果范围");
                 return result.combinedOutput();

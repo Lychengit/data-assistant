@@ -4,9 +4,12 @@
 # 运行期根本装不了依赖。所以"这个技能要什么库"必须在构建期就定下来——这也正是
 # "依赖清单要随技能一起审"的原因：容器里能用的东西，等于技能能用的东西。
 #
-# 为什么基于 python:3.12-slim 而不是 ubuntu + apt install python3：
-# 后者带进一大堆用不上的包，镜像更大、可攻击面更宽；这份镜像只需要"能跑 openpyxl"。
 FROM python:3.12-slim
+
+# Node.js 供 JavaScript 技能使用，sh 由基础镜像提供。
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends nodejs \
+    && rm -rf /var/lib/apt/lists/*
 
 # openpyxl：xlsx 读写。版本钉死——脚本的行为要可复现（同一份输入必须产出同一份表）。
 RUN pip install --no-cache-dir openpyxl==3.1.5
@@ -21,7 +24,7 @@ ENV PYTHONUNBUFFERED=1
 # 为什么还要把工作区**预先建好并交给 1000**：agent-service 的内置沙箱（H-05）起了容器之后会执行
 # `mkdir -p /workspace` 来准备工作区；默认用户不是 root 又对 / 没有写权限时，这一步会
 # Permission denied，整轮对话直接 INTERNAL。预先建好之后 `mkdir -p` 是幂等空操作，
-# 于是这份镜像既能给宿主代理用（仍显式 --user 1000:1000），也能直接当 AGENT_SANDBOX_IMAGE。
+# 技能执行器通过 AGENT_SKILL_SCRIPT_IMAGE 使用此镜像。
 RUN mkdir -p /workspace && chown 1000:1000 /workspace
 USER 1000:1000
 

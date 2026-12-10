@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -15,25 +16,43 @@ public final class SkillScriptArchive {
     public static final int MAX_UPLOAD = 5 * 1024 * 1024;
     private static final int MAX_EXPANDED = 20 * 1024 * 1024;
     private static final int MAX_FILES = 200;
+    private static final Map<String, String> SCRIPT_INTERPRETERS = Map.of(
+            ".py", "python3",
+            ".sh", "sh",
+            ".js", "node");
 
     public record Contents(Map<String, byte[]> files) {}
+
+    public static Optional<String> interpreterFor(String filename) {
+        int dot = filename.lastIndexOf('.');
+        if (dot < 0) return Optional.empty();
+        String extension = filename.substring(dot).toLowerCase(Locale.ROOT);
+        return Optional.ofNullable(SCRIPT_INTERPRETERS.get(extension));
+    }
+
+    public static boolean supportsAttachment(String filename) {
+        return isZip(filename) || interpreterFor(filename).isPresent();
+    }
+
+    private static boolean isZip(String filename) {
+        return filename.toLowerCase(Locale.ROOT).endsWith(".zip");
+    }
 
     public Contents inspect(String filename, byte[] data) {
         if (filename == null || data == null || data.length == 0 || data.length > MAX_UPLOAD)
             throw new IllegalArgumentException("附件为空或超过大小限制");
-        String name = filename.toLowerCase(Locale.ROOT);
         Map<String, byte[]> files;
-        if (name.endsWith(".py")) {
+        if (interpreterFor(filename).isPresent()) {
             String safeName = path(filename);
             if (safeName.contains("/")) throw new IllegalArgumentException("文件名不能包含目录");
             files = Map.of(safeName, data.clone());
-        } else if (name.endsWith(".zip")) {
+        } else if (isZip(filename)) {
             files = readZip(data);
         } else {
-            throw new IllegalArgumentException("仅支持 PY 或 ZIP 文件");
+            throw new IllegalArgumentException("仅支持 PY、SH、JS 或 ZIP 文件");
         }
-        if (files.keySet().stream().noneMatch(p -> p.toLowerCase(Locale.ROOT).endsWith(".py")))
-            throw new IllegalArgumentException("附件中没有 Python 脚本");
+        if (files.keySet().stream().noneMatch(p -> interpreterFor(p).isPresent()))
+            throw new IllegalArgumentException("附件中没有受支持的脚本");
         return new Contents(Map.copyOf(files));
     }
 
