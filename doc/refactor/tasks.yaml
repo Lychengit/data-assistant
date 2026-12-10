@@ -549,6 +549,12 @@ tasks:
     depends_on: ["T1-41"]
     notes: "PY、SH、JS 及包含受支持脚本的 ZIP 共用原技能授权、附件和 Docker 链路。已验收 JS 上传发布、三个语言的单文件入口与同容器混合 ZIP。本机默认镜像已更新。其他部署需重建或更新脚本镜像。"
 
+  - id: "T1-43"
+    phase: "P1"
+    title: "限制大结果读取范围"
+    status: "已完成"
+    notes: "只允许 read_file 使用当前用户的 JDBC 转存目录，复用 AgentScope 的转存与按行分段；关闭聊天中的 @ 文件引用展开。33 项现有定向测试通过，另验证本地回退被切断和聊天引用不展开。"
+
 backlog:
   - id: "H-01"
     title: "跨副本实时的续看本轮：平台实现框架 MessageBus 接口（RedisMessageBus 默认 / InMemoryMessageBus），LiveTurnChannel 收口读写"

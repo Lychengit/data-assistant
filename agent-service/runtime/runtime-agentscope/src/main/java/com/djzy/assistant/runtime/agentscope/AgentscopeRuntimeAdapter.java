@@ -47,7 +47,7 @@ import reactor.core.publisher.Flux;
  * 默认运行时实现（ADR-18 二次修订 / ADR-31 基线 / ADR-32）。
  *
  * <p>装配外壳用 {@link HarnessAgent}，内包 core {@code ReActAgent}；业务工具通过平台调用，
- * 配置共享工作区时保留框架的只读文件工具，其余文件和壳工具不开放。
+ * 配置共享工作区时提供受限的转存结果读取工具。
  *
  * <p>危险默认值提醒（ADR-33 ①）：{@code HarnessAgent} 默认文件系统是 {@code LocalFilesystemWithShell}
  * （{@code sh -c} 直接跑在应用服务器上），因此本适配器必须关闭命令能力，
@@ -268,14 +268,16 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
                 .disableTranscript()
                 .disableSessionPersistence()
                 .disableWorkspaceContext()
+                .disableAtPathExpansion()
+                .disableFilesystemTools()
                 // 子代理一律关掉：它们会自己调模型、自己用工具，绕开平台的工具白名单与审计（ADR-31 基线）。
                 .disableSubagents()
                 .disableDynamicSubagents();
         boolean sharedResults = workspaceStore != null && (!sandbox.enabled()
-                || sandbox.sharedPrefixes().stream().anyMatch(p -> "large_tool_results/".equals(p)
-                        || "large_tool_results".equals(p)));
+                || sandbox.sharedPrefixes().stream().anyMatch(p -> SharedResultReader.PREFIX.equals(p)
+                        || SharedResultReader.DIRECTORY.equals(p)));
         if (!sharedResults) {
-            builder.disableFilesystemTools().disableToolResultEviction();
+            builder.disableToolResultEviction();
             log.warn("共享工作区或大结果共享路由未启用：工具结果转存和读取不可用");
         }
         // 模型不得直接拼任意命令；技能脚本只能通过平台注册的受控工具执行。
@@ -310,10 +312,9 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
             // 你的技能看不见」要的粒度（H-06 的技能按人隔离就架在这个粒度上）。
             // 取 SESSION 会把同一个用户的技能按会话复制很多份，取 GLOBAL 则会让所有用户串在一起。
             //
-            // 共享工作区启用后保留框架 read_file；壳、写入和编辑工具仍关闭。
             builder.filesystem(new RemoteFilesystemSpec(workspaceStore)
                     .isolationScope(IsolationScope.USER)
-                    .addSharedPrefix("large_tool_results/"));
+                    .addSharedPrefix(SharedResultReader.PREFIX));
         }
         HarnessAgent agent = builder.build();
         Toolkit toolkit = agent.getToolkit();
@@ -327,13 +328,14 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
         // 于是也就绕开了 DENY 判定、确认闸口与审计（§18.11.3），对医生助手还是一条
         // 「把提示词里的患者信息发到公网」的现成通道。
         // 规则取最强的一条：**平台没注册的，一律移掉**——这样将来框架升级偷偷加工具也进不来。
-        // 例外是共享工作区的 read_file；脚本执行由平台工具控制。
         for (String foreign : new ArrayList<>(toolkit.getToolNames())) {
-            if (!platformToolNames.contains(foreign)
-                    && !(sharedResults && "read_file".equals(foreign))) {
+            if (!platformToolNames.contains(foreign)) {
                 toolkit.removeTool(foreign);
                 log.info("已移除运行时内建工具（不在平台工具清单内）：{}", foreign);
             }
+        }
+        if (sharedResults) {
+            toolkit.registerTool(new SharedResultReader(agent.getWorkspaceManager().getFilesystem()));
         }
         log.info("已装配共享 agent：工具面 {} 个，模型 {}，maxIters={}", platformToolNames.size(),
                 modelProvider.modelKeyFor(request), request.maxIters());
