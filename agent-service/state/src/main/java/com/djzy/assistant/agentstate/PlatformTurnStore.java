@@ -53,15 +53,24 @@ public final class PlatformTurnStore {
 
     /** 以共享状态 CAS 领取确认；失败关闭，避免多个实例对同一张卡各登记一张凭据。 */
     public boolean claimConfirmation(String userId, String sessionId, String confirmId) {
+        return changeConfirmationClaim(userId, sessionId, confirmId, false, true);
+    }
+
+    /** A scheduled owner may release a stale claim after proving it never dispatched a business write. */
+    public boolean releaseConfirmationClaim(String userId, String sessionId, String confirmId) {
+        return changeConfirmationClaim(userId, sessionId, confirmId, true, false);
+    }
+
+    private boolean changeConfirmationClaim(String userId, String sessionId, String confirmId, boolean from, boolean to) {
         if (!store.supportsVersioning() || confirmId == null || confirmId.isBlank()) return false;
         var current = store.getVersioned(userId, sessionId, KEY, PlatformTurnState.class);
         if (!current.isPresent()) return false;
         PlatformTurnState state = current.value();
         var payload = new java.util.LinkedHashMap<>(state.getPayload());
-        if (Boolean.TRUE.equals(payload.get("confirmationClaimed"))
+        if (Boolean.TRUE.equals(payload.get("confirmationClaimed")) != from
                 || !(payload.get("confirmPrompt") instanceof java.util.Map<?, ?> prompt)
                 || !confirmId.equals(prompt.get("id"))) return false;
-        payload.put("confirmationClaimed", true);
+        payload.put("confirmationClaimed", to);
         PlatformTurnState claimed = new PlatformTurnState(state.getRuntimeId(), state.getRuntimeVersion(),
                 state.getSessionId(), state.getCreatedAtEpochMs(), payload);
         return store.saveIfVersion(userId, sessionId, KEY, claimed, current.version()) != AgentStateStore.UNVERSIONED;

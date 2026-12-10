@@ -11,6 +11,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -63,6 +64,18 @@ public final class GatewayClient {
 
     private Response send(String method, String path, Map<String, List<String>> query, String jsonBody,
             String bearerToken, Duration timeout) {
+        String proof = null;
+        if (bearerToken != null && bearerToken.startsWith("scheduled.")) {
+            String[] parts = bearerToken.split("\\.", -1);
+            if (parts.length != 4) throw new IllegalArgumentException("无效的定时轮次认证上下文");
+            URI target = URI.create(baseUrl);
+            if (!"https".equalsIgnoreCase(target.getScheme()) && !List.of("localhost", "127.0.0.1", "[::1]").contains(target.getHost()))
+                throw new IllegalStateException("定时任务调用网关需要 HTTPS");
+            query = new LinkedHashMap<>(query == null ? Map.of() : query);
+            query.put("scheduledRun", List.of(parts[1]));
+            query.put("scheduledAttempt", List.of(parts[2]));
+            proof = parts[3];
+        }
         String body = jsonBody == null ? "" : jsonBody;
         Map<String, String> headers = ServiceSigner.sign(credential, method, path, query, body);
         HttpRequest.Builder builder = HttpRequest.newBuilder()
@@ -73,7 +86,9 @@ public final class GatewayClient {
                 .header(SignatureHeaders.NONCE, headers.get(SignatureHeaders.NONCE))
                 .header(SignatureHeaders.SIGNATURE, headers.get(SignatureHeaders.SIGNATURE))
                 .header("Accept", "application/json");
-        if (bearerToken != null && !bearerToken.isBlank()) {
+        if (proof != null) {
+            builder.header("Authorization", "Scheduled " + proof);
+        } else if (bearerToken != null && !bearerToken.isBlank()) {
             builder.header("Authorization", "Bearer " + bearerToken);
         }
         if ("GET".equalsIgnoreCase(method)) {

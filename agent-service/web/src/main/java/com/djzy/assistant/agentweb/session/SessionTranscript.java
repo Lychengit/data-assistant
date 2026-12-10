@@ -100,29 +100,31 @@ public final class SessionTranscript {
      * @param trailing 这一轮该显示成什么样子（见 {@link Trailing}）
      */
     public static List<TurnSlice> turns(AgentState state, PlatformLiveTurnState live, Trailing trailing) {
-        if (state == null) {
-            return List.of();
-        }
         List<TurnSlice> turns = new ArrayList<>();
         List<StreamEventView> events = null;
-        for (Msg message : state.getContext()) {
+        String currentId = null;
+        List<Msg> messages = state == null ? List.of() : state.getContext();
+        for (Msg message : messages) {
             if (isNewQuestion(message)) {
                 if (events != null) {
-                    turns.add(new TurnSlice(turnId(turns.size()), withDone(turnId(turns.size()), events)));
+                    turns.add(new TurnSlice(currentId, withDone(currentId, events)));
                 }
                 events = new ArrayList<>();
-                push(events, "user", Map.of("text", questionOf(message), "turnId", turnId(turns.size())));
+                Object scheduled = message.getMetadata().get(com.djzy.assistant.spi.AgentTurn.ATTR_SCHEDULED_RUN);
+                currentId = scheduled instanceof String runId ? "scheduled-" + runId : turnId(turns.size());
+                push(events, "user", Map.of("text", questionOf(message), "turnId", currentId));
                 continue;
             }
             if (events == null) {
                 // 上下文不是从提问开始的（例如运行中途留下的片段）：照样要显示，别把它吞掉
                 events = new ArrayList<>();
-                push(events, "user", Map.of("text", "", "turnId", turnId(turns.size())));
+                currentId = turnId(turns.size());
+                push(events, "user", Map.of("text", "", "turnId", currentId));
             }
             emitMessage(events, message);
         }
         if (events != null) {
-            turns.add(new TurnSlice(turnId(turns.size()), withDone(turnId(turns.size()), events)));
+            turns.add(new TurnSlice(currentId, withDone(currentId, events)));
         }
         if (live != null && trailing != Trailing.NONE) {
             String turnId = turnId(turns.size());

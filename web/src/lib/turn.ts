@@ -43,6 +43,8 @@ export interface Turn {
   clarify: ClarifyPrompt | null;
   statusHint: string | null;
   status: TurnStatus;
+  scheduledLabel?: string;
+  scheduledReport?: { id: string; filename: string };
 }
 
 export function newTurn(id: string, question: string): Turn {
@@ -127,7 +129,22 @@ export function applyEvent(turn: Turn, event: StreamEvent): void {
     case "sandbox_job":
       pushCard(turn, "沙箱任务", String(data.status ?? "job"), String(data.jobId ?? ""), event.seq, data);
       return;
+    case "scheduled": {
+      const format = new Intl.DateTimeFormat("zh-CN", {
+        dateStyle: "short", timeStyle: "short", timeZone: String(data.timezone ?? "Asia/Shanghai")
+      });
+      const date = new Date(String(data.scheduledAt));
+      const time = Number.isNaN(date.getTime()) ? "" : format.format(date);
+      turn.scheduledLabel = [String(data.name ?? "定时任务"), time].filter(Boolean).join(" · ");
+      const skipped = new Date(String(data.skippedFrom));
+      if (!Number.isNaN(skipped.getTime())) turn.statusHint = `已补跑最近一期，跳过 ${format.format(skipped)} 至本期前的计划`;
+      return;
+    }
     case "artifact":
+      if (data.scheduled === true && typeof data.artifactId === "string") {
+        turn.scheduledReport = { id: data.artifactId, filename: String(data.name ?? "报告") };
+        return;
+      }
       pushCard(
         turn,
         "文件",

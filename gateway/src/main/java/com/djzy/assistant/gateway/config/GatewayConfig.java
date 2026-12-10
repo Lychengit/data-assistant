@@ -20,6 +20,9 @@ import com.djzy.assistant.gateway.core.InMemoryUserRateLimiter;
 import com.djzy.assistant.gateway.core.RedisUserRateLimiter;
 import com.djzy.assistant.gateway.core.ServiceRouter;
 import com.djzy.assistant.gateway.core.UserRateLimiter;
+import com.djzy.assistant.gateway.scheduled.ScheduledGatewayIdentity;
+import com.djzy.assistant.gateway.scheduled.ScheduledGatewayMapper;
+import org.springframework.beans.factory.annotation.Value;
 import com.djzy.assistant.common.web.SecurityAuditLog;
 import com.djzy.assistant.common.web.SignatureVerificationFilter;
 import com.djzy.assistant.common.web.auth.JwtUserContextResolver;
@@ -72,8 +75,11 @@ public class GatewayConfig {
      */
     @Bean
     public UserContextResolver gatewayUserContextResolver(
-            UserTokenVerifier tokenVerifier, UserStatusPort userStatusPort) {
-        return new JwtUserContextResolver(tokenVerifier, userStatusPort);
+            UserTokenVerifier tokenVerifier, UserStatusPort userStatusPort,
+            ObjectProvider<ScheduledGatewayMapper> scheduledMapper,
+            @Value("${gateway.scheduled-caller-key:agent-service}") String scheduledCallerKey) {
+        return new ScheduledGatewayIdentity(new JwtUserContextResolver(tokenVerifier, userStatusPort),
+                userStatusPort, scheduledMapper, scheduledCallerKey);
     }
 
     /**

@@ -33,6 +33,7 @@ public record AgentTurn(
      * <p>平台日志不受影响：append-only 事件里记的仍是用户原文，这段只在运行时构造模型消息时拼上。
      */
     public static final String ATTR_CONTEXT_REMINDER = "contextReminder";
+    public static final String ATTR_SCHEDULED_RUN = "scheduledRunId";
 
     public AgentTurn {
         Objects.requireNonNull(turnId, "turnId");

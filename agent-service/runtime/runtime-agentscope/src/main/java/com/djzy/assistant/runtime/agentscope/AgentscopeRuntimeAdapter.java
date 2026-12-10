@@ -479,6 +479,8 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
         if (!session.pendingConfirmResults.isEmpty()) {
             builder.metadata(Map.of(Msg.METADATA_CONFIRM_RESULTS, List.copyOf(session.pendingConfirmResults)));
             session.pendingConfirmResults.clear();
+        } else if (turn.attributes().get(AgentTurn.ATTR_SCHEDULED_RUN) instanceof String runId) {
+            builder.metadata(Map.of(AgentTurn.ATTR_SCHEDULED_RUN, runId));
         }
         return builder.content(contentFor(turn.userText(), turn.attributes())).build();
     }

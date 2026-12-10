@@ -555,6 +555,12 @@ tasks:
     status: "已完成"
     notes: "只允许 read_file 使用当前用户的 JDBC 转存目录，复用 AgentScope 的转存与按行分段；关闭聊天中的 @ 文件引用展开。33 项现有定向测试通过，另验证本地回退被切断和聊天引用不展开。"
 
+  - id: "T1-44"
+    phase: "P1"
+    title: "聊天自定义定时任务"
+    status: "已完成"
+    notes: "本机部署 V40 与 XXL-JOB 到期扫描。聊天管理一次性和 Cron 任务，原会话执行并主动回复。已验收 JVM 问答带出处、医生 HTML 报告及下载隔离、Docker 技能、314 秒真实续期任务、跨节点确认去重、超时、旧凭据失效和结果待核实。后续按实际业务接入自动对账及二进制报告。详情见 TASKS.md。"
+
 backlog:
   - id: "H-01"
     title: "跨副本实时的续看本轮：平台实现框架 MessageBus 接口（RedisMessageBus 默认 / InMemoryMessageBus），LiveTurnChannel 收口读写"

@@ -1,0 +1,168 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.agentweb.scheduled.ScheduledTaskMapper">
+  <sql id="taskColumns">id::text, owner_user_id, session_id, name, instruction, timezone, cron_expression, catch_up, next_run_at, paused</sql>
+  <sql id="runColumns">id::text, task_id::text, owner_user_id, session_id, name, instruction, timezone,
+    scheduled_at, once_only, state, attempt, expires_at, deadline_at, turn_id, confirm_id, confirm_summary,
+    write_started, write_uncertain, write_attempted, completion_observed</sql>
+  <sql id="currentAttempt">id = CAST(#{run.id} AS uuid) AND attempt = #{run.attempt} AND state IN ('starting','running')</sql>
+  <select id="now" resultType="java.time.OffsetDateTime">SELECT clock_timestamp()</select>
+  <select id="list" resultType="map">
+    SELECT t.id::text AS id, t.name, t.instruction, t.session_id AS "sessionId", t.timezone,
+           t.cron_expression AS cron, t.next_run_at AS "nextRunAt", t.paused, t.catch_up AS "catchUp",
+           r.id::text AS "lastRunId", r.state AS "lastState", r.reason AS "lastReason",
+           r.scheduled_at AS "lastScheduledAt", r.skipped_from AS "skippedFrom"
+    FROM agent_scheduled_task t
+    LEFT JOIN LATERAL (
+      SELECT id, state, reason, scheduled_at, skipped_from FROM agent_scheduled_run WHERE task_id=t.id
+      ORDER BY (state='outcome_unknown') DESC,scheduled_at DESC LIMIT 1
+    ) r ON TRUE WHERE t.owner_user_id=#{owner} ORDER BY t.next_run_at NULLS LAST,t.name,t.id
+  </select>
+  <select id="lockTask" resultType="com.djzy.assistant.agentweb.scheduled.ScheduledTaskMapper$Task">
+    SELECT <include refid="taskColumns"/> FROM agent_scheduled_task
+    WHERE id=CAST(#{id} AS uuid) AND owner_user_id=#{owner} FOR UPDATE
+  </select>
+  <select id="due" resultType="com.djzy.assistant.agentweb.scheduled.ScheduledTaskMapper$Task">
+    SELECT <include refid="taskColumns"/> FROM agent_scheduled_task
+    WHERE NOT paused AND next_run_at &lt;= clock_timestamp() ORDER BY next_run_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+  </select>
+  <insert id="insertTask">
+    INSERT INTO agent_scheduled_task(id,owner_user_id,session_id,name,instruction,timezone,cron_expression,catch_up,next_run_at,paused)
+    VALUES(CAST(#{id} AS uuid),#{owner},#{session},#{name},#{instruction},#{timezone},#{cron},#{catchUp},#{next},#{paused})
+  </insert>
+  <update id="modifyTask">
+    UPDATE agent_scheduled_task SET name=#{name},instruction=#{instruction},timezone=#{timezone},
+           cron_expression=#{cron},catch_up=#{catchUp},next_run_at=#{next},paused=#{paused}
+    WHERE id=CAST(#{id} AS uuid) AND owner_user_id=#{owner}
+  </update>
+  <update id="advance">UPDATE agent_scheduled_task SET next_run_at=#{next} WHERE id=CAST(#{id} AS uuid)</update>
+  <update id="rebind">
+    UPDATE agent_scheduled_task SET session_id=#{session}
+    WHERE id=CAST(#{id} AS uuid) AND owner_user_id=#{owner} AND session_id=#{previous}
+  </update>
+  <delete id="deleteTask">DELETE FROM agent_scheduled_task WHERE id=CAST(#{id} AS uuid) AND owner_user_id=#{owner}</delete>
+  <update id="cancelQueued">
+    UPDATE agent_scheduled_run SET state='cancelled',reason='计划已删除',finished_at=clock_timestamp()
+    WHERE task_id=CAST(#{id} AS uuid) AND state='queued'
+  </update>
+  <insert id="insertRun">
+    INSERT INTO agent_scheduled_run(id,task_id,owner_user_id,session_id,name,instruction,timezone,scheduled_at,once_only,state)
+    VALUES(CAST(#{runId} AS uuid),CAST(#{task.id} AS uuid),#{task.owner},#{task.session},#{task.name},
+           #{task.instruction},#{task.timezone},#{scheduled},CAST(#{task.cron} AS text) IS NULL,'queued')
+    ON CONFLICT(task_id,scheduled_at) DO NOTHING
+  </insert>
+  <update id="skipped">
+    UPDATE agent_scheduled_run SET skipped_from=#{from}
+    WHERE id=CAST(#{id} AS uuid)
+  </update>
+  <select id="take" resultType="com.djzy.assistant.agentweb.scheduled.ScheduledTaskMapper$Run" affectData="true" flushCache="true">
+    UPDATE agent_scheduled_run r SET state='starting',attempt=attempt+1,proof_hash=#{proof},
+      budget_ms=COALESCE(budget_ms,#{budget}),active_since=clock_timestamp(),
+      deadline_at=clock_timestamp()+(COALESCE(budget_ms,#{budget})-used_ms)*INTERVAL '1 millisecond',
+      expires_at=clock_timestamp()+LEAST(300000,COALESCE(budget_ms,#{budget})-used_ms)*INTERVAL '1 millisecond'
+    WHERE r.id=(
+      SELECT q.id FROM agent_scheduled_run q
+      WHERE q.state='queued' AND q.ready_at &lt;= clock_timestamp()
+        AND EXISTS (SELECT 1 FROM agent_scheduled_task t WHERE t.id=q.task_id AND NOT t.paused)
+        AND NOT EXISTS (SELECT 1 FROM agent_scheduled_run b WHERE b.task_id=q.task_id
+          AND b.scheduled_at &lt; q.scheduled_at AND b.state IN ('queued','starting','running','awaiting_confirmation','outcome_unknown'))
+      ORDER BY q.ready_at,q.scheduled_at,q.id LIMIT 1 FOR UPDATE OF q SKIP LOCKED
+    ) RETURNING <include refid="runColumns"/>
+  </select>
+  <select id="takeConfirmation" resultType="com.djzy.assistant.agentweb.scheduled.ScheduledTaskMapper$Run" affectData="true" flushCache="true">
+    UPDATE agent_scheduled_run SET state='starting',attempt=attempt+1,proof_hash=#{proof},
+      active_since=clock_timestamp(),completion_observed=FALSE,
+      deadline_at=clock_timestamp()+CASE WHEN #{approved} THEN budget_ms-used_ms ELSE GREATEST(30000,budget_ms-used_ms) END*INTERVAL '1 millisecond',
+      expires_at=clock_timestamp()+LEAST(300000,CASE WHEN #{approved} THEN budget_ms-used_ms ELSE GREATEST(30000,budget_ms-used_ms) END)*INTERVAL '1 millisecond'
+    WHERE owner_user_id=#{owner} AND session_id=#{session} AND confirm_id=#{confirmId}
+      AND state='awaiting_confirmation' AND (NOT #{approved} OR used_ms &lt; budget_ms)
+    RETURNING <include refid="runColumns"/>
+  </select>
+  <select id="pending" resultType="com.djzy.assistant.agentweb.scheduled.ScheduledTaskMapper$Run">
+    SELECT <include refid="runColumns"/> FROM agent_scheduled_run
+    WHERE owner_user_id=#{owner} AND session_id=#{session} AND confirm_id IS NOT NULL
+      AND state IN ('starting','running','awaiting_confirmation')
+    ORDER BY scheduled_at DESC LIMIT 1
+  </select>
+  <update id="bindTurn">
+    UPDATE agent_scheduled_run SET session_id=#{session},turn_id=#{turn},
+      started_at=COALESCE(started_at,clock_timestamp())
+    WHERE <include refid="currentAttempt"/> AND expires_at &gt; clock_timestamp()
+  </update>
+  <select id="targetSession" resultType="string">
+    SELECT session_id FROM agent_scheduled_task WHERE id=CAST(#{run.taskId} AS uuid) AND owner_user_id=#{run.owner}
+  </select>
+  <update id="running">
+    UPDATE agent_scheduled_run SET state='running'
+    WHERE <include refid="currentAttempt"/> AND expires_at &gt; clock_timestamp()
+  </update>
+  <update id="observedCompletion">
+    UPDATE agent_scheduled_run SET completion_observed=TRUE
+    WHERE <include refid="currentAttempt"/> AND expires_at &gt; clock_timestamp()
+  </update>
+  <select id="renew" resultType="java.time.OffsetDateTime" affectData="true" flushCache="true">
+    UPDATE agent_scheduled_run SET expires_at=LEAST(clock_timestamp()+INTERVAL '5 minutes',deadline_at)
+    WHERE <include refid="currentAttempt"/> AND proof_hash=#{proof} AND expires_at &gt; clock_timestamp()
+      AND EXISTS (SELECT 1 FROM sys_user u WHERE u.username=owner_user_id AND lower(u.status)='active')
+    RETURNING expires_at
+  </select>
+  <select id="authorized" resultType="boolean">
+    SELECT EXISTS (SELECT 1 FROM agent_scheduled_run WHERE <include refid="currentAttempt"/> AND expires_at &gt; clock_timestamp())
+  </select>
+  <select id="expired" resultType="com.djzy.assistant.agentweb.scheduled.ScheduledTaskMapper$Run">
+    SELECT <include refid="runColumns"/> FROM agent_scheduled_run
+    WHERE state IN ('starting','running') AND expires_at &lt;= clock_timestamp() ORDER BY expires_at LIMIT 16
+  </select>
+  <update id="defer">
+    UPDATE agent_scheduled_run SET state='queued',reason=#{reason},ready_at=clock_timestamp()+INTERVAL '10 seconds',
+      proof_hash=NULL,expires_at=NULL,active_since=NULL,deadline_at=NULL
+    WHERE <include refid="currentAttempt"/>
+  </update>
+  <update id="retryExpired">
+    UPDATE agent_scheduled_run SET state='queued',reason='执行节点失联，等待重新领取',ready_at=clock_timestamp(),
+      recovery_count=recovery_count+1,completion_observed=FALSE,
+      used_ms=LEAST(budget_ms,used_ms+GREATEST(0,EXTRACT(EPOCH FROM (expires_at-active_since))*1000)::bigint),
+      proof_hash=NULL,expires_at=NULL,active_since=NULL,deadline_at=NULL
+    WHERE <include refid="currentAttempt"/> AND expires_at &lt;= clock_timestamp() AND NOT write_attempted AND recovery_count &lt; 2
+      AND used_ms+GREATEST(0,EXTRACT(EPOCH FROM (expires_at-active_since))*1000)::bigint &lt; budget_ms
+  </update>
+  <select id="settle" resultType="string" affectData="true" flushCache="true">
+    UPDATE agent_scheduled_run SET
+      state=CASE WHEN write_started OR write_uncertain THEN 'outcome_unknown' ELSE #{state} END,
+      reason=CASE WHEN write_started OR write_uncertain THEN '业务写入结果待核实' ELSE #{reason} END,
+      finished_at=CASE WHEN NOT (write_started OR write_uncertain) AND #{state} NOT IN ('awaiting_confirmation','outcome_unknown')
+                       THEN clock_timestamp() ELSE NULL END,
+      used_ms=LEAST(budget_ms,used_ms+COALESCE(GREATEST(0,EXTRACT(EPOCH FROM (LEAST(clock_timestamp(),deadline_at)-active_since))*1000)::bigint,0)),
+      proof_hash=NULL,expires_at=NULL,active_since=NULL,deadline_at=NULL,
+      confirm_id=#{confirmId},confirm_summary=#{summary}
+    WHERE <include refid="currentAttempt"/>
+    RETURNING state
+  </select>
+  <select id="chat" resultType="map">
+    SELECT id::text AS id,state,reason,turn_id AS "turnId",name,scheduled_at AS "scheduledAt",skipped_from AS "skippedFrom",
+      timezone,confirm_id AS "confirmId",confirm_summary AS "confirmSummary",artifact_id::text AS "artifactId",artifact_name AS "artifactName"
+    FROM agent_scheduled_run WHERE owner_user_id=#{owner} AND session_id=#{session}
+    ORDER BY scheduled_at,id
+  </select>
+  <select id="revision" resultType="string">
+    SELECT COALESCE(md5(string_agg(id::text || ':' || state || ':' || attempt::text,',' ORDER BY id)), 'none')
+    FROM agent_scheduled_run WHERE owner_user_id=#{owner} AND session_id=#{session}
+      AND state NOT IN ('queued','starting','running')
+  </select>
+  <update id="attach">
+    UPDATE agent_scheduled_run SET artifact_id=CAST(#{artifactId} AS uuid),artifact_name=#{name}
+    WHERE <include refid="currentAttempt"/> AND expires_at &gt; clock_timestamp() AND artifact_id IS NULL
+  </update>
+  <select id="artifactName" resultType="string">
+    SELECT artifact_name FROM agent_scheduled_run WHERE artifact_id=CAST(#{id} AS uuid)
+      AND owner_user_id=#{owner} AND state='succeeded'
+  </select>
+  <select id="unresolved" resultType="com.djzy.assistant.agentweb.scheduled.ScheduledTaskMapper$Run">
+    SELECT <include refid="runColumns"/> FROM agent_scheduled_run
+    WHERE id=CAST(#{id} AS uuid) AND owner_user_id=#{owner} AND state='outcome_unknown'
+  </select>
+  <update id="resolve">
+    UPDATE agent_scheduled_run SET state='resolved',reason=#{note},finished_at=clock_timestamp()
+    WHERE id=CAST(#{run.id} AS uuid) AND owner_user_id=#{run.owner} AND state='outcome_unknown'
+  </update>
+</mapper>

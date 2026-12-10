@@ -1,5 +1,17 @@
 # XXL-JOB 调度服务
 
+## 聊天定时任务
+
+新环境初始化时会登记 `data-assistant-agent` 执行器组和 `agentScheduledTaskScan`，默认每 5 秒扫描一次。已有 MySQL 卷可重复执行以下登记命令，沿用知识库执行器组已配置的令牌。
+
+```powershell
+Get-Content -Raw agent-scheduled-task-job.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --protocol=socket -u root xxl_job'
+```
+
+先在 Agent 与网关共用的业务 PostgreSQL 应用 V40，然后给 Agent 配置 `AGENT_SCHEDULED_TASKS_ENABLED=true`、`XXL_JOB_ADMIN_ADDRESS` 和 `XXL_JOB_EXECUTOR_TOKEN`。本目录的调度中心地址默认是 `http://127.0.0.1:18080`。调度中心须能访问 Agent 注册的地址。Windows 本机联调可配置 `AGENT_XXL_JOB_EXECUTOR_ADDRESS=http://host.docker.internal:9998/`；否则按部署环境配置执行器地址或 `AGENT_XXL_JOB_EXECUTOR_IP` 与 `AGENT_XXL_JOB_EXECUTOR_PORT`（默认 9998）。每次执行预算默认 15 分钟，可通过 `AGENT_SCHEDULED_RUN_BUDGET` 调整。多节点共用 PostgreSQL、Redis 和对象存储。Agent 调网关的后台凭据通过 HTTPS 传递，本机环回联调可用 HTTP。网关允许定时执行的服务签名密钥标识默认是 `agent-service`，更名时同步配置 `gateway.scheduled-caller-key`。
+
+迁移时，用户计划、执行记录和关联会话随 PostgreSQL 迁移，报告文件随对象存储迁移。调度中心只保存入口的执行器组及轮询配置，可用上述 SQL 在目标环境登记。
+
 本目录使用官方 3.5.0 调度中心和独立 MySQL。MySQL 仅连接调度中心，数据助手业务数据仍保存在 PostgreSQL；MySQL 不映射到宿主机端口，管理页面默认仅绑定本机 `127.0.0.1:18080`。
 
 首次创建数据库卷之前，部署环境须提供 `XXL_JOB_MYSQL_PASSWORD`、`XXL_JOB_ADMIN_PASSWORD` 和 `XXL_JOB_EXECUTOR_TOKEN`；密码和令牌不能写入仓库。SQL 为官方 3.5.0 版本，去掉了示例任务与示例执行器；首次初始化时替换官方默认管理员密码，并创建知识库执行器组及清理任务。任务默认每 30 秒触发，可通过 `XXL_JOB_CLEANUP_CRON` 修改。初始化脚本仅对新卷执行，修改环境变量不会重置已有卷的密码、令牌或任务配置；已有卷需要在调度中心调整。

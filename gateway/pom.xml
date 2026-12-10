@@ -12,6 +12,7 @@
   <name>data-gateway</name>
   <description>data-gateway：G1 验签与身份解析、G3 单点权限判定、G2 转发、G4 保护限额、G5 记账（§18.4.2 / §19.7 / §20.1）</description>
   <dependencies>
+    <dependency><groupId>org.mybatis.spring.boot</groupId><artifactId>mybatis-spring-boot-starter</artifactId><version>3.0.4</version></dependency>
     <dependency>
       <groupId>com.djzy.assistant</groupId>
       <artifactId>common-platform</artifactId>

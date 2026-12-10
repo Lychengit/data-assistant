@@ -4,6 +4,12 @@ import com.djzy.assistant.agentweb.auth.EntryTicket;
 import com.djzy.assistant.agentweb.auth.EntryTicketService;
 import com.djzy.assistant.agentweb.config.AgentServiceProperties;
 import com.djzy.assistant.agentweb.prompt.SystemPromptComposer;
+import com.djzy.assistant.agentweb.scheduled.ScheduledTaskMapper.Run;
+import com.djzy.assistant.agentweb.scheduled.ScheduledTasks;
+import com.djzy.assistant.agentweb.scheduled.ScheduledTasks.Claim;
+import com.djzy.assistant.agentweb.scheduled.ScheduledTools;
+import com.djzy.assistant.agentweb.scheduled.ScheduledTurnWatchdog;
+import com.djzy.assistant.agentweb.scheduled.ScheduledChatHistory;
 import com.djzy.assistant.agentweb.session.ChatSession;
 import com.djzy.assistant.agentweb.session.ChatSessionRegistry;
 import com.djzy.assistant.agentweb.session.CrossInstanceTurnRelay;
@@ -96,6 +102,10 @@ public final class ChatService {
     private final CrossInstanceTurnRelay remoteTurns;
     private final LiveTurnChannel liveChannel;
     private final AgentServiceProperties properties;
+    private ScheduledTasks scheduledTasks;
+    private ScheduledTools scheduledTools;
+    private ScheduledTurnWatchdog scheduledWatchdog;
+    private final Map<String, ScheduledTurn> scheduledTurns = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** 本实例的名字：写进轮次坑位与开始标记，排障时一眼能看出「这一轮是哪台机器在跑」。 */
     private final String instanceId;
@@ -156,7 +166,105 @@ public final class ChatService {
         // 状态库里还留着开始标记 → 有一轮开了头（跑完的轮次会把标记删掉）。
         PlatformLiveTurnState live = catalog.liveTurn(userId, sessionId).orElse(null);
         SessionTranscript.Trailing trailing = trailingOf(userId, sessionId, live);
-        return catalog.history(userId, sessionId, live, trailing);
+        var turns = catalog.history(userId, sessionId, live, trailing);
+        return scheduledTasks == null ? turns : ScheduledChatHistory.project(turns, live, scheduledTasks.chat(userId, sessionId));
+    }
+
+    public void enableScheduledTasks(ScheduledTasks tasks, ScheduledTools tools, ScheduledTurnWatchdog watchdog) {
+        this.scheduledTasks = tasks;
+        this.scheduledTools = tools;
+        this.scheduledWatchdog = watchdog;
+    }
+
+    public String scheduledRevision(String userId, String sessionId) {
+        requireSession(userId, sessionId);
+        return scheduledTasks == null ? "none" : scheduledTasks.revision(userId, sessionId);
+    }
+
+    public ScheduledTools.Download scheduledReport(String userId, String id) {
+        if (scheduledTools == null) throw ApiException.notFound();
+        return scheduledTools.download(userId, id);
+    }
+
+    public void startScheduledTurn(Claim claim) {
+        Run run = claim.run();
+        if (!scheduledTasks.active(run.owner())) {
+            scheduledTasks.settle(run, "failed", "创建者账号已停用", null, null);
+            return;
+        }
+        String target = scheduledTasks.targetSession(run);
+        String sessionId = catalog.exists(run.owner(), target) ? target : catalog.create(run.owner());
+        ChatSession session = requireSession(run.owner(), sessionId);
+        if (session.running() || session.suspended() || turnStore.load(run.owner(), sessionId).isPresent()
+                || scheduledTasks.pending(run.owner(), sessionId) != null
+                || turnGate.isRunning(TurnGateKeys.of(run.owner(), sessionId))) {
+            scheduledTasks.defer(run, "等待原聊天空闲或处理待确认操作");
+            return;
+        }
+        if (!rateLimiter.tryAcquire(run.owner())) {
+            scheduledTasks.defer(run, "等待用户轮次配额");
+            return;
+        }
+        String turnId = UUID.randomUUID().toString();
+        if (!scheduledTasks.bind(run, turnId, sessionId)) return;
+        String plannedAt = run.scheduled().atZoneSameInstant(java.time.ZoneId.of(run.timezone())).toString();
+        String instruction = "定时任务「" + run.name() + "」，计划时间 " + plannedAt + "。请执行以下任务：\n" + run.instruction();
+        var previous = UserContextHolder.get();
+        try {
+            UserContextHolder.set(com.djzy.assistant.common.web.auth.UserContext.of(run.owner()));
+            launch(session, run.owner(), claim.credential(), turnId, instruction, List.of(), false,
+                    new ScheduledTurn(claim, null));
+        } finally {
+            UserContextHolder.set(previous);
+        }
+    }
+
+    public void recoverScheduledTurn(Run run) {
+        TurnLease lease;
+        try {
+            lease = turnGate.acquire(TurnGateKeys.of(run.owner(), run.session()));
+        } catch (TurnBusyException e) {
+            return;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+        }
+        try {
+            reconcileScheduledTurn(run);
+        } finally {
+            lease.close();
+        }
+    }
+
+    private void reconcileScheduledTurn(Run run) {
+        if (run.writeStarted() || run.writeUncertain()) {
+            scheduledTasks.settle(run, "outcome_unknown", "业务写入结果待核实", null, null);
+            return;
+        }
+        if (run.completionObserved() && hasScheduledAnswer(run.owner(), run.session(), run.id())) {
+            scheduledTasks.settle(run, "succeeded", null, null, null);
+            return;
+        }
+        Snapshot snapshot = turnStore.load(run.owner(), run.session()).orElse(null);
+        if (snapshot != null && snapshot.payload().get("confirmPrompt") instanceof Map<?, ?> prompt
+                && prompt.get("id") instanceof String id && (id.equals(run.confirmId()) || (run.turn() != null
+                && catalog.liveTurn(run.owner(), run.session()).filter(live -> run.turn().equals(live.getTurnId())).isPresent()))) {
+            boolean claimed = Boolean.TRUE.equals(snapshot.payload().get("confirmationClaimed"));
+            if (!claimed || (!run.writeAttempted() && turnStore.releaseConfirmationClaim(run.owner(), run.session(), id))) {
+                scheduledTasks.settle(run, "awaiting_confirmation", null, id,
+                        java.util.Objects.toString(prompt.get("summary"), ""));
+            } else {
+                scheduledTasks.settle(run, "outcome_unknown", "写确认续跑中断，请核实已提交的操作", null, null);
+            }
+        } else if (run.writeAttempted() || run.confirmId() != null
+                || ScheduledChatHistory.contains(catalog.persistedHistory(run.owner(), run.session()), run.id())
+                || !scheduledTasks.retryExpired(run)) {
+            scheduledTasks.settle(run, "failed", "执行中断，未找到可交付的完整回复", null, null);
+        }
+    }
+
+    private boolean hasScheduledAnswer(String userId, String sessionId, String runId) {
+        return ScheduledChatHistory.hasAnswer(catalog.persistedHistory(userId, sessionId), runId);
     }
 
     /**
@@ -207,6 +315,10 @@ public final class ChatService {
             throw ApiException.badRequest("消息不能为空");
         }
         ChatSession session = requireSession(userId, sessionId);
+        Run scheduledPending = scheduledTasks == null ? null : scheduledTasks.pending(userId, sessionId);
+        if (scheduledPending != null && !"running".equals(scheduledPending.state())) {
+            throw ApiException.conflict(UnifiedErrors.CONFIRM_PENDING);
+        }
         if (session.running()) {
             throw ApiException.conflict("上一轮还在处理中，请等待完成或停止后再提问");
         }
@@ -276,6 +388,22 @@ public final class ChatService {
     public EntryTicketService.IssuedTicket confirm(
             String userId, String bearerToken, String sessionId, String confirmId, boolean approved) {
         ChatSession session = requireSession(userId, sessionId);
+        Run pending = scheduledTasks == null ? null : scheduledTasks.pending(userId, sessionId);
+        if (pending != null) {
+            if (!confirmId.equals(pending.confirmId())) throw ApiException.conflict(UnifiedErrors.CONFIRM_NOT_UNIQUE);
+            if (session.running() || turnGate.isRunning(TurnGateKeys.of(userId, sessionId)))
+                throw ApiException.conflict("上一轮还在处理中");
+            if (!"awaiting_confirmation".equals(pending.state())) throw ApiException.conflict("定时轮次正在处理这项确认");
+            Claim claim = scheduledTasks.confirm(userId, sessionId, confirmId, approved);
+            if (claim == null) throw ApiException.conflict(approved ? "确认已提交或任务运行时间已用完，可取消过期确认"
+                    : UnifiedErrors.CONFIRM_NOT_UNIQUE);
+            String turnId = UUID.randomUUID().toString();
+            EntryTicketService.IssuedTicket issued = tickets.issue(userId, sessionId, turnId);
+            if (!scheduledTasks.bind(claim.run(), turnId, sessionId)) throw ApiException.conflict(UnifiedErrors.CONFIRM_NOT_UNIQUE);
+            launch(session, userId, claim.credential(), turnId, "", List.of(), true,
+                    new ScheduledTurn(claim, new ConfirmDecision(confirmId, approved, "", System.currentTimeMillis())));
+            return issued;
+        }
         String turnId = UUID.randomUUID().toString();
         AgentSession runtimeSession = session.runtimeSession();
         boolean restored = runtimeSession == null;
@@ -286,7 +414,7 @@ public final class ChatService {
             try {
                 runtimeSession = runtimes.active()
                         .resume(sessionId, snapshot,
-                                runRequest(session, userId, bearerToken, turnId, toolPlane.catalogFor(bearerToken)));
+                                runRequest(session, userId, bearerToken, turnId, toolsFor(bearerToken, null), null));
             } catch (com.djzy.assistant.spi.InvalidConfirmationException e) {
                 throw ApiException.conflict(UnifiedErrors.CONFIRM_NOT_UNIQUE);
             }
@@ -412,6 +540,11 @@ public final class ChatService {
             String text,
             List<String> attachments,
             boolean continuation) {
+        launch(session, userId, bearerToken, turnId, text, attachments, continuation, null);
+    }
+
+    private void launch(ChatSession session, String userId, String bearerToken, String turnId, String text,
+                        List<String> attachments, boolean continuation, ScheduledTurn scheduled) {
         AgentRuntimePort runtime = runtimes.active();
         // 跨副本互斥（T1-07）：**先占坑，再干活**。抢不到就说明这个会话上已经有另一轮在跑
         // （可能在别的实例上），抢不到的那一轮当场收尾——发都发出去了，让人等一轮不会有结果的东西
@@ -420,6 +553,7 @@ public final class ChatService {
         try {
             lease = turnGate.acquire(TurnGateKeys.of(userId, session.sessionId()));
         } catch (TurnBusyException e) {
+            postponeScheduled(scheduled);
             abandonBecauseBusy(session, userId, turnId);
             return;
         } catch (InterruptedException e) {
@@ -427,6 +561,7 @@ public final class ChatService {
             // 不能让请求挂在这里，也不能把中断标记吞掉（吞掉会让上层误以为线程一切正常）。
             Thread.currentThread().interrupt();
             log.warn("等会话坑位时被中断，这一轮放弃：sessionId={} turnId={}", session.sessionId(), turnId);
+            postponeScheduled(scheduled);
             abandonBecauseBusy(session, userId, turnId);
             return;
         }
@@ -435,6 +570,16 @@ public final class ChatService {
         AgentSession startedSession = null;
         Flux<AgentEvent> events;
         try {
+            if (scheduled != null && scheduled.decision == null && turnStore.load(userId, session.sessionId()).isPresent()) {
+                postponeScheduled(scheduled);
+                // This attempt has not written a live marker.
+                finishTurnBookkeeping(session, turnId, true);
+                return;
+            }
+            if (scheduled != null) {
+                scheduled.watch = scheduledWatchdog.watch(scheduled.claim);
+                scheduledTurns.put(turnId, scheduled);
+            }
             // 开始标记供中断后恢复历史。续跑沿用原提问，只在首发时记录用户消息。
             markTurnStarted(session, turnId, questionTextFor(session, userId, text, continuation));
             String traceId = UUID.randomUUID().toString();
@@ -449,19 +594,40 @@ public final class ChatService {
             }
             // 运行时和本轮提示共用同一份能力目录。
             readingCatalog = true;
-            ToolCatalog tools = toolPlane.catalogFor(bearerToken);
+            ToolCatalog tools = toolsFor(bearerToken, scheduled);
             readingCatalog = false;
+            Map<String, Object> attributes = new LinkedHashMap<>();
+            attributes.put(AgentTurn.ATTR_CONTEXT_REMINDER, SystemPromptComposer.turnReminder(tools));
+            if (scheduled != null) attributes.put(AgentTurn.ATTR_SCHEDULED_RUN, scheduled.claim.run().id());
             AgentTurn turn = new AgentTurn(
                     turnId,
                     traceId,
                     text,
                     attachments,
-                    Map.of(AgentTurn.ATTR_CONTEXT_REMINDER, SystemPromptComposer.turnReminder(tools)));
-            startedSession = continuation && session.runtimeSession() != null
-                    ? session.runtimeSession()
-                    : runtime.start(runRequest(session, userId, bearerToken, turnId, tools));
+                    attributes);
+            AgentRunRequest request = runRequest(session, userId, bearerToken, turnId, tools, scheduled);
+            if (scheduled != null && scheduled.decision != null) {
+                // Rebuild the invoker for the current credential on both the original and a replacement node.
+                Snapshot snapshot = turnStore.load(userId, session.sessionId())
+                        .orElseThrow(() -> ApiException.conflict(UnifiedErrors.CONFIRM_NOT_UNIQUE));
+                startedSession = runtime.resume(session.sessionId(), snapshot, request);
+                if (!turnStore.claimConfirmation(userId, session.sessionId(), scheduled.decision.confirmId()))
+                    throw ApiException.conflict(UnifiedErrors.CONFIRM_NOT_UNIQUE);
+                scheduled.decisionClaimed = true;
+                runtime.confirm(startedSession, scheduled.decision);
+            } else {
+                startedSession = continuation && session.runtimeSession() != null ? session.runtimeSession() : runtime.start(request);
+            }
             session.beginTurn(turnId, startedSession);
+            if (scheduled != null && !scheduledTasks.running(scheduled.claim.run())) throw ApiException.unavailable();
             events = Flux.from(runtime.stream(startedSession, turn));
+            if (scheduled != null) {
+                AgentSession activeRuntime = startedSession;
+                events = events.doOnCancel(() -> {
+                    try { runtime.cancel(activeRuntime, "scheduled_timeout"); }
+                    catch (RuntimeException e) { log.warn("停止定时轮次失败 turnId={}", turnId); }
+                }).takeUntilOther(scheduled.watch.stopSignal());
+            }
         } catch (RuntimeMisconfiguredException e) {
             // 配置缺失是**可以照着改**的失败，不能和「服务故障」共用一句「请稍后再试」：
             // 用户唯一能做的动作是去管理端把模型供应商配上，所以把这句原样下发（§20.1.6：不含任何密钥）。
@@ -469,12 +635,15 @@ public final class ChatService {
             failBeforeStream(session, turnId, startedSession, SseEvent.of(
                     SseEventType.ERROR,
                     Map.of("code", AgentErrorCode.LLM_UNAVAILABLE.name(), "message", e.userMessage())));
+            failScheduled(scheduled, turnId, e.userMessage());
             return;
         } catch (RuntimeException e) {
             log.error("发起轮次失败：sessionId={} turnId={}", session.sessionId(), turnId, e);
             if (readingCatalog && e instanceof ApiException api && api.status().value() == 401) {
+                if (scheduled != null) failScheduled(scheduled, turnId, "后台身份已失效或创建者账号不可用");
                 session.endTurn();
                 finishTurnBookkeeping(session, turnId);
+                if (scheduled != null) return;
                 throw api;
             }
             String message = readingCatalog ? "暂时无法读取可用接口，请稍后重试" : UnifiedErrors.SERVICE_UNAVAILABLE;
@@ -483,6 +652,7 @@ public final class ChatService {
             }
             failBeforeStream(session, turnId, startedSession, SseEvent.of(
                     SseEventType.ERROR, Map.of("code", AgentErrorCode.RUNTIME_UNAVAILABLE.name(), "message", message)));
+            failScheduled(scheduled, turnId, message);
             return;
         }
         AtomicBoolean turnEnded = new AtomicBoolean(false);
@@ -490,7 +660,7 @@ public final class ChatService {
         // ThreadLocal。所以在**还在请求线程上**的时候先把身份包一层，回调里才拿得到正确的用户（§20.1.6-5）。
         events.subscribe(
                 UserContextHolder.propagateConsumer(
-                        event -> onEvent(session, turnId, event, turnEnded, text)),
+                        event -> onEvent(session, turnId, event, turnEnded, text, scheduled)),
                 UserContextHolder.propagateConsumer(error -> {
                     log.error("轮次异常：sessionId={} turnId={}", session.sessionId(), turnId, error);
                     // 运行时会把两类**照做就能好**的失败翻译成自己的异常类型：配置缺失（去管理端配模型）、
@@ -512,9 +682,85 @@ public final class ChatService {
                     }
                     emit(session, turnId, SseEvent.of(
                             SseEventType.ERROR, Map.of("code", code, "message", message)));
-                    finish(session, turnId, turnEnded);
+                    try { failScheduled(scheduled, turnId, message); }
+                    finally { finish(session, turnId, turnEnded); }
                 }),
-                UserContextHolder.propagate(() -> finish(session, turnId, turnEnded)));
+                UserContextHolder.propagate(() -> {
+                    try { completeScheduled(scheduled, session, turnId); }
+                    finally { finish(session, turnId, turnEnded); }
+                }));
+    }
+
+    private ToolCatalog toolsFor(String credential, ScheduledTurn scheduled) {
+        ToolCatalog tools = toolPlane.catalogFor(credential);
+        return scheduledTools == null ? tools : scheduledTools.catalog(tools, scheduled == null ? null : scheduled.claim);
+    }
+
+    private void postponeScheduled(ScheduledTurn scheduled) {
+        if (scheduled == null) return;
+        Run run = scheduled.claim.run();
+        if (scheduled.decision == null) scheduledTasks.defer(run, "等待原聊天空闲");
+        else scheduledTasks.settle(run, "awaiting_confirmation", null, run.confirmId(), run.confirmSummary());
+    }
+
+    private void failScheduled(ScheduledTurn scheduled, String turnId, String reason) {
+        if (scheduled == null) return;
+        if (scheduled.decision != null && !scheduled.decisionClaimed) {
+            settleScheduled(scheduled, turnId, "awaiting_confirmation", reason,
+                    scheduled.claim.run().confirmId(), scheduled.claim.run().confirmSummary());
+        } else {
+            settleScheduled(scheduled, turnId, "failed", reason, null, null);
+        }
+    }
+
+    private void completeScheduled(ScheduledTurn scheduled, ChatSession session, String turnId) {
+        if (scheduled == null || scheduled.closed.get()) return;
+        String stopReason = scheduled.watch.stopReason();
+        if (stopReason != null) {
+            settleScheduled(scheduled, turnId, "timed_out", stopReason, null, null);
+        } else if (scheduled.decision != null && !scheduled.decision.approved()) {
+            settleScheduled(scheduled, turnId, "cancelled", "用户拒绝写操作", null, null);
+        } else if (scheduled.error != null) {
+            failScheduled(scheduled, turnId, scheduled.error);
+        } else if (!scheduled.toolFailures.isEmpty()) {
+            failScheduled(scheduled, turnId, "本轮部分操作失败，请查看聊天回复");
+        } else if (scheduled.normalEnd && hasScheduledAnswer(session.userId(), session.sessionId(), scheduled.claim.run().id())) {
+            settleScheduled(scheduled, turnId, "succeeded", null, null, null);
+        } else {
+            failScheduled(scheduled, turnId, "未找到可交付的完整回复");
+        }
+    }
+
+    private void settleScheduled(ScheduledTurn scheduled, String turnId, String state, String reason,
+                                 String confirmId, String summary) {
+        if (!scheduled.closed.compareAndSet(false, true)) return;
+        try {
+            scheduledTasks.settle(scheduled.claim.run(), state, reason, confirmId, summary);
+        } catch (RuntimeException e) {
+            log.warn("定时轮次状态保存失败，将由失联检查核实 runId={} type={}",
+                    scheduled.claim.run().id(), e.getClass().getSimpleName());
+        } finally {
+            if (scheduled.watch != null) scheduled.watch.close();
+            scheduledTurns.remove(turnId, scheduled);
+        }
+    }
+
+    private static final class ScheduledTurn {
+        final Claim claim;
+        final ConfirmDecision decision;
+        final AtomicBoolean closed = new AtomicBoolean();
+        ScheduledTurnWatchdog.Watch watch;
+        boolean decisionClaimed;
+        boolean normalEnd;
+        String confirmId;
+        String summary;
+        String error;
+        final Map<String, Boolean> toolFailures = new java.util.concurrent.ConcurrentHashMap<>();
+
+        ScheduledTurn(Claim claim, ConfirmDecision decision) {
+            this.claim = claim;
+            this.decision = decision;
+        }
     }
 
     /**
@@ -540,19 +786,38 @@ public final class ChatService {
     }
 
     private AgentRunRequest runRequest(
-            ChatSession session, String userId, String bearerToken, String turnId, ToolCatalog tools) {
+            ChatSession session, String userId, String bearerToken, String turnId, ToolCatalog tools, ScheduledTurn scheduled) {
+        var invoker = toolPlane.invokerFor(bearerToken);
+        if (scheduledTools != null)
+            invoker = scheduledTools.invoker(invoker, userId, session.sessionId(), scheduled == null ? null : scheduled.claim);
+        if (scheduled != null && scheduled.decision != null && !scheduled.decision.approved())
+            invoker = request -> reactor.core.publisher.Mono.just(com.djzy.assistant.spi.tool.ToolInvocationResult.denied(
+                    "用户已取消本次执行", "SCHEDULED_CANCELLED"));
+        else if (scheduled != null) {
+            var delegate = invoker;
+            invoker = request -> reactor.core.publisher.Mono.from(delegate.invoke(request)).doOnNext(result -> {
+                String key = request.toolName() + "/" + java.util.Objects.toString(
+                        request.arguments().getOrDefault("endpointCode", request.arguments().get("skillCode")), "");
+                if (result.isSuccess()) scheduled.toolFailures.remove(key);
+                else scheduled.toolFailures.put(key, true);
+            });
+        }
+        long deadline = scheduled == null ? System.currentTimeMillis() + properties.getTurnDeadline().toMillis()
+                : scheduled.claim.run().deadline().toInstant().toEpochMilli();
         return AgentRunRequest.builder()
                 .userId(userId)
                 .sessionId(session.sessionId())
                 .requestId(turnId)
                 .tools(tools)
-                .toolInvoker(toolPlane.invokerFor(bearerToken))
-                .deadlineEpochMs(System.currentTimeMillis() + properties.getTurnDeadline().toMillis())
+                .toolInvoker(invoker)
+                .deadlineEpochMs(deadline)
                 .maxIters(properties.getMaxIters())
                 // 系统提示词每轮现拼：相对时间必须取「这一轮」的值（§6.6），而且要把这一轮的接口清单一起写进去——
                 // 权限被撤销后，工具面每轮刷新是对的，但老会话的历史里还留着「我能查名单」这类旧回答，
                 // 模型回答「你有哪些能力」时会照着历史编；提示词里这份清单是它唯一该信的口径。
-                .systemPromptPrefix(SystemPromptComposer.compose(Instant.now(), tools))
+                .systemPromptPrefix(scheduled == null ? SystemPromptComposer.compose(Instant.now(), tools)
+                        : SystemPromptComposer.compose(scheduled.claim.run().scheduled().toInstant(),
+                                java.time.ZoneId.of(scheduled.claim.run().timezone()), tools))
                 .build();
     }
 
@@ -582,7 +847,8 @@ public final class ChatService {
         projector.project(event).ifPresent(sse -> emit(session, event.turnId(), sse));
     }
 
-    private void onEvent(ChatSession session, String turnId, AgentEvent event, AtomicBoolean turnEnded, String userText) {
+    private void onEvent(ChatSession session, String turnId, AgentEvent event, AtomicBoolean turnEnded, String userText,
+                         ScheduledTurn scheduled) {
         // 停止信号要在这里看一眼：停止请求可能落在别的实例上，只有共享信号能传过来。
         // 代价是每个流事件一次很轻的读取，换来的是「无论请求落到哪台机器都停得掉」。
         if (stopSignals.isRequested(session.sessionId(), turnId)) {
@@ -592,6 +858,22 @@ public final class ChatService {
             return;
         }
         record(session, withUserText(event, userText));
+        if (scheduled != null) {
+            switch (event.type()) {
+                case AWAITING_CONFIRM -> {
+                    scheduled.confirmId = java.util.Objects.toString(event.payload().get("confirmId"), "");
+                    scheduled.summary = java.util.Objects.toString(event.payload().get("summary"), "");
+                }
+                case TURN_END -> {
+                    scheduled.normalEnd = !suspended(event);
+                    if (scheduled.normalEnd && scheduled.error == null && scheduled.confirmId == null && scheduled.toolFailures.isEmpty())
+                        scheduledTasks.observedCompletion(scheduled.claim.run());
+                }
+                case ERROR, EXCEED_MAX_ITERS, ALL_TOOLS_DENIED -> scheduled.error =
+                        java.util.Objects.toString(event.payload().get("userMessage"), "Agent 未能完成本次任务");
+                default -> { }
+            }
+        }
         if (event.type() == AgentEventType.AWAITING_CONFIRM) {
             // 先记下来：框架拦下写调用后发的是 REQUEST_STOP，终点事件上不会带 suspended 标记。
             session.markConfirmRaised();
@@ -602,7 +884,12 @@ public final class ChatService {
             // 后者是实测补上的：只认前者的话会话不会被标成挂起，用户点「确认」拿到 409（2026-09-27 实测）。
             if (suspended(event) || session.confirmRaised()) {
                 session.markSuspended();
-                saveSuspendSnapshot(session);
+                boolean saved = saveSuspendSnapshot(session);
+                if (scheduled != null) {
+                    if (!saved || scheduled.confirmId == null || scheduled.confirmId.isBlank())
+                        failScheduled(scheduled, turnId, "待确认状态未能保存，请核实原聊天");
+                    else settleScheduled(scheduled, turnId, "awaiting_confirmation", null, scheduled.confirmId, scheduled.summary);
+                }
                 // 挂起也是「这一轮跑完了」（等用户确认），坑位要放掉，否则用户点确认时会被自己挡住。
                 // 但**开始标记要留着**：续跑那一轮会接着用它记住「用户问的是什么」。
                 finishTurnBookkeeping(session, turnId, true);
@@ -652,16 +939,18 @@ public final class ChatService {
      *
      * <p>落库失败**不让这一轮炸掉**：用户已经拿到确认卡，进程内确认照样能走完；只是重启后接不回来，所以按 ERROR 告警（§10.2）。
      */
-    private void saveSuspendSnapshot(ChatSession session) {
+    private boolean saveSuspendSnapshot(ChatSession session) {
         AgentSession runtimeSession = session.runtimeSession();
         if (runtimeSession == null) {
-            return;
+            return false;
         }
         try {
             Snapshot snapshot = runtimes.active().snapshot(runtimeSession);
             turnStore.save(session.userId(), session.sessionId(), snapshot);
+            return true;
         } catch (RuntimeException e) {
             log.error("挂起快照落库失败（重启 / 换 pod 后将无法续跑）：sessionId={}", session.sessionId(), e);
+            return false;
         }
     }
 
@@ -884,6 +1173,8 @@ public final class ChatService {
         if (!session.endTurnIfRunning()) {
             return;
         }
+        ScheduledTurn scheduled = scheduledTurns.get(turnId);
+        if (scheduled != null) settleScheduled(scheduled, turnId, "cancelled", "用户停止本次任务", null, null);
         AgentSession runtimeSession = session.runtimeSession();
         if (runtimeSession != null) {
             try {

@@ -71,6 +71,11 @@ public final class SessionCatalog {
         return history(userId, sessionId, null, SessionTranscript.Trailing.NONE);
     }
 
+    /** Recovery must distinguish an unavailable state store from a round that was never saved. */
+    public List<SessionTranscript.TurnSlice> persistedHistory(String userId, String sessionId) {
+        return SessionTranscript.turns(stateStore.get(userId, sessionId, AGENT_STATE_KEY, AgentState.class).orElse(null));
+    }
+
     /**
      * 历史会话，并补上「开始了但没跑完」的那一轮（T1-08 / T1-09）。
      *

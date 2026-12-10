@@ -33,6 +33,14 @@ agent-service:
   turn-deadline: ${AGENT_TURN_DEADLINE:5m}
   stream-timeout: ${AGENT_STREAM_TIMEOUT:10m}
   turns-per-minute: ${AGENT_TURNS_PER_MINUTE:30}
+  scheduled-tasks:
+    enabled: ${AGENT_SCHEDULED_TASKS_ENABLED:false}
+    run-budget: ${AGENT_SCHEDULED_RUN_BUDGET:15m}
+    admin-address: ${XXL_JOB_ADMIN_ADDRESS:}
+    access-token: ${XXL_JOB_EXECUTOR_TOKEN:}
+    executor-address: ${AGENT_XXL_JOB_EXECUTOR_ADDRESS:}
+    executor-ip: ${AGENT_XXL_JOB_EXECUTOR_IP:}
+    executor-port: ${AGENT_XXL_JOB_EXECUTOR_PORT:9998}
   # 入场券落点：redis（默认，多副本必须用——单实例内存券无法保证跨实例一次性）或 memory（仅本机开发）。
   ticket-store: ${AGENT_TICKET_STORE:redis}
   # 限流计数落点（§2.3：计数一律 Redis，禁止本地内存计数；各数一份会让额度放大成「副本数 × 配置值」）。

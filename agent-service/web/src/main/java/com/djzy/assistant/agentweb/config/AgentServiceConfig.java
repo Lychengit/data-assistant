@@ -1,5 +1,9 @@
 package com.djzy.assistant.agentweb.config;
 
+import com.djzy.assistant.agentweb.scheduled.ScheduledTasks;
+import com.djzy.assistant.agentweb.scheduled.ScheduledTools;
+import com.djzy.assistant.agentweb.scheduled.ScheduledTurnWatchdog;
+
 import com.djzy.assistant.agentweb.auth.EntryTicketService;
 import com.djzy.assistant.agentweb.auth.EntryTicketStore;
 import com.djzy.assistant.agentweb.auth.InMemoryEntryTicketStore;
@@ -178,15 +182,24 @@ public class AgentServiceConfig {
      */
     @Bean
     public SessionTurnGate sessionTurnGate(
-            AgentServiceProperties properties, ObjectProvider<StringRedisTemplate> redisProvider) {
+            AgentServiceProperties properties, ObjectProvider<StringRedisTemplate> redisProvider,
+            ObjectProvider<ScheduledTasks> scheduled) {
+        Duration lease = turnLease(properties, scheduled.getIfAvailable());
         if ("redis".equalsIgnoreCase(properties.getTurnGateStore())) {
             StringRedisTemplate template = redisProvider.getIfAvailable();
             if (template == null) {
                 throw new IllegalStateException("agent-service.turn-gate-store=redis 但容器中没有 StringRedisTemplate");
             }
-            return new RedisSessionTurnGate(template, properties.turnLease());
+            return new RedisSessionTurnGate(template, lease);
         }
-        return new InMemorySessionTurnGate(properties.turnLease());
+        return new InMemorySessionTurnGate(lease);
+    }
+
+    private static Duration turnLease(AgentServiceProperties properties, ScheduledTasks scheduled) {
+        Duration normal = properties.turnLease();
+        if (scheduled == null) return normal;
+        Duration budget = Duration.ofMillis(scheduled.budgetMs()).plusMinutes(1);
+        return normal.compareTo(budget) >= 0 ? normal : budget;
     }
 
     @Bean
@@ -629,7 +642,7 @@ public class AgentServiceConfig {
             SessionCatalog sessionCatalog,
             SessionTurnGate sessionTurnGate,
             LiveTurnChannel liveTurnChannel,
-            AgentServiceProperties properties) {
+            AgentServiceProperties properties, ObjectProvider<ScheduledTasks> scheduled) {
         Duration streamTimeout = properties.getStreamTimeout();
         Duration waitBudget = streamTimeout.minusSeconds(5);
         if (waitBudget.isNegative() || waitBudget.isZero()) {
@@ -645,7 +658,7 @@ public class AgentServiceConfig {
                 // 而「跑完了 / 没人管了 / 超时了」这三种结局本来就不需要毫秒级粒度
                 Duration.ofSeconds(1),
                 waitBudget,
-                properties.turnLease());
+                turnLease(properties, scheduled.getIfAvailable()));
     }
 
     @Bean
@@ -665,8 +678,10 @@ public class AgentServiceConfig {
             PlatformLiveTurnStore platformLiveTurnStore,
             CrossInstanceTurnRelay crossInstanceTurnRelay,
             LiveTurnChannel liveTurnChannel,
-            AgentServiceProperties properties) {
-        return new ChatService(
+            AgentServiceProperties properties,
+            ObjectProvider<ScheduledTasks> scheduledTasks, ObjectProvider<ScheduledTools> scheduledTools,
+            ObjectProvider<ScheduledTurnWatchdog> scheduledWatchdog) {
+        var chat = new ChatService(
                 registry,
                 sessionCatalog,
                 tickets,
@@ -685,6 +700,8 @@ public class AgentServiceConfig {
                 // 实例名写进轮次坑位与开始标记：排障时一眼看出「这一轮是哪台机器在跑」
                 instanceId(properties),
                 properties);
+        scheduledTasks.ifAvailable(tasks -> chat.enableScheduledTasks(tasks, scheduledTools.getObject(), scheduledWatchdog.getObject()));
+        return chat;
     }
 
     static String instanceId(AgentServiceProperties properties) {

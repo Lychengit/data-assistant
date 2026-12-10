@@ -1,4 +1,4 @@
-import { request } from "@/api/http";
+import { request, requestBlob } from "@/api/http";
 
 /**
  * 对话入口（§12.1 / §19.4）：**两步走**。
@@ -21,6 +21,21 @@ export interface TicketBody {
 export async function createSession(): Promise<string> {
   const body = await request<{ sessionId: string }>("/v1/agent/sessions", { method: "POST" });
   return body.sessionId;
+}
+
+export async function scheduledRevision(sessionId: string): Promise<string> {
+  const result = await request<{ revision: string }>(`/v1/agent/sessions/${encodeURIComponent(sessionId)}/scheduled-revision`);
+  return result.revision;
+}
+
+export async function downloadScheduledReport(id: string, filename: string): Promise<void> {
+  const blob = await requestBlob(`/v1/agent/scheduled-reports/${encodeURIComponent(id)}`);
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function startTurn(sessionId: string, text: string): Promise<TicketBody> {

@@ -7,6 +7,7 @@ import com.djzy.assistant.spi.tool.ToolSpec;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.time.ZoneId;
 import java.util.List;
 
 /**
@@ -37,17 +38,24 @@ public final class SystemPromptComposer {
      * @param catalog 这一轮真正挂给模型的工具清单（就是 {@code AgentRunRequest.tools} 那一份，必须同源）
      */
     public static String compose(Instant now, ToolCatalog catalog) {
-        LocalDate today = BusinessTime.dateOf(now);
+        return compose(now, BusinessTime.ZONE, catalog);
+    }
+
+    public static String compose(Instant now, ZoneId zone, ToolCatalog catalog) {
+        LocalDate today = now.atZone(zone).toLocalDate();
         YearMonth month = BusinessTime.monthOf(today);
         YearMonth quarterStart = BusinessTime.quarterStartOf(today);
         BusinessTime.DateRange recent = BusinessTime.recentDaysOf(today, BusinessTime.RECENT_DAYS);
 
         StringBuilder prompt = new StringBuilder();
         prompt.append("你是「数据助手」，根据用户当前可用的技能和接口回答问题。\n\n");
-        prompt.append("【时间口径】（业务时区 Asia/Shanghai；下面这些值已由程序算好，直接采用，不要自己推算日期）\n");
+        prompt.append("【时间口径】（时区 ").append(zone.getId())
+                .append("；下面这些值已由程序算好，直接采用，不要自己推算日期）\n");
         prompt.append("- 今天：").append(today).append('\n');
         prompt.append("- 本月：").append(month).append('\n');
         prompt.append("- 上个月：").append(BusinessTime.previousMonthOf(today)).append('\n');
+        LocalDate week = today.minusDays(today.getDayOfWeek().getValue() - 1L);
+        prompt.append("- 上周：").append(week.minusWeeks(1)).append(" 起，至 ").append(week).append(" 不含\n");
         prompt.append("- 本季度：").append(quarterStart).append("-01 起（左闭右开，到 ")
                 .append(quarterStart.plusMonths(3)).append("-01 不含）\n");
         prompt.append("- 上季度：").append(BusinessTime.previousQuarterStartOf(today)).append("-01 起（左闭右开，到 ")

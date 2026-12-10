@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import { downloadScheduledReport } from "@/api/agent";
 import type { Turn } from "@/lib/turn";
 
 /**
@@ -13,6 +14,22 @@ const props = defineProps<{ turn: Turn; showReasoning: boolean }>();
 const emit = defineEmits<{ (e: "confirm", confirmId: string, approved: boolean): void }>();
 
 const feedback = ref<"up" | "down" | null>(null);
+const downloading = ref(false);
+const downloadError = ref("");
+
+async function downloadReport(): Promise<void> {
+  const report = props.turn.scheduledReport;
+  if (!report || downloading.value) return;
+  downloading.value = true;
+  downloadError.value = "";
+  try {
+    await downloadScheduledReport(report.id, report.filename);
+  } catch (error) {
+    downloadError.value = error instanceof Error ? error.message : "报告暂时无法下载";
+  } finally {
+    downloading.value = false;
+  }
+}
 
 const sources = computed<string[]>(() => {
   const raw = props.turn.final?.["sources"] ?? props.turn.final?.["sourcesLabel"];
@@ -48,9 +65,10 @@ const answerText = computed<string>(() => {
 
 <template>
   <div class="turn">
-    <div class="bubble user">{{ turn.question }}</div>
+    <div v-if="!turn.scheduledLabel" class="bubble user">{{ turn.question }}</div>
 
     <div class="bubble assistant">
+      <p v-if="turn.scheduledLabel" class="muted hint">定时执行 · {{ turn.scheduledLabel }}</p>
       <p v-if="turn.statusHint" class="muted hint">{{ turn.statusHint }}</p>
 
       <details v-if="showReasoning && turn.reasoning.length" class="reasoning">
@@ -87,6 +105,10 @@ const answerText = computed<string>(() => {
       </div>
 
       <div v-if="answerText" class="answer" :class="{ streaming: turn.status === 'running' }">{{ answerText }}</div>
+      <button v-if="turn.scheduledReport" type="button" :disabled="downloading" @click="downloadReport">
+        下载 {{ turn.scheduledReport.filename }}
+      </button>
+      <p v-if="downloadError" class="muted">{{ downloadError }}</p>
 
       <div v-if="turn.knowledgeSources?.length" class="meta">
         <span class="muted">检索到的原文件：</span>

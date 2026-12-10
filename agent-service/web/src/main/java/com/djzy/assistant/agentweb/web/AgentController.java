@@ -8,6 +8,9 @@ import com.djzy.assistant.common.web.auth.UserContext;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.nio.charset.StandardCharsets;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -68,6 +71,22 @@ public class AgentController {
         body.put("sessionId", sessionId);
         body.put("turns", chatService.history(userId, sessionId));
         return ResponseEntity.ok(body);
+    }
+
+    @GetMapping("/sessions/{sessionId}/scheduled-revision")
+    public Map<String, String> scheduledRevision(@CurrentUser String userId, @PathVariable String sessionId) {
+        return Map.of("revision", chatService.scheduledRevision(userId, sessionId));
+    }
+
+    @GetMapping("/scheduled-reports/{id}")
+    public ResponseEntity<byte[]> scheduledReport(@CurrentUser String userId, @PathVariable String id) {
+        var file = chatService.scheduledReport(userId, id);
+        return ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .header("X-Content-Type-Options", "nosniff")
+                .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        ContentDisposition.attachment().filename(file.filename(), StandardCharsets.UTF_8).build().toString())
+                .body(file.bytes());
     }
 
     /**

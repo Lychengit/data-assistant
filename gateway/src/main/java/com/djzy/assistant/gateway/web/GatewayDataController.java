@@ -1,5 +1,8 @@
 package com.djzy.assistant.gateway.web;
 
+import com.djzy.assistant.gateway.scheduled.ScheduledGatewayIdentity;
+import org.springframework.web.bind.annotation.RequestAttribute;
+
 import com.djzy.assistant.common.api.ApiDescriptor;
 import com.djzy.assistant.common.api.ApiEnvelope;
 import com.djzy.assistant.common.api.ApiRegistry;
@@ -79,7 +82,9 @@ public class GatewayDataController {
     @PostMapping(path = "/v1/gateway/endpoint-call", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<String> endpointCall(
             @RequestBody(required = false) CodeCallRequest request,
-            @CurrentUser UserContext userContext, PermissionAuditRecorder audit) {
+            @CurrentUser UserContext userContext, PermissionAuditRecorder audit,
+            @RequestAttribute(name = ScheduledGatewayIdentity.EXECUTION, required = false)
+            ScheduledGatewayIdentity.Execution scheduled) {
         if (request == null || isBlank(request.endpointCode()) || isBlank(request.requestId())
                 || !request.endpointCode().matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")) {
             audit.deny("ENDPOINT_CODE_INVALID");
@@ -108,14 +113,19 @@ public class GatewayDataController {
         }
         ApiDescriptor target = new ApiDescriptor(registered.id(), registered.name(), metadata.service(),
                 metadata.httpMethod(), metadata.httpPath(), registered.kind(), registered.enabled(), metadata.code());
-        return performCall(request, userContext, audit, metadata.code(), metadata.metadataVersion(), target);
+        if (scheduled != null && !scheduled.session().equals(request.sessionId())) {
+            audit.deny("SCHEDULED_SESSION_MISMATCH");
+            return error(HttpStatus.FORBIDDEN, UnifiedErrors.FORBIDDEN);
+        }
+        return performCall(request, userContext, audit, metadata.code(), metadata.metadataVersion(), target, scheduled);
     }
 
     public record CodeCallRequest(String endpointCode, String skillCode, String requestId, Map<String, Object> args,
             String sessionId, String confirmId) {}
 
     private ResponseEntity<String> performCall(CodeCallRequest request, UserContext userContext,
-            PermissionAuditRecorder audit, String endpointCode, String metadataVersion, ApiDescriptor target) {
+            PermissionAuditRecorder audit, String endpointCode, String metadataVersion, ApiDescriptor target,
+            ScheduledGatewayIdentity.Execution scheduled) {
         String userId = userContext.userId();
 
         // G4：用户级限速（计数放在共享存储里，多副本才同一口径，§2.3）
@@ -166,6 +176,12 @@ public class GatewayDataController {
             }
         }
 
+        boolean trackedWrite = scheduled != null && descriptor.kind().isWrite();
+        if (trackedWrite && !scheduled.beginWrite()) {
+            audit.deny("SCHEDULED_WRITE_NOT_AVAILABLE");
+            return error(HttpStatus.CONFLICT, UnifiedErrors.SERVICE_UNAVAILABLE);
+        }
+
         // G5：放行也记账（谁 / 哪个接口 / 什么时候）
         audit.allow();
 
@@ -173,8 +189,10 @@ public class GatewayDataController {
         String traceId = userContext.traceId() == null ? requestId : userContext.traceId();
         CallerInfo caller = new CallerInfo(userId, requestId, traceId, request.skillCode(), request.confirmId(), endpointCode, metadataVersion);
         ApiEnvelope<Map<String, Object>> envelope = new ApiEnvelope<>(caller, request.args());
+        boolean uncertain = true;
         try {
             DownstreamResponse response = downstream.send(envelope, descriptor);
+            uncertain = response.status() >= 500;
             if (HttpStatusCode.valueOf(response.status()).is5xxServerError()) {
                 breaker.recordFailure();
             } else {
@@ -191,6 +209,8 @@ public class GatewayDataController {
             return error(
                     e.isTimeout() ? HttpStatus.GATEWAY_TIMEOUT : HttpStatus.BAD_GATEWAY,
                     UnifiedErrors.SERVICE_UNAVAILABLE);
+        } finally {
+            if (trackedWrite) scheduled.endWrite(uncertain);
         }
     }
 

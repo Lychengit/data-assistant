@@ -166,21 +166,25 @@ async function toggleArchive(item: agent.SessionSummary): Promise<void> {
 }
 
 /** 切换历史会话：先摘掉旧连接，再用回放事件重建整个对话。 */
-async function openSession(id: string): Promise<void> {
-  if (id === sessionId.value) {
+async function openSession(id: string, refresh = false): Promise<void> {
+  if (!refresh && id === sessionId.value) {
     return;
   }
   // 先摘引用再 close：close() 会同步回调 closed，留着引用会把「主动切走」记成「连接失败」
   detachStream();
   sessionId.value = id;
-  turns.value = [];
-  active = null;
+  if (!refresh) {
+    turns.value = [];
+    active = null;
+  }
   lastSeq.value = null;
   streamStatus.value = "idle";
   streamDetail.value = null;
   historyLoading.value = true;
   try {
     const history = await agent.sessionHistory(id);
+    if (sessionId.value !== id) return;
+    turns.value = [];
     let maxSeq: number | null = null;
     for (const slice of history) {
       const turn = pushTurn(newTurn(slice.turnId, ""));
@@ -207,11 +211,40 @@ async function openSession(id: string): Promise<void> {
       attach();
     }
   } catch (error) {
-    reportError(error);
+    if (sessionId.value === id) reportError(error);
   } finally {
-    historyLoading.value = false;
-    persist();
-    await scrollToEnd();
+    if (sessionId.value === id) {
+      historyLoading.value = false;
+      persist();
+      await scrollToEnd();
+    }
+  }
+}
+
+let schedulePoll: number | undefined;
+let checkingSchedule = false;
+let scheduleRevision = "none";
+let scheduleSession: string | null = null;
+
+async function checkScheduledReplies(): Promise<void> {
+  const id = sessionId.value;
+  if (!id || checkingSchedule || document.hidden || historyLoading.value || busy.value || runningTurn.value) return;
+  checkingSchedule = true;
+  try {
+    const revision = await agent.scheduledRevision(id);
+    if (sessionId.value !== id || historyLoading.value || busy.value || runningTurn.value) return;
+    if (scheduleSession !== id) {
+      scheduleSession = id;
+      scheduleRevision = "none";
+    }
+    if (scheduleRevision !== revision) {
+      await openSession(id, true);
+      if (sessionId.value === id && !streamDetail.value) scheduleRevision = revision;
+    }
+  } catch {
+    // A transient polling failure will be retried on the next tick.
+  } finally {
+    checkingSchedule = false;
   }
 }
 
@@ -219,7 +252,7 @@ async function send(): Promise<void> {
   const text = question.value.trim();
   // 生成中不发新一轮：服务端的轮次闸门本来也会拒（「上一轮还在处理中」），
   // 但让界面自己先说清楚更好——这段时间发送键已经变成停止键了。
-  if (!text || busy.value || runningTurn.value || !(await ensureFreshToken())) {
+  if (!text || busy.value || historyLoading.value || runningTurn.value || !(await ensureFreshToken())) {
     return;
   }
   busy.value = true;
@@ -471,10 +504,17 @@ onMounted(async () => {
   // 新开的标签页没有会话快照，但历史在服务端：直接接上最近聊过的那个（Codex 的做法）
   if (!sessionId.value && sessions.value.length) {
     await openSession(sessions.value[0].sessionId);
+  } else if (sessionId.value) {
+    await openSession(sessionId.value, true);
   }
+  void checkScheduledReplies();
+  schedulePoll = window.setInterval(checkScheduledReplies, 5000);
+  document.addEventListener("visibilitychange", checkScheduledReplies);
 });
 
 onBeforeUnmount(() => {
+  window.clearInterval(schedulePoll);
+  document.removeEventListener("visibilitychange", checkScheduledReplies);
   persist();
   stream?.close();
 });

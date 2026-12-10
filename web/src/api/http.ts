@@ -53,14 +53,23 @@ export function onAccessTokenChanged(listener: (token: string | null) => void): 
 }
 
 export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  return parse<T>(await requestResponse(path, options));
+}
+
+export async function requestBlob(path: string): Promise<Blob> {
+  const response = await requestResponse(path, {});
+  if (!response.ok) await parse(response);
+  return response.blob();
+}
+
+async function requestResponse(path: string, options: RequestOptions): Promise<Response> {
   const response = await send(path, options);
   if (response.status === 401 && options.retryOnUnauthorized !== false && refresher) {
     if (await refresher()) {
-      const retried = await send(path, { ...options, retryOnUnauthorized: false });
-      return parse<T>(retried);
+      return send(path, { ...options, retryOnUnauthorized: false });
     }
   }
-  return parse<T>(response);
+  return response;
 }
 
 async function send(path: string, options: RequestOptions): Promise<Response> {
