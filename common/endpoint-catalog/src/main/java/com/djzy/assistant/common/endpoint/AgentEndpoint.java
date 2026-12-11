@@ -1,6 +1,7 @@
 package com.djzy.assistant.common.endpoint;
 
 import com.djzy.assistant.common.api.ApiKind;
+import com.djzy.assistant.common.api.ConfirmationPolicy;
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -17,4 +18,6 @@ public @interface AgentEndpoint {
     String[] whenNotToUse() default {};
     /** 必须由接口开发者显式声明，不能将未声明的副作用默认为只读。 */
     ApiKind sideEffect();
+    /** 默认按副作用决定是否需要确认，只有接口开发者可在此覆盖。 */
+    ConfirmationPolicy confirmation() default ConfirmationPolicy.DEFAULT;
 }

@@ -806,7 +806,8 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
         ToolUseBlock call = toolCalls.get(0);
         var tool = target.request.tools().find(call.getName()).orElseThrow(() -> new IllegalArgumentException("工具不存在"));
         Object selected = call.getInput().get("endpointCode");
-        if (!EndpointToolPolicy.TOOL_NAME.equals(tool.name()) || !EndpointToolPolicy.isWrite(tool.tags(), selected).orElse(false)) {
+        if (!EndpointToolPolicy.TOOL_NAME.equals(tool.name())
+                || !EndpointToolPolicy.requiresConfirmation(tool.tags(), selected).orElse(false)) {
             throw new IllegalArgumentException("接口不需要确认或不可用");
         }
         ConfirmPrompt prompt = confirmPromptFor(toolCalls);

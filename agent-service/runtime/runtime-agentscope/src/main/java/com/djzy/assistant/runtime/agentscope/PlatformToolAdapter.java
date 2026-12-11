@@ -126,21 +126,17 @@ final class PlatformToolAdapter extends ToolBase {
     }
 
     /**
-     * 工具自检（§19.9 / §18.4.5 W1）：写操作**执行前**必须先问用户。
-     *
-     * <p>为什么只对写操作 ASK：读操作问一遍等于把「查个数」也变成一次人工审批，用户会直接关掉这个功能；
-     * 而写操作（对外产生副作用、留下工件）本来就该有一次明确的人工点头。
-     *
-     * <p>为什么读操作回 {@code passthrough} 而不是 {@code allow}：透传表示「我这一层没有意见」，
-     * 判定权留给网关；回 {@code allow} 则等于替网关答应了。
+     * 接口调用由受信目录决定是否弹卡，其余平台工具沿用自身声明的读写策略。
+     * 免确认的接口透传，权限仍由网关复核。
      */
     @Override
     public Mono<PermissionDecision> checkPermissions(
             Map<String, Object> toolInput, PermissionContextState context) {
         if (EndpointToolPolicy.TOOL_NAME.equals(spec.name())) {
-            var write = EndpointToolPolicy.isWrite(spec.tags(), toolInput == null ? null : toolInput.get("endpointCode"));
-            if (write.isEmpty()) return Mono.just(PermissionDecision.deny("接口不可用"));
-            return Mono.just(write.get() ? PermissionDecision.ask("确认调用接口") : PermissionDecision.passthrough(spec.name()));
+            var confirm = EndpointToolPolicy.requiresConfirmation(spec.tags(),
+                    toolInput == null ? null : toolInput.get("endpointCode"));
+            if (confirm.isEmpty()) return Mono.just(PermissionDecision.deny("接口不可用"));
+            return Mono.just(confirm.get() ? PermissionDecision.ask("确认调用接口") : PermissionDecision.passthrough(spec.name()));
         }
         if (spec.sideEffect().isWrite()) {
             return Mono.just(PermissionDecision.ask(spec.name()));

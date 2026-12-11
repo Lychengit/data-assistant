@@ -1,5 +1,6 @@
 package com.djzy.assistant.gateway.scheduled;
 
+import com.djzy.assistant.common.api.ScheduledTaskCapability;
 import com.djzy.assistant.common.identity.UserStatusPort;
 import com.djzy.assistant.common.security.Hmac;
 import com.djzy.assistant.common.web.RequestAttributes;
@@ -15,6 +16,7 @@ import org.springframework.beans.factory.ObjectProvider;
 /** Background identity applies only to the existing Agent tool surface. */
 public final class ScheduledGatewayIdentity implements UserContextResolver {
     public static final String EXECUTION = "scheduledExecution";
+    public static final String INTERACTIVE_AGENT = "interactiveAgentCaller";
     private static final String CALL = "/v1/gateway/endpoint-call";
     private static final Set<String> READS = Set.of(
             "/v1/permission/catalog", "/v1/permission/skill-definitions");
@@ -44,7 +46,11 @@ public final class ScheduledGatewayIdentity implements UserContextResolver {
         if (!authorization.startsWith("Scheduled ")) {
             if (request.getParameterMap().containsKey("scheduledRun") || request.getParameterMap().containsKey("scheduledAttempt"))
                 return Optional.empty();
-            return login.resolve(request);
+            Optional<UserContext> user = login.resolve(request);
+            if (user.isPresent() && agentKey.equals(request.getAttribute(RequestAttributes.CALLER_KEY_ID))) {
+                request.setAttribute(INTERACTIVE_AGENT, Boolean.TRUE);
+            }
+            return user;
         }
         String proof = authorization.substring("Scheduled ".length());
         if (!agentKey.equals(request.getAttribute(RequestAttributes.CALLER_KEY_ID))
@@ -68,6 +74,11 @@ public final class ScheduledGatewayIdentity implements UserContextResolver {
     private static String single(HttpServletRequest request, String name) {
         String[] values = request.getParameterValues(name);
         return values != null && values.length == 1 ? values[0] : null;
+    }
+
+    /** 定时轮次只携带本次执行凭据，管理计划的技能仅对登录用户开放。 */
+    public static boolean skillVisible(UserContext user, String skillCode) {
+        return !ScheduledTaskCapability.SKILL_CODE.equals(skillCode) || user.bearerToken() != null;
     }
 
     public record Execution(String id, int attempt, String session, ScheduledGatewayMapper mapper) {

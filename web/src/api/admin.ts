@@ -43,6 +43,7 @@ export interface ApiRegistration {
   endpointCode: string;
   service: string;
   enabled: boolean;
+  requiredSkillCode?: string;
 }
 
 export interface MetricDefinition {

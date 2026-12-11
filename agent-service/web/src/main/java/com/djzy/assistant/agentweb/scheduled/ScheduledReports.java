@@ -1,6 +1,5 @@
 package com.djzy.assistant.agentweb.scheduled;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.djzy.assistant.agentweb.scheduled.ScheduledTasks.Claim;
 import com.djzy.assistant.agentweb.web.ApiException;
 import com.djzy.assistant.common.storage.ObjectStorage;
@@ -22,21 +21,9 @@ import reactor.core.scheduler.Schedulers;
 
 @Component
 @ConditionalOnProperty(name = "agent-service.scheduled-tasks.enabled", havingValue = "true")
-public class ScheduledTools {
-    private static final String MANAGE = "manage_scheduled_tasks";
+public class ScheduledReports {
     private static final String REPORT = "save_scheduled_report";
     private static final Map<String, Object> STRING = Map.of("type", "string");
-    private static final ToolSpec MANAGE_SPEC = ToolSpec.read(MANAGE,
-            "仅在当前用户明确要求安排未来任务或查看、修改、暂停、恢复、删除本人定时任务时使用。"
-            + "先用 list 确认修改或删除的任务编号。create 需要名称、独立执行指令和 at 或 cron。"
-            + "at 用 HH:mm（程序选最近未来时刻）或 ISO 日期时间；cron 用 Spring 六字段（秒 分 时 日 月 周）。"
-            + "默认上海时区。instruction 仅写到期要执行的事，并解析‘刚才那个’一类引用；相对日期以计划时间为基准。"
-            + "暂停或恢复用 update 的 paused；update 只提交要改的字段。成功后直接告知已安排的时间和时区，无需再询问确认。"
-            + "只有用户明确表示本人已在业务侧核实待核实执行并要求结案时，才用 resolve。传 lastRunId 作为 id，note 写本人核实的结论。禁止自行补写或重放业务操作。",
-            schema(Map.of("action", Map.of("type", "string", "enum", List.of("list", "create", "update", "delete", "resolve")),
-                    "id", STRING, "name", STRING, "instruction", STRING, "at", STRING, "cron", STRING,
-                    "timezone", STRING, "paused", Map.of("type", "boolean"),
-                    "catchUp", Map.of("type", "string", "enum", List.of("latest", "all")), "note", STRING), List.of("action")), ToolCategory.PLATFORM);
     private static final ToolSpec REPORT_SPEC = ToolSpec.read(REPORT,
             "用户要求文件时，将本次经实际证据核实的日报、周报或其他文本报告保存为聊天附件。"
             + "支持 .html、.md、.txt、.csv、.json。聊天会自动附上文件卡片，无需编造下载链接。",
@@ -44,31 +31,27 @@ public class ScheduledTools {
 
     private final ScheduledTasks tasks;
     private final ObjectStorage storage;
-    private final ObjectMapper mapper;
 
-    public ScheduledTools(ScheduledTasks tasks, ObjectStorage storage, ObjectMapper mapper) {
+    public ScheduledReports(ScheduledTasks tasks, ObjectStorage storage) {
         this.tasks = tasks;
         this.storage = storage;
-        this.mapper = mapper;
     }
 
-    public ToolCatalog catalog(ToolCatalog upstream, Claim claim) {
+    public ToolCatalog catalog(ToolCatalog upstream) {
         var tools = new ArrayList<>(upstream.all());
-        tools.add(claim == null ? MANAGE_SPEC : REPORT_SPEC);
+        tools.add(REPORT_SPEC);
         return ToolCatalog.of(tools, upstream.unavailableEndpoints());
     }
 
     public ToolInvoker invoker(ToolInvoker upstream, String owner, String session, Claim claim) {
         return request -> {
             String tool = request.toolName();
-            if (!MANAGE.equals(tool) && !REPORT.equals(tool)) return upstream.invoke(request);
+            if (!REPORT.equals(tool)) return upstream.invoke(request);
             return Mono.fromCallable(() -> {
                 if (!owner.equals(request.userId()) || !session.equals(request.sessionId()) || !tasks.active(owner))
                     return ToolInvocationResult.denied("当前会话无权执行此操作", "SCHEDULED_OWNER_MISMATCH");
                 try {
-                    if (claim == null && MANAGE.equals(tool)) return manage(owner, session, request.arguments());
-                    if (claim != null && REPORT.equals(tool)) return report(claim, request.arguments());
-                    return ToolInvocationResult.denied("当前轮次无权执行此操作", "SCHEDULED_TOOL_NOT_AVAILABLE");
+                    return report(claim, request.arguments());
                 } catch (IllegalArgumentException e) {
                     return ToolInvocationResult.denied(e.getMessage(), "SCHEDULED_INVALID_INPUT");
                 } catch (RuntimeException e) {
@@ -76,36 +59,6 @@ public class ScheduledTools {
                 }
             }).subscribeOn(Schedulers.boundedElastic());
         };
-    }
-
-    private ToolInvocationResult manage(String owner, String session, Map<String, Object> args)
-            throws com.fasterxml.jackson.core.JsonProcessingException {
-        String id = string(args, "id");
-        return switch (string(args, "action")) {
-            case "list" -> result(Map.of("tasks", tasks.list(owner)));
-            case "create" -> taskResult("已创建", tasks.create(owner, session, args));
-            case "update" -> taskResult("已更新", tasks.modify(owner, id, args));
-            case "delete" -> {
-                tasks.delete(owner, id);
-                yield ToolInvocationResult.ok("已删除计划，已有聊天结果保留", Map.of("id", id));
-            }
-            case "resolve" -> {
-                tasks.acknowledgeOutcome(owner, id, string(args, "note"));
-                yield ToolInvocationResult.ok("已记录本人核实结论并关闭本次执行", Map.of("id", id));
-            }
-            default -> throw new IllegalArgumentException("不支持的定时任务操作");
-        };
-    }
-
-    private ToolInvocationResult taskResult(String message, ScheduledTaskMapper.Task task)
-            throws com.fasterxml.jackson.core.JsonProcessingException {
-        return result(Map.of("message", message, "id", task.id(), "name", task.name(), "timezone", task.timezone(),
-                "nextRunAt", task.next().atZoneSameInstant(java.time.ZoneId.of(task.timezone())).toString(),
-                "paused", task.paused(), "catchUp", task.catchUp(), "instruction", task.instruction()));
-    }
-
-    private ToolInvocationResult result(Map<String, Object> data) throws com.fasterxml.jackson.core.JsonProcessingException {
-        return ToolInvocationResult.ok(mapper.writeValueAsString(data), data);
     }
 
     private ToolInvocationResult report(Claim claim, Map<String, Object> arguments) {

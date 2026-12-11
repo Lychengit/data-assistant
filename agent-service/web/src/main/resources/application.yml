@@ -35,6 +35,7 @@ agent-service:
   turns-per-minute: ${AGENT_TURNS_PER_MINUTE:30}
   scheduled-tasks:
     enabled: ${AGENT_SCHEDULED_TASKS_ENABLED:false}
+    inbound-gateway-secret: ${AGENT_INBOUND_GATEWAY_SECRET:}
     run-budget: ${AGENT_SCHEDULED_RUN_BUDGET:15m}
     admin-address: ${XXL_JOB_ADMIN_ADDRESS:}
     access-token: ${XXL_JOB_EXECUTOR_TOKEN:}

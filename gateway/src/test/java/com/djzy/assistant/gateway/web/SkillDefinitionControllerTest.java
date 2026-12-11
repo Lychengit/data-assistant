@@ -30,7 +30,8 @@ class SkillDefinitionControllerTest {
         when(auth.viewableSkills("bob")).thenReturn(Set.of());
         @SuppressWarnings("unchecked") ObjectProvider<JdbcTemplate> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(jdbc);
-        var controller = new SkillDefinitionController(auth, provider, new ObjectMapper());
+        var controller = new SkillDefinitionController(auth, provider, new ObjectMapper(),
+                mock(com.djzy.assistant.gateway.core.AuthorizedInterfaceCatalog.class));
         var summaries = controller.summaries(UserContext.of("alice"));
         @SuppressWarnings("unchecked") var values = (List<SkillDefinitionController.Summary>) ((Map<?, ?>) summaries.getBody()).get("skills");
         assertEquals(1, values.size());

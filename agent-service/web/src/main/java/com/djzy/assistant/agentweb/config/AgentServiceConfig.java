@@ -1,7 +1,7 @@
 package com.djzy.assistant.agentweb.config;
 
 import com.djzy.assistant.agentweb.scheduled.ScheduledTasks;
-import com.djzy.assistant.agentweb.scheduled.ScheduledTools;
+import com.djzy.assistant.agentweb.scheduled.ScheduledReports;
 import com.djzy.assistant.agentweb.scheduled.ScheduledTurnWatchdog;
 
 import com.djzy.assistant.agentweb.auth.EntryTicketService;
@@ -679,7 +679,7 @@ public class AgentServiceConfig {
             CrossInstanceTurnRelay crossInstanceTurnRelay,
             LiveTurnChannel liveTurnChannel,
             AgentServiceProperties properties,
-            ObjectProvider<ScheduledTasks> scheduledTasks, ObjectProvider<ScheduledTools> scheduledTools,
+            ObjectProvider<ScheduledTasks> scheduledTasks, ObjectProvider<ScheduledReports> scheduledReports,
             ObjectProvider<ScheduledTurnWatchdog> scheduledWatchdog) {
         var chat = new ChatService(
                 registry,
@@ -700,7 +700,7 @@ public class AgentServiceConfig {
                 // 实例名写进轮次坑位与开始标记：排障时一眼看出「这一轮是哪台机器在跑」
                 instanceId(properties),
                 properties);
-        scheduledTasks.ifAvailable(tasks -> chat.enableScheduledTasks(tasks, scheduledTools.getObject(), scheduledWatchdog.getObject()));
+        scheduledTasks.ifAvailable(tasks -> chat.enableScheduledTasks(tasks, scheduledReports.getObject(), scheduledWatchdog.getObject()));
         return chat;
     }
 

@@ -1,5 +1,6 @@
 package com.djzy.assistant.gateway.web;
 
+import com.djzy.assistant.common.api.ScheduledTaskCapability;
 import com.djzy.assistant.common.error.UnifiedErrors;
 import com.djzy.assistant.common.web.auth.CurrentUser;
 import com.djzy.assistant.common.web.auth.UserContext;
@@ -44,6 +45,8 @@ public final class EndpointDetailsController {
             body.put("whenToUse", item.whenToUse() == null ? List.of() : item.whenToUse());
             body.put("whenNotToUse", item.whenNotToUse() == null ? List.of() : item.whenNotToUse());
             body.put("write", item.write());
+            body.put("confirmation", item.confirmation().name());
+            addRequiredSkill(body, item.code());
             body.put("paramSchema", item.paramSchema());
             if (item.resultSchema() != null) body.put("resultSchema", item.resultSchema());
             return ResponseEntity.ok(body);
@@ -65,7 +68,8 @@ public final class EndpointDetailsController {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                     .body(Map.of("error", UnifiedErrors.AUTHORIZATION_UNAVAILABLE));
         }
-        if (catalog.endpoints().isEmpty() && !catalog.unavailableEndpoints().isEmpty()) {
+        if (catalog.endpoints().isEmpty() && catalog.unavailableEndpoints().stream()
+                .anyMatch(item -> !ScheduledTaskCapability.isManagementEndpoint(item.endpointCode()))) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                     .body(Map.of("error", UnifiedErrors.SERVICE_UNAVAILABLE));
         }
@@ -78,6 +82,8 @@ public final class EndpointDetailsController {
             summary.put("whenToUse", item.whenToUse() == null ? List.of() : item.whenToUse());
             summary.put("whenNotToUse", item.whenNotToUse() == null ? List.of() : item.whenNotToUse());
             summary.put("write", item.write());
+            summary.put("confirmation", item.confirmation().name());
+            addRequiredSkill(summary, item.code());
             endpoints.add(summary);
         }
         return ResponseEntity.ok(Map.of("skills", catalog.skills(), "endpoints", endpoints,
@@ -85,4 +91,10 @@ public final class EndpointDetailsController {
     }
 
     public record Request(String endpointCode) {}
+
+    private static void addRequiredSkill(Map<String, Object> entry, String endpointCode) {
+        if (ScheduledTaskCapability.isManagementEndpoint(endpointCode)) {
+            entry.put("requiredSkillCode", ScheduledTaskCapability.SKILL_CODE);
+        }
+    }
 }

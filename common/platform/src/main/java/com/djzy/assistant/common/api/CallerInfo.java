@@ -1,5 +1,6 @@
 package com.djzy.assistant.common.api;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.util.Objects;
 
 /**
@@ -19,9 +20,16 @@ import java.util.Objects;
  * @param traceId 链路 id（OTel）
  * @param skillCode 技能发起时的技能编码
  * @param confirmId 写操作确认凭据（网关消费成功后才会下发）
+ * @param interactiveSessionId 计划管理所需的交互轮次聊天，由网关核实调用方后签发
  */
 public record CallerInfo(String userId, String requestId, String traceId, String skillCode, String confirmId,
-        String endpointCode, String metadataVersion) {
+        String endpointCode, String metadataVersion,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String interactiveSessionId) {
+
+    public CallerInfo(String userId, String requestId, String traceId, String skillCode, String confirmId,
+            String endpointCode, String metadataVersion) {
+        this(userId, requestId, traceId, skillCode, confirmId, endpointCode, metadataVersion, null);
+    }
 
     public CallerInfo(String userId, String requestId, String traceId, String skillCode, String confirmId) {
         this(userId, requestId, traceId, skillCode, confirmId, null, null);

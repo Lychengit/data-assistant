@@ -7,7 +7,7 @@ import com.djzy.assistant.agentweb.prompt.SystemPromptComposer;
 import com.djzy.assistant.agentweb.scheduled.ScheduledTaskMapper.Run;
 import com.djzy.assistant.agentweb.scheduled.ScheduledTasks;
 import com.djzy.assistant.agentweb.scheduled.ScheduledTasks.Claim;
-import com.djzy.assistant.agentweb.scheduled.ScheduledTools;
+import com.djzy.assistant.agentweb.scheduled.ScheduledReports;
 import com.djzy.assistant.agentweb.scheduled.ScheduledTurnWatchdog;
 import com.djzy.assistant.agentweb.scheduled.ScheduledChatHistory;
 import com.djzy.assistant.agentweb.session.ChatSession;
@@ -103,7 +103,7 @@ public final class ChatService {
     private final LiveTurnChannel liveChannel;
     private final AgentServiceProperties properties;
     private ScheduledTasks scheduledTasks;
-    private ScheduledTools scheduledTools;
+    private ScheduledReports scheduledReports;
     private ScheduledTurnWatchdog scheduledWatchdog;
     private final Map<String, ScheduledTurn> scheduledTurns = new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -170,9 +170,9 @@ public final class ChatService {
         return scheduledTasks == null ? turns : ScheduledChatHistory.project(turns, live, scheduledTasks.chat(userId, sessionId));
     }
 
-    public void enableScheduledTasks(ScheduledTasks tasks, ScheduledTools tools, ScheduledTurnWatchdog watchdog) {
+    public void enableScheduledTasks(ScheduledTasks tasks, ScheduledReports reports, ScheduledTurnWatchdog watchdog) {
         this.scheduledTasks = tasks;
-        this.scheduledTools = tools;
+        this.scheduledReports = reports;
         this.scheduledWatchdog = watchdog;
     }
 
@@ -181,9 +181,9 @@ public final class ChatService {
         return scheduledTasks == null ? "none" : scheduledTasks.revision(userId, sessionId);
     }
 
-    public ScheduledTools.Download scheduledReport(String userId, String id) {
-        if (scheduledTools == null) throw ApiException.notFound();
-        return scheduledTools.download(userId, id);
+    public ScheduledReports.Download scheduledReport(String userId, String id) {
+        if (scheduledReports == null) throw ApiException.notFound();
+        return scheduledReports.download(userId, id);
     }
 
     public void startScheduledTurn(Claim claim) {
@@ -693,7 +693,7 @@ public final class ChatService {
 
     private ToolCatalog toolsFor(String credential, ScheduledTurn scheduled) {
         ToolCatalog tools = toolPlane.catalogFor(credential);
-        return scheduledTools == null ? tools : scheduledTools.catalog(tools, scheduled == null ? null : scheduled.claim);
+        return scheduled == null ? tools : scheduledReports.catalog(tools);
     }
 
     private void postponeScheduled(ScheduledTurn scheduled) {
@@ -788,8 +788,8 @@ public final class ChatService {
     private AgentRunRequest runRequest(
             ChatSession session, String userId, String bearerToken, String turnId, ToolCatalog tools, ScheduledTurn scheduled) {
         var invoker = toolPlane.invokerFor(bearerToken);
-        if (scheduledTools != null)
-            invoker = scheduledTools.invoker(invoker, userId, session.sessionId(), scheduled == null ? null : scheduled.claim);
+        if (scheduled != null)
+            invoker = scheduledReports.invoker(invoker, userId, session.sessionId(), scheduled.claim);
         if (scheduled != null && scheduled.decision != null && !scheduled.decision.approved())
             invoker = request -> reactor.core.publisher.Mono.just(com.djzy.assistant.spi.tool.ToolInvocationResult.denied(
                     "用户已取消本次执行", "SCHEDULED_CANCELLED"));

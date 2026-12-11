@@ -128,7 +128,7 @@ async function toggleApi(api: ApiRegistration, event: Event): Promise<void> {
       message.value = `已授权：${roleCode.value} 可调 ${api.endpointCode}`;
     } else {
       await revokeRoleApi(roleCode.value, api.endpointCode as string);
-      message.value = `已撤销：${roleCode.value} 不再可调 ${api.endpointCode}`;
+      message.value = `已撤销 ${roleCode.value} 对 ${api.endpointCode} 的直配授权`;
     }
   });
 }
@@ -190,6 +190,12 @@ function editBindings(skillCode: string): void {
  * 技能带过来的也要算——这行的勾没打，不代表这个角色调不动它，界面必须说出来（§4.6 并集）。
  */
 function apiSource(api: ApiRegistration): string {
+  if (api.requiredSkillCode) {
+    const code = api.requiredSkillCode;
+    const name = skills.value.find(skill => skill.skillCode === code)?.name ?? code;
+    const granted = skillGrant(code)?.canView && routesOf(code).includes(routeOf(api));
+    return granted ? `技能（${name}）` : `需通过技能「${name}」授权`;
+  }
   const bySkills = skillsBringing(api);
   const direct = apiGrant(api.endpointCode) !== undefined;
   if (bySkills.length && direct) return `技能（${bySkills.join("、")}）+ 直配`;
@@ -316,13 +322,15 @@ onMounted(async () => {
             </td>
             <td class="muted">{{ apiSource(api) }}</td>
             <td>
-              <label class="row check">
+              <span v-if="api.requiredSkillCode && !apiGrant(api.endpointCode)" class="muted">仅技能授权</span>
+              <label v-else class="row check">
                 <input
                   type="checkbox"
                   :checked="apiGrant(api.endpointCode) !== undefined"
                   :disabled="busy === `api:${api.endpointCode}`"
                   @change="toggleApi(api, $event)"
                 />
+                <span v-if="api.requiredSkillCode">撤销旧直配</span>
               </label>
             </td>
           </tr>

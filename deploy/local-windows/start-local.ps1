@@ -301,6 +301,7 @@ try {
                 SPRING_APPLICATION_JSON = (@{ gateway = @{ 'service-base-urls' = @{
                     'interface-doctor' = "http://127.0.0.1:$IfacePort"
                     'knowledge-service' = "http://127.0.0.1:$KnowledgePort"
+                    'agent-service' = "http://127.0.0.1:$AgentPort"
                 } } } | ConvertTo-Json -Depth 5 -Compress)
             }
         }
@@ -355,6 +356,7 @@ try {
                 AGENT_DB_PASSWORD      = $DbPassword
                 AGENT_JWT_SECRET       = $LoginSecret
                 AGENT_SERVICE_SECRET   = $AgentServiceSecret
+                AGENT_INBOUND_GATEWAY_SECRET = $GatewayOutSecret
                 # 留空 = 不接数据面（模型调不到任何工具）。指到网关，模型才能用上注册过的接口。
                 AGENT_GATEWAY_URL      = "http://127.0.0.1:$GatewayPort"
                 AGENT_RUNTIME_ID       = $Runtime

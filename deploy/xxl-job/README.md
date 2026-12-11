@@ -10,6 +10,8 @@ Get-Content -Raw agent-scheduled-task-job.sql | docker compose exec -T mysql sh 
 
 先在 Agent 与网关共用的业务 PostgreSQL 应用 V40，然后给 Agent 配置 `AGENT_SCHEDULED_TASKS_ENABLED=true`、`XXL_JOB_ADMIN_ADDRESS` 和 `XXL_JOB_EXECUTOR_TOKEN`。本目录的调度中心地址默认是 `http://127.0.0.1:18080`。调度中心须能访问 Agent 注册的地址。Windows 本机联调可配置 `AGENT_XXL_JOB_EXECUTOR_ADDRESS=http://host.docker.internal:9998/`；否则按部署环境配置执行器地址或 `AGENT_XXL_JOB_EXECUTOR_IP` 与 `AGENT_XXL_JOB_EXECUTOR_PORT`（默认 9998）。每次执行预算默认 15 分钟，可通过 `AGENT_SCHEDULED_RUN_BUDGET` 调整。多节点共用 PostgreSQL、Redis 和对象存储。Agent 调网关的后台凭据通过 HTTPS 传递，本机环回联调可用 HTTP。网关允许定时执行的服务签名密钥标识默认是 `agent-service`，更名时同步配置 `gateway.scheduled-caller-key`。
 
+聊天管理计划还需要在同一业务库应用 V41 的“聊天定时任务”技能，并在管理端把技能分配给需要的角色。所有承接此功能的 Agent 节点设置 `AGENT_INBOUND_GATEWAY_SECRET`，值与网关的 `GATEWAY_OUTBOUND_SECRET` 一致。网关通过服务名 `agent-service` 访问 Agent 的接口目录和计划管理接口。网关默认按 `http://{service}:8080` 路由，在平台上可将服务的 8080 端口映射到 Agent 的监听端口，或配置 `gateway.service-base-urls[agent-service]` 指向该服务的内网地址。本机启动脚本会配置环回地址和入站密钥。先更新所有接流量的网关和 Agent 节点，再开放聊天定时任务技能权限，以免旧 Agent 继续提供内部管理工具。
+
 迁移时，用户计划、执行记录和关联会话随 PostgreSQL 迁移，报告文件随对象存储迁移。调度中心只保存入口的执行器组及轮询配置，可用上述 SQL 在目标环境登记。
 
 本目录使用官方 3.5.0 调度中心和独立 MySQL。MySQL 仅连接调度中心，数据助手业务数据仍保存在 PostgreSQL；MySQL 不映射到宿主机端口，管理页面默认仅绑定本机 `127.0.0.1:18080`。

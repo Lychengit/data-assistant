@@ -75,9 +75,8 @@ public class RegisteredApiAspect {
             }
         }
 
-        // I2：写操作必须带确认凭据。凭据的权威校验在网关（一次性消费），这里只做存在性检查——
-        // 纵深防御的意义在于"网关那条路走错了"时不至于直接把写操作放出去。
-        if (route.kind().isWrite() && isBlank(caller.confirmId())) {
+        // 网关消费一次性凭据，本服务按本机已注册的接口策略复核凭据是否应当存在。
+        if (route.confirmation().requiresConfirmation(route.kind().isWrite()) && isBlank(caller.confirmId())) {
             auditor.deny(caller, callerKeyId, httpMethod, httpPath, "CONFIRM_MISSING");
             throw new WriteConfirmationRequiredException(httpPath);
         }

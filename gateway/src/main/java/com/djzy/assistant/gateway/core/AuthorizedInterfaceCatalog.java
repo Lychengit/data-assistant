@@ -2,8 +2,10 @@ package com.djzy.assistant.gateway.core;
 
 import com.djzy.assistant.common.api.ApiDescriptor;
 import com.djzy.assistant.common.api.ApiRegistry;
+import com.djzy.assistant.common.api.ScheduledTaskCapability;
 import com.djzy.assistant.common.permission.AuthorizationService;
 import com.djzy.assistant.common.web.auth.UserContext;
+import com.djzy.assistant.gateway.scheduled.ScheduledGatewayIdentity;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -37,7 +39,8 @@ public final class AuthorizedInterfaceCatalog {
         Set<Long> visibleIds = grants.apiIds();
         Map<String, List<ApiDescriptor>> byService = new LinkedHashMap<>();
         for (ApiDescriptor api : registry.findByIds(visibleIds)) {
-            if (api.enabled() && api.endpointCode() != null && visibleIds.contains(api.id())) {
+            if (api.enabled() && api.endpointCode() != null && visibleIds.contains(api.id())
+                    && managementGrantAllows(user, api, grants)) {
                 byService.computeIfAbsent(api.service(), ignored -> new ArrayList<>()).add(api);
             }
         }
@@ -62,9 +65,32 @@ public final class AuthorizedInterfaceCatalog {
             });
         }
         Map<String, List<String>> bindings = new LinkedHashMap<>();
-        grants.skillApiIds().forEach((skill, ids) -> bindings.put(skill, ids.stream().filter(availableCodes::containsKey)
-                .map(availableCodes::get).sorted().toList()));
-        return new Catalog(grants.skillApiIds().keySet(), List.copyOf(entries), Map.copyOf(bindings), List.copyOf(unavailable));
+        grants.skillApiIds().forEach((skill, ids) -> {
+            if (ScheduledGatewayIdentity.skillVisible(user, skill)) {
+                List<String> codes = ids.stream().filter(availableCodes::containsKey).map(availableCodes::get)
+                        .filter(code -> !ScheduledTaskCapability.isManagementEndpoint(code)
+                                || ScheduledTaskCapability.SKILL_CODE.equals(skill))
+                        .sorted().toList();
+                if (!ScheduledTaskCapability.SKILL_CODE.equals(skill)
+                        || codes.stream().anyMatch(ScheduledTaskCapability::isManagementEndpoint)) {
+                    bindings.put(skill, codes);
+                }
+            }
+        });
+        return new Catalog(Set.copyOf(bindings.keySet()), List.copyOf(entries), Map.copyOf(bindings), List.copyOf(unavailable));
+    }
+
+    /** 计划管理可以按部署关闭；只有目录中确有已发布的管理接口，才向模型提供这项技能。 */
+    public boolean hasAvailableManagementEndpoint() {
+        Set<Long> ids = authorization.runtimeApis(ScheduledTaskCapability.SKILL_CODE);
+        if (ids.isEmpty()) return false;
+        List<ApiDescriptor> management = registry.findByIds(ids).stream()
+                .filter(api -> api.enabled() && ScheduledTaskCapability.SERVICE.equals(api.service())
+                        && ScheduledTaskCapability.isManagementEndpoint(api.endpointCode()))
+                .toList();
+        if (management.isEmpty()) return false;
+        Map<ApiDescriptor, InterfaceMetadata> available = serviceMetadata(management);
+        return available != null && !available.isEmpty();
     }
 
     private Map<ApiDescriptor, InterfaceMetadata> serviceMetadata(List<ApiDescriptor> apis) {
@@ -92,8 +118,18 @@ public final class AuthorizedInterfaceCatalog {
     public InterfaceMetadata findAccessible(UserContext user, String endpointCode) {
         ApiDescriptor api = registry.findByCode(endpointCode).orElse(null);
         if (api == null || !api.enabled()) return null;
-        if (!authorization.apiSet(user.userId()).contains(api.id())) return null;
+        if (ScheduledTaskCapability.isManagementEndpoint(endpointCode)) {
+            if (!managementGrantAllows(user, api, authorization.interfaceGrants(user.userId()))) return null;
+        } else if (!authorization.apiSet(user.userId()).contains(api.id())) return null;
         return metadataFor(api, catalogs.snapshot(api));
+    }
+
+    private static boolean managementGrantAllows(UserContext user, ApiDescriptor api,
+            AuthorizationService.InterfaceGrants grants) {
+        return !ScheduledTaskCapability.isManagementEndpoint(api.endpointCode())
+                || (ScheduledTaskCapability.SERVICE.equals(api.service())
+                    && ScheduledGatewayIdentity.skillVisible(user, ScheduledTaskCapability.SKILL_CODE)
+                    && grants.skillApiIds().getOrDefault(ScheduledTaskCapability.SKILL_CODE, Set.of()).contains(api.id()));
     }
 
     private InterfaceMetadata metadataFor(ApiDescriptor api, Map<String, InterfaceMetadata> snapshot) {

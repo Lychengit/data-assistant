@@ -1,0 +1,52 @@
+package com.djzy.assistant.agentweb.scheduled;
+
+import com.djzy.assistant.common.api.EndpointCatalogProtocol;
+import com.djzy.assistant.common.api.ScheduledTaskCapability;
+import com.djzy.assistant.common.endpoint.InternalCatalogController;
+import com.djzy.assistant.common.endpoint.RegisteredRouteCatalog;
+import com.djzy.assistant.common.persistence.RedisNonceStore;
+import com.djzy.assistant.common.security.ServiceVerifier;
+import com.djzy.assistant.common.security.StaticSecretResolver;
+import com.djzy.assistant.common.web.LoggingSecurityAuditLog;
+import com.djzy.assistant.common.web.SignatureVerificationFilter;
+import java.util.List;
+import java.util.Map;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
+import org.springframework.core.Ordered;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
+
+@Configuration(proxyBeanMethods = false)
+@ConditionalOnProperty(name = "agent-service.scheduled-tasks.enabled", havingValue = "true")
+@Import(InternalCatalogController.class)
+class ScheduledEndpointConfiguration {
+    static final String PREFIX = "/scheduled-tasks";
+
+    @Bean
+    RegisteredRouteCatalog scheduledEndpointCatalog(RequestMappingHandlerMapping mappings, JdbcTemplate jdbc) {
+        return new RegisteredRouteCatalog(mappings, jdbc, PREFIX, ScheduledTaskCapability.SERVICE, List.of("/v1/agent"));
+    }
+
+    @Bean
+    FilterRegistrationBean<SignatureVerificationFilter> scheduledGatewayFilter(
+            @Value("${agent-service.scheduled-tasks.inbound-gateway-secret}") String gatewaySecret,
+            StringRedisTemplate redis) {
+        if (gatewaySecret.isBlank()) {
+            throw new IllegalStateException("启用聊天定时任务需要配置 AGENT_INBOUND_GATEWAY_SECRET");
+        }
+        var verifier = new ServiceVerifier(StaticSecretResolver.of(Map.of("gateway", gatewaySecret)),
+                new RedisNonceStore(redis));
+        String service = ScheduledTaskCapability.SERVICE;
+        var filter = new SignatureVerificationFilter(verifier, new LoggingSecurityAuditLog(service), service, "");
+        var registration = new FilterRegistrationBean<>(filter);
+        registration.addUrlPatterns(PREFIX + "/*", EndpointCatalogProtocol.CATALOG_PATH);
+        registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 10);
+        return registration;
+    }
+}

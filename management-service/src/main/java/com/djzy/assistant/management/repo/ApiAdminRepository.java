@@ -1,5 +1,8 @@
 package com.djzy.assistant.management.repo;
 
+import com.djzy.assistant.common.api.ScheduledTaskCapability;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.List;
 import java.util.Optional;
 
@@ -9,5 +12,11 @@ public interface ApiAdminRepository {
     Optional<EndpointStatus> lockByCode(String endpointCode);
     boolean setEnabled(String endpointCode, boolean enabled);
 
-    record EndpointStatus(String endpointCode, String service, boolean enabled) {}
+    record EndpointStatus(String endpointCode, String service, boolean enabled) {
+        @JsonProperty("requiredSkillCode")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public String requiredSkillCode() {
+            return ScheduledTaskCapability.isManagementEndpoint(endpointCode) ? ScheduledTaskCapability.SKILL_CODE : null;
+        }
+    }
 }

@@ -50,16 +50,32 @@ public class ScheduledTasks {
 
     List<Map<String, Object>> list(String owner) { return mapper.list(owner); }
 
-    Task create(String owner, String session, Map<String, Object> arguments) {
+    /** The two management commands share scheduling fields; null leaves an existing value intact. */
+    interface PlanFields {
+        String name();
+        String instruction();
+        String timezone();
+        String catchUp();
+        String cron();
+        String at();
+        Boolean paused();
+    }
+
+    /** Messages from this exception are safe, actionable input feedback for the current user. */
+    static final class InvalidPlan extends IllegalArgumentException {
+        InvalidPlan(String message) { super(message); }
+    }
+
+    Task create(String owner, String session, PlanFields arguments) {
         Task task = configuration(UUID.randomUUID().toString(), owner, session, arguments, null);
         mapper.insertTask(task);
         return task;
     }
 
-    Task modify(String owner, String id, Map<String, Object> arguments) {
+    Task modify(String owner, String id, PlanFields arguments) {
         return transaction.execute(status -> {
             Task old = owned(id, owner);
-            if (old.next() == null) throw new IllegalArgumentException("这次任务已经到期，请另建计划");
+            if (old.next() == null) throw new InvalidPlan("这次任务已经到期，请另建计划");
             Task changed = configuration(id, owner, old.session(), arguments, old);
             mapper.modifyTask(changed);
             return changed;
@@ -75,68 +91,68 @@ public class ScheduledTasks {
     }
 
     void acknowledgeOutcome(String owner, String id, String note) {
-        if (note.isBlank() || note.length() > 500) throw new IllegalArgumentException("请写明本人核实后的结果，最多 500 字");
-        UUID.fromString(id);
         transaction.executeWithoutResult(status -> {
             Run run = mapper.unresolved(id, owner);
-            if (run == null) throw new IllegalArgumentException("找不到本人待核实的执行记录");
+            if (run == null) throw new InvalidPlan("找不到本人待核实的执行记录");
             if (run.once()) mapper.lockTask(run.taskId(), owner);
-            if (mapper.resolve(run, "用户已核实：" + note) != 1) throw new IllegalArgumentException("此记录已经处理");
+            if (mapper.resolve(run, "用户已核实：" + note) != 1) throw new InvalidPlan("此记录已经处理");
             if (run.once()) mapper.deleteTask(run.taskId(), owner);
         });
     }
 
     private Task owned(String id, String owner) {
-        try { UUID.fromString(id); } catch (IllegalArgumentException e) { throw new IllegalArgumentException("找不到该任务"); }
         Task task = mapper.lockTask(id, owner);
-        if (task == null) throw new IllegalArgumentException("找不到该任务");
+        if (task == null) throw new InvalidPlan("找不到该任务");
         return task;
     }
 
-    private Task configuration(String id, String owner, String session, Map<String, Object> args, Task old) {
-        String name = value(args, "name", old == null ? "" : old.name());
-        String instruction = value(args, "instruction", old == null ? "" : old.instruction());
-        if (name.isBlank() || name.length() > 120 || instruction.isBlank() || instruction.length() > 8000)
-            throw new IllegalArgumentException("请填写任务名称和执行内容，名称最多 120 字，执行内容最多 8000 字");
-        String timezone = value(args, "timezone", old == null ? "Asia/Shanghai" : old.timezone());
-        String catchUp = value(args, "catchUp", old == null ? "latest" : old.catchUp());
-        if (!List.of("latest", "all").contains(catchUp)) throw new IllegalArgumentException("补跑规则必须为 latest 或 all");
-        boolean paused = args.get("paused") instanceof Boolean flag ? flag : old != null && old.paused();
-        boolean reschedule = old == null || args.containsKey("cron") || args.containsKey("at") || args.containsKey("timezone");
-        String cron = args.containsKey("at") ? "" : value(args, "cron", old == null || old.cron() == null ? "" : old.cron());
-        String at = value(args, "at", "");
-        if (args.containsKey("cron") && args.containsKey("at")) throw new IllegalArgumentException("一次性时间和 Cron 只需填写一项");
-        try {
-            ZoneId zone = ZoneId.of(timezone);
-            OffsetDateTime now = mapper.now();
-            OffsetDateTime next = reschedule ? schedule(cron, at, zone, now) : old.next();
-            return new Task(id, owner, session, name, instruction, zone.getId(),
-                    cron.isBlank() ? null : CronExpression.parse(cron).toString(), catchUp, next, paused);
-        } catch (DateTimeException e) {
-            throw new IllegalArgumentException("时间或时区格式无效，请提供 HH:mm 或 ISO 日期时间");
+    private Task configuration(String id, String owner, String session, PlanFields args, Task old) {
+        String name = value(args.name(), old == null ? "" : old.name());
+        String instruction = value(args.instruction(), old == null ? "" : old.instruction());
+        if (name.isBlank()) throw new InvalidPlan("请填写任务名称 name");
+        if (instruction.isBlank()) throw new InvalidPlan("请填写到期时要执行的指令 instruction");
+        String timezone = value(args.timezone(), old == null ? "Asia/Shanghai" : old.timezone());
+        String catchUp = value(args.catchUp(), old == null ? "latest" : old.catchUp());
+        boolean paused = args.paused() == null ? old != null && old.paused() : args.paused();
+        boolean reschedule = old == null || args.cron() != null || args.at() != null || args.timezone() != null;
+        String cron = args.at() != null ? "" : value(args.cron(), old == null || old.cron() == null ? "" : old.cron());
+        String at = value(args.at(), "");
+        if (args.cron() != null && args.at() != null) throw new InvalidPlan("一次性时间 at 和周期规则 cron 只需填写一项");
+        CronExpression expression = null;
+        if (!cron.isBlank()) {
+            try { expression = CronExpression.parse(cron); }
+            catch (IllegalArgumentException e) { throw new InvalidPlan("请填写有效的六字段 cron（秒 分 时 日 月 周）"); }
         }
+        ZoneId zone;
+        try { zone = ZoneId.of(timezone); }
+        catch (DateTimeException e) { throw new InvalidPlan("请填写有效的 timezone 时区名称，例如 Asia/Shanghai"); }
+        OffsetDateTime next = reschedule ? schedule(expression, at, zone, mapper.now()) : old.next();
+        return new Task(id, owner, session, name, instruction, zone.getId(),
+                expression == null ? null : expression.toString(), catchUp, next, paused);
     }
 
-    private static OffsetDateTime schedule(String cron, String at, ZoneId zone, OffsetDateTime now) {
-        if (!cron.isBlank()) return next(CronExpression.parse(cron), zone, now.toInstant());
-        if (at.isBlank()) throw new IllegalArgumentException("请指定一次性时间或 Cron");
+    private static OffsetDateTime schedule(CronExpression cron, String at, ZoneId zone, OffsetDateTime now) {
+        if (cron != null) return next(cron, zone, now.toInstant());
+        if (at.isBlank()) throw new InvalidPlan("请指定一次性时间 at 或周期规则 cron");
         OffsetDateTime result;
-        if (at.matches("\\d{1,2}:\\d{2}")) {
-            String time = at.length() == 4 ? "0" + at : at;
-            var local = now.atZoneSameInstant(zone).toLocalDate().atTime(LocalTime.parse(time)).atZone(zone);
-            if (!local.toInstant().isAfter(now.toInstant())) local = local.plusDays(1);
-            result = local.toOffsetDateTime();
-        } else {
-            try { result = OffsetDateTime.parse(at); }
-            catch (DateTimeException e) { result = LocalDateTime.parse(at).atZone(zone).toOffsetDateTime(); }
-        }
-        if (!result.isAfter(now)) throw new IllegalArgumentException("指定日期已经过去");
+        try {
+            if (at.matches("\\d{1,2}:\\d{2}")) {
+                String time = at.length() == 4 ? "0" + at : at;
+                var local = now.atZoneSameInstant(zone).toLocalDate().atTime(LocalTime.parse(time)).atZone(zone);
+                if (!local.toInstant().isAfter(now.toInstant())) local = local.plusDays(1);
+                result = local.toOffsetDateTime();
+            } else {
+                try { result = OffsetDateTime.parse(at); }
+                catch (DateTimeException e) { result = LocalDateTime.parse(at).atZone(zone).toOffsetDateTime(); }
+            }
+        } catch (DateTimeException e) { throw new InvalidPlan("请将一次性时间 at 写为 HH:mm 或 ISO 日期时间"); }
+        if (!result.isAfter(now)) throw new InvalidPlan("指定日期已经过去，请提供未来的时间");
         return result;
     }
 
     private static OffsetDateTime next(CronExpression cron, ZoneId zone, Instant base) {
         var result = cron.next(base.atZone(zone));
-        if (result == null) throw new IllegalArgumentException("Cron 没有下一次有效时间");
+        if (result == null) throw new InvalidPlan("cron 没有下一次有效时间");
         return result.toOffsetDateTime();
     }
 
@@ -225,8 +241,8 @@ public class ScheduledTasks {
         });
     }
 
-    private static String value(Map<String, Object> args, String key, String fallback) {
-        return args.get(key) instanceof String value ? value.strip() : fallback;
+    private static String value(String supplied, String fallback) {
+        return supplied == null ? fallback : supplied.strip();
     }
 
     private static String proof() {

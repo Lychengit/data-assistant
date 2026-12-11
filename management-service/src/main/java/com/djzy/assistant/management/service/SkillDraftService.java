@@ -1,5 +1,6 @@
 package com.djzy.assistant.management.service;
 
+import com.djzy.assistant.common.api.ScheduledTaskCapability;
 import com.djzy.assistant.common.config.ConfigAuditEntry;
 import com.djzy.assistant.common.config.ConfigAuditWriter;
 import com.djzy.assistant.management.repo.SkillRepository;
@@ -65,6 +66,7 @@ public class SkillDraftService {
         if (draft.description().isBlank() || draft.content().isBlank())
             throw new IllegalArgumentException("发布前请填写技能说明和执行步骤");
         for (String endpoint : draft.endpointCodes().stream().sorted().toList()) {
+            requireAssignable(code, endpoint);
             var enabled = jdbc.queryForList("SELECT enabled FROM sys_api WHERE endpoint_code = ? FOR UPDATE", Boolean.class, endpoint);
             if (enabled.size() != 1 || !Boolean.TRUE.equals(enabled.getFirst()))
                 throw new IllegalArgumentException("接口不存在或已停用：" + endpoint);
@@ -97,7 +99,7 @@ public class SkillDraftService {
 
     @Transactional
     public Draft create(Input input, String who) {
-        Input valid = validate(input);
+        Input valid = validate(null, input);
         String code = "skill_" + UUID.randomUUID().toString().replace("-", "");
         jdbc.update("INSERT INTO skill_definition_draft (skill_code, name, description, content, when_to_use, when_not_to_use, examples, endpoint_codes, revision, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
                 code, valid.name(), valid.description(), valid.content(), json(valid.whenToUse()), json(valid.whenNotToUse()),
@@ -110,7 +112,7 @@ public class SkillDraftService {
     @Transactional
     public Draft update(String code, Input input, String who) {
         if (code == null || !code.matches("skill_[a-f0-9]{32}")) throw new IllegalArgumentException("技能编码无效");
-        Input valid = validate(input);
+        Input valid = validate(code, input);
         if (valid.revision() == null || valid.revision() < 1) throw new IllegalArgumentException("缺少草稿版本");
         Draft before = get(code);
         int changed = jdbc.update("UPDATE skill_definition_draft SET name=?, description=?, content=?, when_to_use=?, when_not_to_use=?, examples=?, endpoint_codes=?, revision=revision+1, updated_by=?, updated_at=? WHERE skill_code=? AND revision=?",
@@ -160,11 +162,12 @@ public class SkillDraftService {
         return after;
     }
 
-    private Input validate(Input input) {
+    private Input validate(String skillCode, Input input) {
         if (input == null || input.name() == null || input.name().isBlank() || input.name().length() > 128)
             throw new IllegalArgumentException("请输入技能名称");
         List<String> endpoints = clean(input.endpointCodes(), 128, 100);
         for (String code : endpoints) {
+            requireAssignable(skillCode, code);
             if (!code.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")) throw new IllegalArgumentException("接口编码无效");
             Long count = jdbc.queryForObject("SELECT count(*) FROM sys_api WHERE endpoint_code = ? AND enabled = TRUE", Long.class, code);
             if (count == null || count != 1) throw new IllegalArgumentException("接口不存在或已停用：" + code);
@@ -172,6 +175,15 @@ public class SkillDraftService {
         return new Input(input.name().trim(), text(input.description(), 4000), text(input.content(), 20000),
                 clean(input.whenToUse(), 500, 20), clean(input.whenNotToUse(), 500, 20),
                 clean(input.examples(), 500, 20), endpoints, input.revision());
+    }
+
+    private static void requireAssignable(String skillCode, String endpointCode) {
+        boolean planEndpoint = ScheduledTaskCapability.isManagementEndpoint(endpointCode);
+        boolean planSkill = ScheduledTaskCapability.SKILL_CODE.equals(skillCode);
+        if (planEndpoint && !planSkill)
+            throw new IllegalArgumentException("此接口只能绑定到「聊天定时任务」技能：" + endpointCode);
+        if (planSkill && !planEndpoint)
+            throw new IllegalArgumentException("「聊天定时任务」只能绑定计划管理接口：" + endpointCode);
     }
 
     private static String text(String value, int limit) {

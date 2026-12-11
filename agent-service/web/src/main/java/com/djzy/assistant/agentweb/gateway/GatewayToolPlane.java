@@ -4,6 +4,8 @@ package com.djzy.assistant.agentweb.gateway;
 import com.djzy.assistant.agentweb.tool.ToolPlane;
 import com.djzy.assistant.agentweb.web.ApiException;
 import com.djzy.assistant.agentweb.skill.SkillScriptRunner;
+import com.djzy.assistant.common.api.ConfirmationPolicy;
+import com.djzy.assistant.common.api.ScheduledTaskCapability;
 import com.djzy.assistant.common.error.UnifiedErrors;
 import com.djzy.assistant.spi.AgentErrorCode;
 import com.djzy.assistant.spi.tool.EndpointToolPolicy;
@@ -56,6 +58,7 @@ public final class GatewayToolPlane implements ToolPlane {
         Set<String> visibleSkills = skills.stream().map(SkillSummary::code).collect(java.util.stream.Collectors.toSet());
         List<Summary> entries = summaries(directory.get("endpoints")).stream()
                 .filter(entry -> !unavailable.containsKey(entry.code()))
+                .filter(entry -> entry.requiredSkillCode() == null || visibleSkills.contains(entry.requiredSkillCode()))
                 .toList();
         if (!skills.isEmpty()) {
             var skillCode = Map.of("type", "string", "enum", skills.stream().map(SkillSummary::code).toList(),
@@ -82,13 +85,14 @@ public final class GatewayToolPlane implements ToolPlane {
         var details = ToolSpec.read(DETAILS_TOOL, "按接口编码读取参数说明及可用的返回契约。",
                 Map.of("type", "object", "properties", Map.of("endpointCode", code),
                         "required", List.of("endpointCode"), "additionalProperties", false), ToolCategory.IFACE);
-        Set<String> policies = entries.stream().map(item -> EndpointToolPolicy.tag(item.code(), item.write()))
+        Set<String> policies = entries.stream().flatMap(item -> EndpointToolPolicy.tags(item.code(), item.write(),
+                        item.confirmation().requiresConfirmation(item.write())).stream())
                 .collect(java.util.stream.Collectors.toUnmodifiableSet());
         var call = new ToolSpec(CALL_TOOL, "调用数据接口。先用 interface_details 了解参数，可用接口："
-                + choices + "。目录中的接口均可直接调用。按技能步骤调用时可填写对应 skillCode，执行权限由网关核验",
+                + choices + "。按每项说明填写参数，执行权限由网关核验",
                 Map.of("type", "object", "properties", Map.of("endpointCode", code,
                                 "args", Map.of("type", "object", "additionalProperties", true),
-                                "skillCode", Map.of("type", "string", "description", "可选。使用技能步骤时填写该接口关联的技能编码")),
+                                "skillCode", Map.of("type", "string", "description", "标明需通过技能调用时必填指定编码；其他接口可按技能步骤填写")),
                         "required", List.of("endpointCode", "args"), "additionalProperties", false),
                 entries.stream().anyMatch(Summary::write) ? SideEffect.WRITE : SideEffect.READ, ToolCategory.IFACE, policies);
         tools.add(details);
@@ -122,12 +126,28 @@ public final class GatewayToolPlane implements ToolPlane {
                     || !code.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}") || !seen.add(code)
                     || !(item.get("name") instanceof String name) || name.isBlank()
                     || !(item.get("summary") instanceof String summary)) throw ApiException.unavailable();
-            result.add(new Summary(code, name, summary, write));
+            ConfirmationPolicy confirmation = ConfirmationPolicy.DEFAULT;
+            if (item.containsKey("confirmation")) {
+                if (!(item.get("confirmation") instanceof String policy)) throw ApiException.unavailable();
+                try {
+                    confirmation = ConfirmationPolicy.valueOf(policy);
+                } catch (IllegalArgumentException e) {
+                    throw ApiException.unavailable();
+                }
+            }
+            String requiredSkill = null;
+            if (item.containsKey("requiredSkillCode")) {
+                if (!(item.get("requiredSkillCode") instanceof String skill) || !skill.matches("skill_[a-f0-9]{32}"))
+                    throw ApiException.unavailable();
+                requiredSkill = skill;
+            }
+            result.add(new Summary(code, name, summary, write, confirmation, requiredSkill));
         }
         return List.copyOf(result);
     }
 
-    private record Summary(String code, String name, String summary, boolean write) {}
+    private record Summary(String code, String name, String summary, boolean write, ConfirmationPolicy confirmation,
+                           String requiredSkillCode) {}
 
     private record SkillSummary(String code, String name, String description, List<String> whenToUse, List<String> whenNotToUse, boolean hasAttachment) {}
 
@@ -171,9 +191,11 @@ public final class GatewayToolPlane implements ToolPlane {
 
     private static String describe(Summary entry, Map<String, List<String>> bindings, Set<String> visibleSkills) {
         String label = entry.code() + "：" + entry.name() + "：" + entry.summary();
+        if (entry.requiredSkillCode() != null)
+            return label + "（需通过技能调用，必填 skillCode=" + entry.requiredSkillCode() + "）";
         List<String> skills = bindings.getOrDefault(entry.code(), List.of()).stream()
                 .filter(visibleSkills::contains).distinct().sorted().toList();
-        return skills.isEmpty() ? label : label + "（关联技能：" + String.join("、", skills) + "）";
+        return label + (skills.isEmpty() ? "（可直接调用）" : "（可直接调用，关联技能：" + String.join("、", skills) + "）");
     }
 
     private static Map<String, String> unavailableEndpoints(Object value) {
@@ -214,10 +236,14 @@ public final class GatewayToolPlane implements ToolPlane {
         if (!(rawCode instanceof String code) || !code.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")) {
             return ToolInvocationResult.denied(UnifiedErrors.NOT_FOUND_OR_FORBIDDEN, "ENDPOINT_CODE_INVALID");
         }
+        boolean changesPlan = !details && ScheduledTaskCapability.isManagementEndpoint(code)
+                && !"scheduled-task.list".equals(code);
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("endpointCode", code);
         if (!details) {
             if (!(input.get("args") instanceof Map<?, ?> args) || args.keySet().stream().anyMatch(key -> !(key instanceof String))) {
+                if (ScheduledTaskCapability.isManagementEndpoint(code))
+                    return ToolInvocationResult.denied("请提供 args 参数对象，查询计划时传空对象 {}。", "SCHEDULED_INVALID_INPUT");
                 return ToolInvocationResult.denied(UnifiedErrors.NOT_FOUND_OR_FORBIDDEN, "ENDPOINT_ARGS_INVALID");
             }
             payload.put("args", args);
@@ -230,7 +256,16 @@ public final class GatewayToolPlane implements ToolPlane {
             GatewayClient.Response response = !details && "knowledge.search".equals(code)
                     ? client.postJson(ENDPOINT_CALL_PATH, writeJson(payload), token, java.time.Duration.ofSeconds(140))
                     : client.postJson(details ? DETAILS_PATH : ENDPOINT_CALL_PATH, writeJson(payload), token);
-            if (!response.ok()) return mapFailure(response);
+            if (!response.ok()) {
+                if (changesPlan && (response.status() == 408 || response.status() >= 500) && !authorizationUnavailable(response))
+                    return planReceiptMissing();
+                if (!details && response.status() == 400 && ScheduledTaskCapability.isManagementEndpoint(code)) {
+                    Map<String, Object> problem = readJson(response.body());
+                    if ("SCHEDULED_INVALID_INPUT".equals(problem.get("code")) && problem.get("error") instanceof String message)
+                        return ToolInvocationResult.denied(message, "SCHEDULED_INVALID_INPUT");
+                }
+                return mapFailure(response);
+            }
             Map<String, Object> body = readJson(response.body());
             if (details) {
                 if (!code.equals(body.get("endpointCode")) || !(body.get("paramSchema") instanceof Map<?, ?>)) {
@@ -240,11 +275,19 @@ public final class GatewayToolPlane implements ToolPlane {
             }
             return mapSuccess(body, code);
         } catch (GatewayClient.GatewayUnavailableException e) {
+            if (changesPlan) return planReceiptMissing();
             return e.isTimeout() ? ToolInvocationResult.timeout(UnifiedErrors.TIMEOUT)
                     : ToolInvocationResult.error(AgentErrorCode.RUNTIME_UNAVAILABLE, "网关不可用");
         } catch (IllegalArgumentException e) {
+            if (changesPlan) return planReceiptMissing();
             return ToolInvocationResult.error(AgentErrorCode.TOOL_FAILED, "GATEWAY_INVALID_RESPONSE");
         }
+    }
+
+    private static ToolInvocationResult planReceiptMissing() {
+        return new ToolInvocationResult(ToolInvocationStatus.ERROR,
+                "未收到可靠的操作结果。请先查询本人计划或最近执行记录核实；无法确认时告知用户，禁止自动重发。",
+                Map.of(), AgentErrorCode.TOOL_FAILED, "SCHEDULED_OUTCOME_UNCONFIRMED", Map.of());
     }
 
     private ToolInvocationResult runScript(String token, Map<String, Object> input) {

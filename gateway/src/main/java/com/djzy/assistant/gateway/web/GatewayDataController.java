@@ -7,6 +7,7 @@ import com.djzy.assistant.common.api.ApiDescriptor;
 import com.djzy.assistant.common.api.ApiEnvelope;
 import com.djzy.assistant.common.api.ApiRegistry;
 import com.djzy.assistant.common.api.CallerInfo;
+import com.djzy.assistant.common.api.ScheduledTaskCapability;
 import com.djzy.assistant.common.confirm.ConfirmStore;
 import com.djzy.assistant.common.error.UnifiedErrors;
 import com.djzy.assistant.common.permission.ApiCallDecision;
@@ -77,20 +78,28 @@ public class GatewayDataController {
         this.endpointCatalog = endpointCatalog;
     }
 
-    /** 统一按 code 解析接口；写操作仍须通过既有权限与确认校验。 */
+    /** 按 code 解析接口并复核当前授权，确认策略来自业务服务的代码元数据。 */
     @PermissionAudited
     @PostMapping(path = "/v1/gateway/endpoint-call", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<String> endpointCall(
             @RequestBody(required = false) CodeCallRequest request,
             @CurrentUser UserContext userContext, PermissionAuditRecorder audit,
             @RequestAttribute(name = ScheduledGatewayIdentity.EXECUTION, required = false)
-            ScheduledGatewayIdentity.Execution scheduled) {
+            ScheduledGatewayIdentity.Execution scheduled,
+            @RequestAttribute(name = ScheduledGatewayIdentity.INTERACTIVE_AGENT, required = false)
+            Boolean interactiveAgent) {
         if (request == null || isBlank(request.endpointCode()) || isBlank(request.requestId())
                 || !request.endpointCode().matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")) {
             audit.deny("ENDPOINT_CODE_INVALID");
             return error(HttpStatus.BAD_REQUEST, UnifiedErrors.NOT_FOUND_OR_FORBIDDEN);
         }
-        com.djzy.assistant.gateway.core.InterfaceMetadata metadata;
+        boolean managePlan = ScheduledTaskCapability.isManagementEndpoint(request.endpointCode());
+        if (managePlan && (!Boolean.TRUE.equals(interactiveAgent) || scheduled != null
+                || !ScheduledTaskCapability.SKILL_CODE.equals(request.skillCode()) || isBlank(request.sessionId()))) {
+            audit.deny("INTERACTIVE_SKILL_REQUIRED");
+            return error(HttpStatus.FORBIDDEN, UnifiedErrors.FORBIDDEN);
+        }
+        InterfaceMetadata metadata;
         try {
             metadata = endpointCatalog.findAccessible(userContext, request.endpointCode());
         } catch (DataAccessException e) {
@@ -117,16 +126,17 @@ public class GatewayDataController {
             audit.deny("SCHEDULED_SESSION_MISMATCH");
             return error(HttpStatus.FORBIDDEN, UnifiedErrors.FORBIDDEN);
         }
-        return performCall(request, userContext, audit, metadata.code(), metadata.metadataVersion(), target, scheduled);
+        return performCall(request, userContext, audit, metadata, target, scheduled);
     }
 
     public record CodeCallRequest(String endpointCode, String skillCode, String requestId, Map<String, Object> args,
             String sessionId, String confirmId) {}
 
     private ResponseEntity<String> performCall(CodeCallRequest request, UserContext userContext,
-            PermissionAuditRecorder audit, String endpointCode, String metadataVersion, ApiDescriptor target,
+            PermissionAuditRecorder audit, InterfaceMetadata metadata, ApiDescriptor descriptor,
             ScheduledGatewayIdentity.Execution scheduled) {
         String userId = userContext.userId();
+        String endpointCode = metadata.code();
 
         // G4：用户级限速（计数放在共享存储里，多副本才同一口径，§2.3）
         boolean withinQuota;
@@ -142,7 +152,6 @@ public class GatewayDataController {
             return error(HttpStatus.TOO_MANY_REQUESTS, UnifiedErrors.RATE_LIMITED);
         }
 
-        ApiDescriptor descriptor = target;
         if (!descriptor.enabled()) {
             audit.deny("API_DISABLED");
             return error(HttpStatus.NOT_FOUND, UnifiedErrors.NOT_FOUND_OR_FORBIDDEN);
@@ -169,11 +178,13 @@ public class GatewayDataController {
         }
 
         // 只在授权及熔断检查通过后消费凭据，避免无权或不可执行的请求浪费确认。
-        if (descriptor.kind().isWrite()) {
+        String verifiedConfirmId = null;
+        if (metadata.confirmation().requiresConfirmation(descriptor.kind().isWrite())) {
             if (isBlank(request.confirmId()) || !confirmStore.consumeForEndpoint(request.confirmId(), userId, request.sessionId(), endpointCode)) {
                 audit.deny("CONFIRM_REQUIRED");
                 return error(HttpStatus.FORBIDDEN, UnifiedErrors.FORBIDDEN);
             }
+            verifiedConfirmId = request.confirmId();
         }
 
         boolean trackedWrite = scheduled != null && descriptor.kind().isWrite();
@@ -187,7 +198,9 @@ public class GatewayDataController {
 
         String requestId = request.requestId();
         String traceId = userContext.traceId() == null ? requestId : userContext.traceId();
-        CallerInfo caller = new CallerInfo(userId, requestId, traceId, request.skillCode(), request.confirmId(), endpointCode, metadataVersion);
+        CallerInfo caller = new CallerInfo(userId, requestId, traceId, request.skillCode(), verifiedConfirmId,
+                endpointCode, metadata.metadataVersion(),
+                ScheduledTaskCapability.isManagementEndpoint(endpointCode) ? request.sessionId() : null);
         ApiEnvelope<Map<String, Object>> envelope = new ApiEnvelope<>(caller, request.args());
         boolean uncertain = true;
         try {

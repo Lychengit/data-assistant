@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { getSkillDraft, listSkillDrafts, publishSkillDraft, saveSkillDraft, uploadSkillAttachment, removeSkillAttachment, type ApiRegistration, type SkillDraft, type SkillDraftInput, type SkillDraftSummary } from "@/api/admin";
 import { ApiError } from "@/api/http";
 
-defineProps<{ apis: ApiRegistration[] }>();
+const props = defineProps<{ apis: ApiRegistration[] }>();
 const emit = defineEmits<{ published: [] }>();
 const drafts = ref<SkillDraftSummary[]>([]);
 const code = ref<string | undefined>();
@@ -12,6 +12,15 @@ const useText = ref("");
 const avoidText = ref("");
 const examplesText = ref("");
 const filter = ref("");
+const selectableApis = computed(() => {
+  const term = filter.value.toLowerCase();
+  const dedicated = !!code.value && props.apis.some(api => api.requiredSkillCode === code.value);
+  return props.apis.filter(api => {
+    const assignable = api.requiredSkillCode ? api.requiredSkillCode === code.value : !dedicated;
+    const selected = form.value.endpointCodes.includes(api.endpointCode);
+    return (assignable || selected) && (api.endpointCode.toLowerCase().includes(term) || api.service.toLowerCase().includes(term));
+  });
+});
 const busy = ref(false);
 const error = ref("");
 const message = ref("");
@@ -122,7 +131,7 @@ onMounted(async () => { try { await refresh(); } catch (e) { fail(e); } });
       <details>
         <summary>手动选择关联接口（已选 {{ form.endpointCodes.length }} 个）</summary>
         <input v-model="filter" placeholder="按接口编码或服务搜索" />
-        <p v-for="api in apis.filter(a => a.endpointCode.toLowerCase().includes(filter.toLowerCase()) || a.service.toLowerCase().includes(filter.toLowerCase()))" :key="api.endpointCode">
+        <p v-for="api in selectableApis" :key="api.endpointCode">
           <label><input v-model="form.endpointCodes" type="checkbox" :value="api.endpointCode" :disabled="!api.enabled && !form.endpointCodes.includes(api.endpointCode)" /> {{ api.endpointCode }} · {{ api.service }} {{ api.enabled ? '' : '（已停用，请取消选择）' }}</label>
         </p>
         <p v-for="missing in form.endpointCodes.filter(c => !apis.some(a => a.endpointCode === c))" :key="missing">
