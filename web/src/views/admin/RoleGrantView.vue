@@ -189,6 +189,7 @@ function editBindings(skillCode: string): void {
  * 接口表「实际来源」列：这行的调用权到底从哪来。
  * 技能带过来的也要算——这行的勾没打，不代表这个角色调不动它，界面必须说出来（§4.6 并集）。
  */
+// 区分由技能授予和由角色直配的接口。专属端点显示固定的技能授权入口。
 function apiSource(api: ApiRegistration): string {
   if (api.requiredSkillCode) {
     const code = api.requiredSkillCode;

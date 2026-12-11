@@ -1,5 +1,8 @@
 package com.djzy.assistant.common.persistence;
 
+import static com.djzy.assistant.common.persistence.mybatis.SqlMapper.params;
+
+import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
 import com.djzy.assistant.common.bus.AgentEventFactWriter;
 import com.djzy.assistant.spi.AgentEvent;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -12,7 +15,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import javax.sql.DataSource;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * 事件 → PG 事实表（§19.6 / §8.3）：{@code conversation_turn} / {@code agent_step} / {@code tool_call}。
@@ -39,42 +41,16 @@ public final class JdbcAgentEventFactWriter implements AgentEventFactWriter {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    private static final String TURN_COLUMNS = """
-            event_id, session_id, turn_id, trace_id, user_input, final_answer,
-            figures_json, expressions_json, ledger_json, verify_result, latency_ms, created_at
-            """.trim().replaceAll("\\s+", " ");
-
-    private static final String STEP_COLUMNS = """
-            event_id, session_id, turn_id, trace_id, seq, type, content,
-            tool_name, tool_args, tool_result, created_at
-            """.trim().replaceAll("\\s+", " ");
-
-    private static final String TOOL_COLUMNS = """
-            event_id, trace_id, turn_id, tool_name, args, result_size, status, error, latency_ms, created_at
-            """.trim().replaceAll("\\s+", " ");
-
-    private static final Set<String> TURN_JSON = Set.of("figures_json", "expressions_json", "ledger_json", "verify_result");
-    private static final Set<String> STEP_JSON = Set.of("tool_args", "tool_result");
-    private static final Set<String> TOOL_JSON = Set.of("args");
-
-    private final JdbcTemplate jdbc;
-    private final String turnSql;
-    private final String stepSql;
-    private final String toolSql;
+    private final SqlMapper sqlMapper;
+    private final boolean postgres;
 
     public JdbcAgentEventFactWriter(DataSource dataSource) {
-        this(new JdbcTemplate(dataSource), true);
+        this(dataSource, true);
     }
 
-    public JdbcAgentEventFactWriter(JdbcTemplate jdbc) {
-        this(jdbc, true);
-    }
-
-    public JdbcAgentEventFactWriter(JdbcTemplate jdbc, boolean postgres) {
-        this.jdbc = jdbc;
-        this.turnSql = upsert("conversation_turn", TURN_COLUMNS, TURN_JSON, postgres);
-        this.stepSql = upsert("agent_step", STEP_COLUMNS, STEP_JSON, postgres);
-        this.toolSql = upsert("tool_call", TOOL_COLUMNS, TOOL_JSON, postgres);
+    public JdbcAgentEventFactWriter(DataSource dataSource, boolean postgres) {
+        this.sqlMapper = new SqlMapper(dataSource, JdbcAgentEventFactWriter.class);
+        this.postgres = postgres;
     }
 
     @Override
@@ -134,20 +110,20 @@ public final class JdbcAgentEventFactWriter implements AgentEventFactWriter {
             return 0;
         }
         String answer = firstNonBlank(str(event, "finalAnswer", "answer"), fallbackAnswer);
-        return jdbc.update(
-                turnSql,
-                event.eventId(),
-                event.sessionId(),
-                event.turnId(),
-                event.traceId(),
-                firstNonBlank(userInput, str(event, "userInput", "userText")),
-                answer,
-                json(event, "figures", "figuresJson"),
-                json(event, "expressions", "expressionsJson"),
-                json(event, "ledger", "ledgerJson"),
-                json(event, "verifyResult", "verify"),
-                longOrNull(event, "latencyMs", "latency"),
-                at);
+        return sqlMapper.write("turn", params(
+                "postgres", postgres,
+                "eventId", event.eventId(),
+                "sessionId", event.sessionId(),
+                "turnId", event.turnId(),
+                "traceId", event.traceId(),
+                "userInput", firstNonBlank(userInput, str(event, "userInput", "userText")),
+                "finalAnswer", answer,
+                "figuresJson", json(event, "figures", "figuresJson"),
+                "expressionsJson", json(event, "expressions", "expressionsJson"),
+                "ledgerJson", json(event, "ledger", "ledgerJson"),
+                "verifyResult", json(event, "verifyResult", "verify"),
+                "latencyMs", longOrNull(event, "latencyMs", "latency"),
+                "createdAt", at));
     }
 
     private int toolResultRows(AgentEvent event, String callArgs, Timestamp at) {
@@ -155,19 +131,18 @@ public final class JdbcAgentEventFactWriter implements AgentEventFactWriter {
         if (blank(event.traceId()) || blank(event.turnId()) || blank(str(event, "toolName"))) {
             return rows;
         }
-        rows += jdbc.update(
-                toolSql,
-                event.eventId(),
-                event.traceId(),
-                event.turnId(),
-                str(event, "toolName"),
-                // TOOL_RESULT 不带入参（入参在 TOOL_CALL_END 上），同批补上；补不上就留空
-                firstNonBlank(json(event, "arguments", "args"), callArgs),
-                resultSize(event),
-                str(event, "status"),
-                str(event, "error", "message"),
-                longOrNull(event, "latencyMs", "latency"),
-                at);
+        rows += sqlMapper.write("tool", params(
+                "postgres", postgres,
+                "eventId", event.eventId(),
+                "traceId", event.traceId(),
+                "turnId", event.turnId(),
+                "toolName", str(event, "toolName"),
+                "args", firstNonBlank(json(event, "arguments", "args"), callArgs),
+                "resultSize", resultSize(event),
+                "status", str(event, "status"),
+                "error", str(event, "error", "message"),
+                "latencyMs", longOrNull(event, "latencyMs", "latency"),
+                "createdAt", at));
         return rows;
     }
 
@@ -176,19 +151,19 @@ public final class JdbcAgentEventFactWriter implements AgentEventFactWriter {
         if (blank(event.sessionId()) || blank(event.turnId()) || blank(event.traceId())) {
             return 0;
         }
-        return jdbc.update(
-                stepSql,
-                event.eventId(),
-                event.sessionId(),
-                event.turnId(),
-                event.traceId(),
-                event.seq(),
-                type,
-                content,
-                toolName,
-                toolArgs,
-                toolResult,
-                at);
+        return sqlMapper.write("step", params(
+                "postgres", postgres,
+                "eventId", event.eventId(),
+                "sessionId", event.sessionId(),
+                "turnId", event.turnId(),
+                "traceId", event.traceId(),
+                "seq", event.seq(),
+                "type", type,
+                "content", content,
+                "toolName", toolName,
+                "toolArgs", toolArgs,
+                "toolResult", toolResult,
+                "createdAt", at));
     }
 
     /** 工具结果大小：优先取结果体（{@code data} / {@code content}）的序列化长度。 */
@@ -255,20 +230,6 @@ public final class JdbcAgentEventFactWriter implements AgentEventFactWriter {
 
     private static boolean blank(String value) {
         return value == null || value.isBlank();
-    }
-
-    /** PG 用 {@code ON CONFLICT DO NOTHING}，H2 用 {@code MERGE ... KEY}；列清单一处定义、两种方言共用。 */
-    private static String upsert(String table, String columns, Set<String> jsonColumns, boolean postgres) {
-        List<String> marks = new ArrayList<>();
-        for (String column : columns.split(", ")) {
-            marks.add(postgres && jsonColumns.contains(column) ? "?::jsonb" : "?");
-        }
-        String values = String.join(", ", marks);
-        if (postgres) {
-            return "INSERT INTO " + table + " (" + columns + ") VALUES (" + values
-                    + ") ON CONFLICT (event_id) DO NOTHING";
-        }
-        return "MERGE INTO " + table + " (" + columns + ") KEY (event_id) VALUES (" + values + ")";
     }
 
     /** 供文档/测试对照：事实表 + 它们承载的事件类型。 */

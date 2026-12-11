@@ -61,7 +61,7 @@ class ConfiguredModelProviderTest {
                 "");
         jdbc = new JdbcTemplate(dataSource);
         jdbc.execute(DDL);
-        store = new JdbcLlmProviderStore(jdbc, cipher);
+        store = new JdbcLlmProviderStore(jdbc.getDataSource(), cipher);
         provider = new ConfiguredModelProvider(store, () -> false);
     }
 
@@ -127,7 +127,7 @@ class ConfiguredModelProviderTest {
     @Test
     void aWrongKekFailsLoudlyRatherThanReturningGarbage() {
         store.upsert(config("deepseek", "deepseek", "https://api.deepseek.com", "deepseek-flash", true));
-        JdbcLlmProviderStore mismatched = new JdbcLlmProviderStore(jdbc, AesGcmApiKeyCipher.fromBase64(OTHER_KEK));
+        JdbcLlmProviderStore mismatched = new JdbcLlmProviderStore(jdbc.getDataSource(), AesGcmApiKeyCipher.fromBase64(OTHER_KEK));
 
         assertThatThrownBy(mismatched::findEnabled).hasMessageContaining("解密失败");
     }

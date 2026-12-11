@@ -83,6 +83,7 @@ async function save(): Promise<SkillDraft | undefined> {
     return draft;
   } catch (e) { fail(e); } finally { busy.value = false; }
 }
+// 先保存当前草稿，再按服务端返回的修订号发布，避免覆盖其他管理员刚提交的版本。
 async function publish(): Promise<void> {
   const draft = await save();
   if (!draft) return;

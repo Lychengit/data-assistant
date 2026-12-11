@@ -1,11 +1,14 @@
 package com.djzy.assistant.common.persistence;
 
+import static com.djzy.assistant.common.persistence.mybatis.SqlMapper.params;
+
+import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
+import com.djzy.assistant.common.persistence.mybatis.SqlRow;
 import com.djzy.assistant.common.llm.ApiKeyCipher;
 import com.djzy.assistant.common.llm.LlmProviderConfig;
 import java.util.List;
 import java.util.Optional;
 import javax.sql.DataSource;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * {@code sys_llm_provider} 的 JDBC 存取（ADR-14 / §20.1.6 / §20.7）。
@@ -25,60 +28,18 @@ import org.springframework.jdbc.core.JdbcTemplate;
  */
 public final class JdbcLlmProviderStore {
 
-    private static final String COLUMNS = "provider_id, adapter, base_url, model, api_key_cipher, key_hint, enabled";
-
-    private static final String LIST = "SELECT " + COLUMNS + " FROM sys_llm_provider ORDER BY provider_id";
-
-    private static final String FIND = "SELECT " + COLUMNS + " FROM sys_llm_provider WHERE provider_id = ?";
-
     /** 生效中的那一行；靠 {@code ux_sys_llm_provider_enabled} 保证至多一行。 */
-    private static final String FIND_ENABLED =
-            "SELECT " + COLUMNS + " FROM sys_llm_provider WHERE enabled = true";
-
-    private static final String DISABLE_OTHERS = """
-            UPDATE sys_llm_provider SET enabled = false, updated_at = now()
-             WHERE enabled = true AND provider_id <> ?
-            """;
-
-    private static final String UPDATE_KEEP_KEY = """
-            UPDATE sys_llm_provider
-               SET adapter = ?, base_url = ?, model = ?, enabled = ?, updated_at = now()
-             WHERE provider_id = ?
-            """;
-
-    private static final String UPDATE_WITH_KEY = """
-            UPDATE sys_llm_provider
-               SET adapter = ?, base_url = ?, model = ?, api_key_cipher = ?, key_hint = ?,
-                   enabled = ?, updated_at = now()
-             WHERE provider_id = ?
-            """;
-
-    private static final String INSERT = """
-            INSERT INTO sys_llm_provider
-                (provider_id, adapter, base_url, model, api_key_cipher, key_hint, enabled)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """;
-
-    private static final String SET_ENABLED =
-            "UPDATE sys_llm_provider SET enabled = ?, updated_at = now() WHERE provider_id = ?";
-
-    private static final String DELETE = "DELETE FROM sys_llm_provider WHERE provider_id = ?";
-
-    private final JdbcTemplate jdbc;
+    private final SqlMapper sqlMapper;
     private final ApiKeyCipher cipher;
 
     public JdbcLlmProviderStore(DataSource dataSource, ApiKeyCipher cipher) {
-        this(new JdbcTemplate(dataSource), cipher);
-    }
-
-    public JdbcLlmProviderStore(JdbcTemplate jdbc, ApiKeyCipher cipher) {
-        this.jdbc = jdbc;
+        this.sqlMapper = new SqlMapper(dataSource, JdbcLlmProviderStore.class);
         this.cipher = cipher;
     }
 
     /** 全量列表，**不含明文**（管理端界面用）。 */
     public List<LlmProviderConfig> list() {
-        return jdbc.query(LIST, (rs, rowNum) -> masked(rs));
+        return sqlMapper.rows("list", params(), rs -> masked(rs));
     }
 
     /** 单条，**不含明文**。 */
@@ -86,7 +47,7 @@ public final class JdbcLlmProviderStore {
         if (providerId == null || providerId.isBlank()) {
             return Optional.empty();
         }
-        return jdbc.query(FIND, (rs, rowNum) -> masked(rs), providerId).stream().findFirst();
+        return sqlMapper.rows("find", params("providerId", providerId), rs -> masked(rs)).stream().findFirst();
     }
 
     /**
@@ -96,7 +57,7 @@ public final class JdbcLlmProviderStore {
      * **不允许**在这里偷偷回退到「随便挑一行的 Key」，那等于把「没配」变成「配错了」。
      */
     public Optional<LlmProviderConfig> findEnabled() {
-        return jdbc.query(FIND_ENABLED, (rs, rowNum) -> decrypted(rs)).stream().findFirst();
+        return sqlMapper.rows("findEnabled", params(), rs -> decrypted(rs)).stream().findFirst();
     }
 
     /**
@@ -112,37 +73,34 @@ public final class JdbcLlmProviderStore {
         String cipherText = config.apiKey() == null ? null : cipher.encrypt(config.apiKey());
         String hint = config.apiKey() == null ? null : ApiKeyCipher.hint(config.apiKey());
         int updated = cipherText == null
-                ? jdbc.update(
-                        UPDATE_KEEP_KEY,
-                        config.adapter(),
-                        config.baseUrl(),
-                        config.model(),
-                        config.enabled(),
-                        config.providerId())
-                : jdbc.update(
-                        UPDATE_WITH_KEY,
-                        config.adapter(),
-                        config.baseUrl(),
-                        config.model(),
-                        cipherText,
-                        hint,
-                        config.enabled(),
-                        config.providerId());
+                ? sqlMapper.write("updateKeepKey", params(
+                        "adapter", config.adapter(),
+                        "baseUrl", config.baseUrl(),
+                        "model", config.model(),
+                        "enabled", config.enabled(),
+                        "providerId", config.providerId()))
+                : sqlMapper.write("updateWithKey", params(
+                        "adapter", config.adapter(),
+                        "baseUrl", config.baseUrl(),
+                        "model", config.model(),
+                        "cipherText", cipherText,
+                        "hint", hint,
+                        "enabled", config.enabled(),
+                        "providerId", config.providerId()));
         if (updated > 0) {
             return;
         }
         if (cipherText == null) {
             throw new IllegalArgumentException("新增供应商必须提供 API Key：" + config.providerId());
         }
-        jdbc.update(
-                INSERT,
-                config.providerId(),
-                config.adapter(),
-                config.baseUrl(),
-                config.model(),
-                cipherText,
-                hint,
-                config.enabled());
+        sqlMapper.write("insert", params(
+                        "providerId", config.providerId(),
+                        "adapter", config.adapter(),
+                        "baseUrl", config.baseUrl(),
+                        "model", config.model(),
+                        "cipherText", cipherText,
+                        "hint", hint,
+                        "enabled", config.enabled()));
     }
 
     /** 启用 / 停用；启用时同事务把其它行关掉（§「同一时刻至多一个生效」）。 */
@@ -150,19 +108,19 @@ public final class JdbcLlmProviderStore {
         if (enabled) {
             disableOthers(providerId);
         }
-        return jdbc.update(SET_ENABLED, enabled, providerId) > 0;
+        return sqlMapper.write("setEnabled", params("enabled", enabled, "providerId", providerId)) > 0;
     }
 
     public boolean delete(String providerId) {
-        return jdbc.update(DELETE, providerId) > 0;
+        return sqlMapper.write("delete", params("providerId", providerId)) > 0;
     }
 
     private void disableOthers(String providerId) {
-        jdbc.update(DISABLE_OTHERS, providerId);
+        sqlMapper.write("disableOthers", params("providerId", providerId));
     }
 
     /** 从行读出「去敏」配置：明文列在 SQL 里读出来了，但**刻意不落到对象上**。 */
-    private static LlmProviderConfig masked(java.sql.ResultSet rs) throws java.sql.SQLException {
+    private static LlmProviderConfig masked(SqlRow rs) {
         return new LlmProviderConfig(
                 rs.getString("provider_id"),
                 rs.getString("adapter"),
@@ -173,7 +131,7 @@ public final class JdbcLlmProviderStore {
                 rs.getBoolean("enabled"));
     }
 
-    private LlmProviderConfig decrypted(java.sql.ResultSet rs) throws java.sql.SQLException {
+    private LlmProviderConfig decrypted(SqlRow rs) {
         return new LlmProviderConfig(
                 rs.getString("provider_id"),
                 rs.getString("adapter"),

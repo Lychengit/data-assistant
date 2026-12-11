@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.common.persistence.JdbcPermissionRepository">
+    <!-- 通过登录用户的账号名称查当前角色。账号状态由请求认证层核验。 -->
+    <select id="rolesOfUser" resultType="string">
+        SELECT r.role_code
+          FROM sys_user_role ur
+          JOIN sys_user u ON u.id = ur.user_id
+          JOIN sys_role r ON r.id = ur.role_id
+         WHERE u.username = #{userId}
+         ORDER BY r.role_code
+    </select>
+
+    <!-- 只取该技能已审批且启用的接口，执行时按注册表 ID 判断。 -->
+    <select id="approvedApisOfSkill" resultType="long">
+        SELECT DISTINCT a.id
+          FROM skill_api sa
+          JOIN sys_skill s ON s.id = sa.skill_id
+          JOIN sys_api a ON a.id = sa.api_id
+         WHERE s.skill_code = #{skillCode} AND s.status = 'active' AND sa.approved = TRUE AND a.enabled = TRUE
+           AND EXISTS (SELECT 1 FROM skill_definition_published p WHERE p.skill_code = s.skill_code)
+         ORDER BY a.id
+    </select>
+    <!-- 只返回角色可见且当前已发布、已启用的技能。 -->
+    <select id="skillsOfRoles" resultType="string">
+        SELECT DISTINCT s.skill_code
+          FROM role_skill rs
+          JOIN sys_role r ON r.id = rs.role_id
+          JOIN sys_skill s ON s.id = rs.skill_id
+         WHERE rs.can_view = TRUE AND s.status = 'active'
+           AND EXISTS (SELECT 1 FROM skill_definition_published p WHERE p.skill_code = s.skill_code)
+           AND r.role_code IN
+        <foreach collection="roleIds" item="roleId" open="(" separator="," close=")">#{roleId}</foreach>
+        ORDER BY s.skill_code
+    </select>
+    <select id="directApisOfRoles" resultType="long">
+        SELECT DISTINCT a.id
+          FROM role_api ra
+          JOIN sys_role r ON r.id = ra.role_id
+          JOIN sys_api a ON a.id = ra.api_id
+         WHERE a.enabled = TRUE AND r.role_code IN
+        <foreach collection="roleIds" item="roleId" open="(" separator="," close=")">#{roleId}</foreach>
+        ORDER BY a.id
+    </select>
+</mapper>

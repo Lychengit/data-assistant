@@ -20,7 +20,7 @@ class JdbcAgentEventFactWriterTest {
     @Test
     void 一轮对话落到三张事实表_其余事件只留在日志里() {
         JdbcTemplate jdbc = PersistenceTestSupport.template(PersistenceTestSupport.dataSource());
-        JdbcAgentEventFactWriter writer = new JdbcAgentEventFactWriter(jdbc, false);
+        JdbcAgentEventFactWriter writer = new JdbcAgentEventFactWriter(jdbc.getDataSource(), false);
 
         int rows = writer.writeBatch(List.of(
                 base(AgentEventType.TURN_START, "e-0", 0).put("userText", "心内科上个月门诊量").build(),
@@ -62,7 +62,7 @@ class JdbcAgentEventFactWriterTest {
     @Test
     void 同一事件重复投递不写重_at_least_once下不重不漏() {
         JdbcTemplate jdbc = PersistenceTestSupport.template(PersistenceTestSupport.dataSource());
-        JdbcAgentEventFactWriter writer = new JdbcAgentEventFactWriter(jdbc, false);
+        JdbcAgentEventFactWriter writer = new JdbcAgentEventFactWriter(jdbc.getDataSource(), false);
         List<AgentEvent> batch = List.of(
                 base(AgentEventType.THOUGHT, "e-1", 1).put("content", "先看权限").build(),
                 base(AgentEventType.TURN_END, "e-2", 2).build());
@@ -85,7 +85,7 @@ class JdbcAgentEventFactWriterTest {
     @Test
     void 终点事件自带提问_与用户提问分属两批也落得上() {
         JdbcTemplate jdbc = PersistenceTestSupport.template(PersistenceTestSupport.dataSource());
-        JdbcAgentEventFactWriter writer = new JdbcAgentEventFactWriter(jdbc, false);
+        JdbcAgentEventFactWriter writer = new JdbcAgentEventFactWriter(jdbc.getDataSource(), false);
 
         writer.writeBatch(
                 List.of(base(AgentEventType.USER_MESSAGE, "e-0", 0).put("text", "心内科门诊量").build()));
@@ -102,7 +102,7 @@ class JdbcAgentEventFactWriterTest {
     @Test
     void 缺必填列的事件跳过而不是报错_它本来就只属于日志() {
         JdbcTemplate jdbc = PersistenceTestSupport.template(PersistenceTestSupport.dataSource());
-        JdbcAgentEventFactWriter writer = new JdbcAgentEventFactWriter(jdbc, false);
+        JdbcAgentEventFactWriter writer = new JdbcAgentEventFactWriter(jdbc.getDataSource(), false);
 
         AgentEvent noSession = AgentEvent.builder(AgentEventType.TURN_END).eventId("e-1").turn("t-1").trace("tr-1").build();
         AgentEvent noToolName = base(AgentEventType.TOOL_RESULT, "e-2", 1).put("status", "ok").build();
@@ -117,7 +117,7 @@ class JdbcAgentEventFactWriterTest {
     @Test
     void 台账字段按列落库_回放时才读得出来() {
         JdbcTemplate jdbc = PersistenceTestSupport.template(PersistenceTestSupport.dataSource());
-        JdbcAgentEventFactWriter writer = new JdbcAgentEventFactWriter(jdbc, false);
+        JdbcAgentEventFactWriter writer = new JdbcAgentEventFactWriter(jdbc.getDataSource(), false);
 
         writer.writeBatch(List.of(base(AgentEventType.TURN_END, "e-1", 1)
                 .put("finalAnswer", "心内科共 1286 人次")

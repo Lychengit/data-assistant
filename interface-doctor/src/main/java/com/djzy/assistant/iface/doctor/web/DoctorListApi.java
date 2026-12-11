@@ -5,13 +5,11 @@ import com.djzy.assistant.common.api.ApiKind;
 import com.djzy.assistant.iface.doctor.config.DoctorInterfaceProperties;
 import com.djzy.assistant.common.endpoint.AgentEndpoint;
 import com.djzy.assistant.common.endpoint.AgentField;
-import com.djzy.assistant.iface.doctor.core.DoctorQuery;
 import com.djzy.assistant.iface.doctor.repo.DoctorQueryExecutor;
 import com.djzy.assistant.iface.doctor.service.DoctorQueryResult;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.Valid;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -46,22 +44,14 @@ public class DoctorListApi {
     public DoctorQueryResult list(@Valid @RequestBody ApiEnvelope<Args> body) {
         Args args = body.args();
 
-        StringBuilder sql = new StringBuilder(
-                "SELECT DISTINCT doctor_id, doctor_name, dept_code FROM doctor_metric");
-        List<Object> params = new java.util.ArrayList<>();
-        if (args.deptCode() != null && !args.deptCode().isBlank()) {
-            sql.append(" WHERE dept_code = ?");
-            params.add(args.deptCode());
-        }
-        sql.append(" ORDER BY doctor_id ASC LIMIT ?");
-        params.add(maxRows + 1);
-
+        // 结果标注实际服务与请求编号，方便核对这次查询的来源。
         Map<String, Object> provenance = new LinkedHashMap<>();
         provenance.put("service", "interface-doctor");
         provenance.put("httpPath", PATH);
         provenance.put("requestId", body.caller().requestId());
 
-        return DoctorQueryResult.of(PATH, executor.fetch(new DoctorQuery(sql.toString(), params)), maxRows, provenance);
+        // 比展示上限多读一条，由结果对象判断是否存在未展示记录。
+        return DoctorQueryResult.of(PATH, executor.listDoctors(args.deptCode(), maxRows + 1), maxRows, provenance);
     }
 
     /** 入参 DTO 与字段说明是生成契约的来源。 */

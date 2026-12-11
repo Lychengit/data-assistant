@@ -61,6 +61,7 @@ public final class EndpointDetailsController {
     /** 按用户返回精简目录，不返回完整 Schema 或内部路由。 */
     @GetMapping("/v1/permission/catalog")
     public ResponseEntity<Object> catalog(@CurrentUser UserContext user) {
+        // 目录使用本次登录身份筛选，接口定义由下游服务提供。这里只返回 Agent 选择工具需要的摘要。
         AuthorizedInterfaceCatalog.Catalog catalog;
         try {
             catalog = catalogs.accessible(user);

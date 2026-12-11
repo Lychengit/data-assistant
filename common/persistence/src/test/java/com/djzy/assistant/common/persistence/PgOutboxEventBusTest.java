@@ -29,7 +29,7 @@ class PgOutboxEventBusTest {
     @Test
     void 入队幂等_重复投递不产生第二行() {
         JdbcTemplate jdbc = PersistenceTestSupport.template(PersistenceTestSupport.dataSource());
-        PgOutboxEventBus bus = new PgOutboxEventBus(jdbc, false);
+        PgOutboxEventBus bus = new PgOutboxEventBus(jdbc.getDataSource(), false);
 
         bus.publish(event("e-1", 1));
         bus.publish(event("e-1", 1));
@@ -42,11 +42,11 @@ class PgOutboxEventBusTest {
     @Test
     void 事件本体原样往返_重启后不依赖进程内状态() {
         JdbcTemplate jdbc = PersistenceTestSupport.template(PersistenceTestSupport.dataSource());
-        PgOutboxEventBus bus = new PgOutboxEventBus(jdbc, false);
+        PgOutboxEventBus bus = new PgOutboxEventBus(jdbc.getDataSource(), false);
         bus.publish(event("e-1", 7));
 
         // 换一个实例读（模拟进程重启 / 另一个副本）：队列里存的是事件本体，不是指针
-        QueueRecord record = new PgOutboxEventBus(jdbc, false).poll(10).get(0);
+        QueueRecord record = new PgOutboxEventBus(jdbc.getDataSource(), false).poll(10).get(0);
         assertEquals("e-1", record.eventId());
         assertEquals(AgentEventType.TEXT, record.event().type());
         assertEquals("t-1", record.event().turnId());
@@ -58,7 +58,7 @@ class PgOutboxEventBusTest {
     @Test
     void 确认后不再被拉取_水位归零() {
         JdbcTemplate jdbc = PersistenceTestSupport.template(PersistenceTestSupport.dataSource());
-        PgOutboxEventBus bus = new PgOutboxEventBus(jdbc, false);
+        PgOutboxEventBus bus = new PgOutboxEventBus(jdbc.getDataSource(), false);
         bus.publish(event("e-1", 1));
 
         List<QueueRecord> batch = bus.poll(10);
@@ -77,7 +77,7 @@ class PgOutboxEventBusTest {
     @Test
     void 投递失败走退避_退避期内不再被拉取而是留着重试() {
         JdbcTemplate jdbc = PersistenceTestSupport.template(PersistenceTestSupport.dataSource());
-        PgOutboxEventBus bus = new PgOutboxEventBus(jdbc, false);
+        PgOutboxEventBus bus = new PgOutboxEventBus(jdbc.getDataSource(), false);
         bus.publish(event("e-1", 1));
 
         List<QueueRecord> batch = bus.poll(10);
@@ -96,7 +96,7 @@ class PgOutboxEventBusTest {
     @Test
     void 超过上限进死信_出队且留下证据() {
         JdbcTemplate jdbc = PersistenceTestSupport.template(PersistenceTestSupport.dataSource());
-        PgOutboxEventBus bus = new PgOutboxEventBus(jdbc, false);
+        PgOutboxEventBus bus = new PgOutboxEventBus(jdbc.getDataSource(), false);
         bus.publish(event("e-1", 1));
 
         QueueRecord record = bus.poll(10).get(0);
@@ -117,7 +117,7 @@ class PgOutboxEventBusTest {
     @Test
     void 按event_id排查_能看到还在不在队列里() {
         JdbcTemplate jdbc = PersistenceTestSupport.template(PersistenceTestSupport.dataSource());
-        PgOutboxEventBus bus = new PgOutboxEventBus(jdbc, false);
+        PgOutboxEventBus bus = new PgOutboxEventBus(jdbc.getDataSource(), false);
         bus.publish(event("e-1", 1));
 
         assertEquals(1, bus.find("e-1").size());

@@ -18,7 +18,6 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -27,33 +26,26 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 public class KnowledgeApi {
-    private final JdbcTemplate jdbc;
     private final LightRagClient lightrag;
     private final PageIndexClient pageindex;
     private final KnowledgeSearchMapper search;
-    public KnowledgeApi(JdbcTemplate jdbc, LightRagClient lightrag, PageIndexClient pageindex, KnowledgeSearchMapper search) { this.jdbc = jdbc; this.lightrag=lightrag; this.pageindex=pageindex; this.search=search; }
+    public KnowledgeApi(LightRagClient lightrag, PageIndexClient pageindex, KnowledgeSearchMapper search) {
+        this.lightrag = lightrag;
+        this.pageindex = pageindex;
+        this.search = search;
+    }
 
     @PostMapping("/knowledge/libraries")
     @AgentEndpoint(code="knowledge.libraries", name="可访问的知识库", summary="查询当前用户有权限访问的知识库及其已配置检索能力。",
             whenToUse="需要选择知识库或了解其配置的检索能力时", sideEffect=ApiKind.READ)
     public LibraryResult list(@Valid @RequestBody ApiEnvelope<Args> request) {
-        List<Library> libraries = jdbc.query("""
-            SELECT DISTINCT k.code, k.name, k.description, k.relation_enabled, k.document_enabled
-              FROM knowledge_library k
-              JOIN knowledge_library_role kr ON kr.library_code = k.code
-              JOIN sys_user_role ur ON ur.role_id = kr.role_id
-              JOIN sys_user u ON u.id = ur.user_id
-             WHERE u.username = ? AND u.status = 'active' AND k.enabled = TRUE
-             ORDER BY k.code
-            """, (rs, row) -> {
-                List<String> capabilities = new ArrayList<>();
-                if (rs.getBoolean("relation_enabled")) capabilities.add("relation");
-                if (rs.getBoolean("document_enabled")) capabilities.add("document");
-                List<String> implemented = new ArrayList<>();
-                if(rs.getBoolean("relation_enabled")) implemented.add("relation");
-                if(rs.getBoolean("document_enabled")) implemented.add("document");
-                return new Library(rs.getString("code"), rs.getString("name"), rs.getString("description"), capabilities, implemented);
-            }, request.caller().userId());
+        // 通过当前身份查询角色能访问的知识库，再组装模型可选择的能力编码。
+        List<Library> libraries = search.listLibraries(request.caller().userId()).stream().map(row -> {
+            List<String> capabilities = new ArrayList<>();
+            if (row.relationEnabled()) capabilities.add("relation");
+            if (row.documentEnabled()) capabilities.add("document");
+            return new Library(row.code(), row.name(), row.description(), capabilities, List.copyOf(capabilities));
+        }).toList();
         return new LibraryResult(libraries);
     }
     @PostMapping("/knowledge/search")
@@ -63,6 +55,7 @@ public class KnowledgeApi {
         SearchArgs args=request.args();
         if(args==null || args.libraryCode()==null || args.libraryCode().isBlank() || args.query()==null || args.query().isBlank())
             throw new IllegalArgumentException("缺少知识库或查询内容");
+        // 文档定位和关系检索分别调用对应组件，两个路径共用来源和权限核验。
         String capability=args.capability()==null || args.capability().isBlank() ? "relation" : args.capability();
         if (!"relation".equals(capability) && !"document".equals(capability))
             throw new IllegalArgumentException("该检索能力尚未接入");
@@ -83,6 +76,7 @@ public class KnowledgeApi {
             throw e;
         }
         requireAccess(user, library, capability);
+        // 远程检索后再次核对授权，接下来只给模型提供已经过核对的证据。
         SearchPayload payload = document != null ? document.payload() : relation.payload();
         JsonNode retrieval = relation != null ? relation.retrieval() : null;
         if (!payload.hasResults()) return new SearchResult("no_results","none",List.of(),
@@ -103,6 +97,7 @@ public class KnowledgeApi {
         if (document != null) {
             boolean valid = document.traceComplete();
             Set<String> observed = new HashSet<>();
+            // PageIndex 的判断需要用真实读取过的来源支撑。任何来源未通过核对，都会影响判断能否交付。
             for (String sourceId : document.observedSources()) {
                 if (source(sourceId, library, capability, sourceCache).isEmpty()) {
                     valid = false;
@@ -125,6 +120,7 @@ public class KnowledgeApi {
                 var excerpt = evidence(chunk, library, capability, sourceCache, nextId++);
                 excerpt.ifPresent(value -> chunksById.put(chunkId, value));
             }
+            // 实体和关系同样需要可访问的来源以及原文片段，仅有组件说明无法作为原文证据。
             for (var item : relation.entities()) {
                 var links = graphLinks(item.references(), library, sourceCache, chunksById);
                 if(links.isEmpty()) {missingSource=true;continue;}
@@ -142,6 +138,7 @@ public class KnowledgeApi {
         }
         boolean hasResult=judgment!=null || !evidence.isEmpty();
         String status=missingSource ? (hasResult?"partial":"source_unavailable") : (hasResult?"success":"no_results");
+        // 区分有正文、仅组件判断、来源无法核对和无结果，供外层 Agent 决定是否继续检索。
         String evidenceStatus = !evidence.isEmpty() ? "available"
                 : judgment != null ? "judgment_only"
                 : missingSource ? "unavailable" : "none";
@@ -162,6 +159,7 @@ public class KnowledgeApi {
         return cache.computeIfAbsent(raw,key->{
             String h=key.substring(4);
             UUID id=UUID.fromString(h.substring(0,8)+"-"+h.substring(8,12)+"-"+h.substring(12,16)+"-"+h.substring(16,20)+"-"+h.substring(20));
+            // 内部文档号必须属于当前知识库的有效版本和检索能力，才能生成原文 URL。
             String name=search.currentSourceName(id,library,capability);
             return name==null ? Optional.empty() : Optional.of(new Source(id,name,"/sources/"+id));
         });

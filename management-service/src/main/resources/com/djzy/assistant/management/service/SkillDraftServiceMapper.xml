@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.management.service.SkillDraftService">
+    <select id="lockRevision" resultType="long">
+        SELECT revision FROM skill_definition_draft WHERE skill_code = #{code} FOR UPDATE
+    </select>
+
+    <select id="countPublishedRevision" resultType="long">
+        SELECT count(*) FROM skill_definition_published WHERE skill_code = #{code} AND revision = #{expectedRevision}
+    </select>
+
+    <select id="countSkill" resultType="long">
+        SELECT count(*) FROM sys_skill WHERE skill_code = #{code}
+    </select>
+
+    <select id="countPublishedVersions" resultType="long">
+        SELECT count(*) FROM skill_definition_published WHERE skill_code = #{code}
+    </select>
+
+    <select id="findSkillStatus" resultType="string">
+        SELECT status FROM sys_skill WHERE skill_code = #{code} FOR UPDATE
+    </select>
+
+    <select id="lockEndpoint" resultType="boolean">
+        SELECT enabled FROM sys_api WHERE endpoint_code = #{endpoint} FOR UPDATE
+    </select>
+
+    <select id="findDraftAttachmentKey" resultType="string">
+        SELECT attachment_key FROM skill_definition_draft WHERE skill_code = #{code}
+    </select>
+
+    <update id="publishVersion">
+        INSERT INTO skill_definition_published (skill_code, revision, name, description, content, when_to_use, when_not_to_use, examples, published_by, published_at, attachment_key, attachment_name) VALUES (#{code}, #{revision}, #{name}, #{description}, #{content}, #{whenToUse}, #{whenNotToUse}, #{examples}, #{who}, #{publishedAt}, #{attachmentKey}, #{attachmentName})
+    </update>
+
+    <select id="listDrafts" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        SELECT skill_code, name, description, revision FROM skill_definition_draft ORDER BY updated_at DESC, skill_code
+    </select>
+
+    <select id="findDraft" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        SELECT * FROM skill_definition_draft WHERE skill_code = #{code}
+    </select>
+
+    <update id="insertDraft">
+        INSERT INTO skill_definition_draft (skill_code, name, description, content, when_to_use, when_not_to_use, examples, endpoint_codes, revision, updated_by, updated_at) VALUES (#{code}, #{name}, #{description}, #{content}, #{whenToUse}, #{whenNotToUse}, #{examples}, #{endpointCodes}, 1, #{who}, #{updatedAt})
+    </update>
+
+    <update id="updateDraft">
+        UPDATE skill_definition_draft SET name=#{name}, description=#{description}, content=#{content}, when_to_use=#{whenToUse}, when_not_to_use=#{whenNotToUse}, examples=#{examples}, endpoint_codes=#{endpointCodes}, revision=revision+1, updated_by=#{who}, updated_at=#{updatedAt} WHERE skill_code=#{code} AND revision=#{revision}
+    </update>
+
+    <update id="putAttachment">
+        UPDATE skill_definition_draft SET attachment_key=#{key}, attachment_name=#{filename}, revision=revision+1, updated_by=#{who}, updated_at=#{updatedAt} WHERE skill_code=#{code} AND revision=#{revision}
+    </update>
+
+    <update id="removeAttachment">
+        UPDATE skill_definition_draft SET attachment_key=NULL, attachment_name=NULL, revision=revision+1, updated_by=#{who}, updated_at=#{updatedAt} WHERE skill_code=#{code} AND revision=#{revision}
+    </update>
+
+    <select id="countEnabledEndpoint" resultType="long">
+        SELECT count(*) FROM sys_api WHERE endpoint_code = #{code} AND enabled = TRUE
+    </select>
+</mapper>

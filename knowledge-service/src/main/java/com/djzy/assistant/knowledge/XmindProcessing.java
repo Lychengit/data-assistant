@@ -55,6 +55,7 @@ public class XmindProcessing {
         }
     }
 
+    // 解析后上传前登记目标路径，失联恢复时才能核对该对象是否已经存在。
     private boolean parseAndStore(KnowledgeTasks.Claimed task, String sourceKey, String key) throws Exception {
         Path temp=Files.createTempFile("knowledge-xmind-", ".json");
         try {

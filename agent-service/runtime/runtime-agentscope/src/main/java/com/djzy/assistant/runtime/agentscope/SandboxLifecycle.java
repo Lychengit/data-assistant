@@ -102,6 +102,7 @@ final class SandboxLifecycle {
      */
     private Optional<byte[]> readArtifact(
             AbstractFilesystem filesystem, RuntimeContext ctx, String path) {
+        // 工件路径解析使用运行时提供的身份，调用参数不会选择其他用户的宿主目录。
         String userId = ctx == null ? null : ctx.getUserId();
         if (artifactMount != null) {
             Optional<Path> hostPath = artifactMount.hostPathFor(userId, sandbox.workspaceRoot(), path);
@@ -138,6 +139,7 @@ final class SandboxLifecycle {
         }
     }
 
+    // 配置本轮的沙箱目录和工件挂载，启动前先检查状态里引用的容器是否还存在。
     void prepareSandbox(RuntimeContext ctx) {
         if (!sandbox.enabled()) {
             return;

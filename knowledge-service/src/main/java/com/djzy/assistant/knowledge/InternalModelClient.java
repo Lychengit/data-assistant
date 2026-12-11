@@ -1,5 +1,6 @@
 package com.djzy.assistant.knowledge;
 
+import javax.sql.DataSource;
 import com.djzy.assistant.common.llm.ApiKeyCipher;
 import com.djzy.assistant.common.persistence.JdbcLlmProviderStore;
 import com.djzy.assistant.common.security.ServiceCredential;
@@ -13,7 +14,6 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 /** Common signed transport and current model configuration for internal retrieval services. */
 abstract class InternalModelClient {
@@ -22,9 +22,9 @@ abstract class InternalModelClient {
     private final JdbcLlmProviderStore providers;
     private final String base,secret,service;
 
-    protected InternalModelClient(ObjectMapper mapper,JdbcTemplate jdbc,String kek,String base,String secret,String service) {
+    protected InternalModelClient(ObjectMapper mapper,DataSource dataSource,String kek,String base,String secret,String service) {
         this.mapper=mapper;
-        this.providers=new JdbcLlmProviderStore(jdbc,ApiKeyCipher.fromBase64OrUnconfigured(kek,"knowledge-service.llm-kek"));
+        this.providers=new JdbcLlmProviderStore(dataSource,ApiKeyCipher.fromBase64OrUnconfigured(kek,"knowledge-service.llm-kek"));
         this.base=base.replaceAll("/+$", ""); this.secret=secret; this.service=service;
     }
     public boolean ready() {
@@ -37,6 +37,7 @@ abstract class InternalModelClient {
         return invokeWithModel(path, input, timeout, true);
     }
 
+    // 从共享配置取当前生效模型，在内部请求中传给索引或检索组件。
     protected JsonNode invokeWithModel(String path, Map<String,Object> input, Duration timeout, boolean modelRequired) {
         Map<String,Object> body;
         try {
@@ -54,6 +55,7 @@ abstract class InternalModelClient {
         return invokeWithoutModel(path, body, timeout);
     }
 
+    // 组件状态查询与清理无需读取模型配置，模型停用也能核对任务进度。
     protected JsonNode invokeWithoutModel(String path, Map<String,Object> body, Duration timeout) {
         if (secret == null || secret.isBlank()) throw new RequestNotSent("未配置 " + service + " 内部服务密钥");
         HttpRequest request;

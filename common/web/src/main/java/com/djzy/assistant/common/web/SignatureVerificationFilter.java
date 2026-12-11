@@ -49,6 +49,7 @@ public final class SignatureVerificationFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
+        // 缓存原始请求体供验签与 MVC 各读一次，验签覆盖实际到达的字节。
         CachedBodyRequest cached = new CachedBodyRequest(request);
         VerificationResult result = verifier.verify(
                 collectHeaders(cached),

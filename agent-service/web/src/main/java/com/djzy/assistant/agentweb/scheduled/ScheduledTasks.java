@@ -67,6 +67,7 @@ public class ScheduledTasks {
     }
 
     Task create(String owner, String session, PlanFields arguments) {
+        // 创建仅登记计划。到期执行记录由调度扫描在另一事务写入。
         Task task = configuration(UUID.randomUUID().toString(), owner, session, arguments, null);
         mapper.insertTask(task);
         return task;
@@ -74,6 +75,7 @@ public class ScheduledTasks {
 
     Task modify(String owner, String id, PlanFields arguments) {
         return transaction.execute(status -> {
+            // 修改前锁定本人计划，避免调度推进下次时间时被旧配置覆盖。
             Task old = owned(id, owner);
             if (old.next() == null) throw new InvalidPlan("这次任务已经到期，请另建计划");
             Task changed = configuration(id, owner, old.session(), arguments, old);
@@ -86,12 +88,14 @@ public class ScheduledTasks {
         transaction.executeWithoutResult(status -> {
             owned(id, owner);
             mapper.deleteTask(id, owner);
+            // 取消还在排队的期次。已经提交的业务写操作留在执行记录里供核实。
             mapper.cancelQueued(id);
         });
     }
 
     void acknowledgeOutcome(String owner, String id, String note) {
         transaction.executeWithoutResult(status -> {
+            // 只允许对本人结果未知的执行登记人工核实结论。
             Run run = mapper.unresolved(id, owner);
             if (run == null) throw new InvalidPlan("找不到本人待核实的执行记录");
             if (run.once()) mapper.lockTask(run.taskId(), owner);
@@ -114,6 +118,7 @@ public class ScheduledTasks {
         String timezone = value(args.timezone(), old == null ? "Asia/Shanghai" : old.timezone());
         String catchUp = value(args.catchUp(), old == null ? "latest" : old.catchUp());
         boolean paused = args.paused() == null ? old != null && old.paused() : args.paused();
+        // 只有时间规则或时区变化时重新计算下次时间。改名称、暂停等操作复用原时间。
         boolean reschedule = old == null || args.cron() != null || args.at() != null || args.timezone() != null;
         String cron = args.at() != null ? "" : value(args.cron(), old == null || old.cron() == null ? "" : old.cron());
         String at = value(args.at(), "");
@@ -139,6 +144,7 @@ public class ScheduledTasks {
             if (at.matches("\\d{1,2}:\\d{2}")) {
                 String time = at.length() == 4 ? "0" + at : at;
                 var local = now.atZoneSameInstant(zone).toLocalDate().atTime(LocalTime.parse(time)).atZone(zone);
+                // 只提供时分且今天已过时，安排到指定时区的次日。
                 if (!local.toInstant().isAfter(now.toInstant())) local = local.plusDays(1);
                 result = local.toOffsetDateTime();
             } else {
@@ -159,6 +165,7 @@ public class ScheduledTasks {
     /** The queued row is the dispatch intent. It is committed together with the schedule cursor. */
     public boolean enqueue() {
         return Boolean.TRUE.equals(transaction.execute(status -> {
+            // 任务表锁负责分派同一期次。多节点扫描时，其余节点会跳过占用中的计划。
             Task task = mapper.due();
             if (task == null) return false;
             OffsetDateTime scheduled = task.next();
@@ -174,6 +181,7 @@ public class ScheduledTasks {
                 }
             }
             String id = UUID.randomUUID().toString();
+            // 插入期次和推进计划游标在同一事务，重启后不会把同一期再登记一遍。
             if (mapper.insertRun(id, task, scheduled) == 1 && scheduled.isAfter(task.next())) mapper.skipped(id, task.next());
             mapper.advance(task.id(), following);
             return true;
@@ -193,6 +201,7 @@ public class ScheduledTasks {
 
     public Claim claim() {
         String proof = proof();
+        // 持久层只存随机凭据摘要，原值仅由领取者用于本次调用。
         Run run = mapper.take(digest(proof), budgetMs);
         return run == null ? null : new Claim(run, proof);
     }

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.common.persistence.JdbcAuditReadWriter">
+    <insert id="insertAudit">
+        INSERT INTO audit_read_audit (who, action, params, outcome, row_count, reason, created_at)
+        VALUES (#{who}, #{action}, #{params}<if test="postgres">::jsonb</if>, #{outcome}, #{rowCount}, #{reason}, #{createdAt})
+    </insert>
+</mapper>

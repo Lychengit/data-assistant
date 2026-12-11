@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.management.repo.JdbcSkillRepository">
+    <select id="list" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        SELECT s.skill_code, s.name, s.description, s.status, s.updated_at, MAX(p.revision) AS revision
+          FROM sys_skill s JOIN skill_definition_published p ON p.skill_code=s.skill_code
+         GROUP BY s.skill_code, s.name, s.description, s.status, s.updated_at
+         ORDER BY s.skill_code
+    </select>
+
+    <select id="listApprovedEndpoints" resultType="string">
+        SELECT a.endpoint_code FROM skill_api sa JOIN sys_api a ON a.id=sa.api_id JOIN sys_skill s ON s.id=sa.skill_id WHERE s.skill_code=#{code} AND sa.approved=TRUE ORDER BY a.id
+    </select>
+
+    <select id="countSkill" resultType="long">
+        SELECT count(*) FROM sys_skill WHERE skill_code=#{code}
+    </select>
+
+    <select id="findSkillId" resultType="long">
+        SELECT id FROM sys_skill WHERE skill_code=#{code}
+    </select>
+
+    <update id="clearBindings">
+        DELETE FROM skill_api WHERE skill_id=#{skillId}
+    </update>
+
+    <select id="findEnabledEndpointId" resultType="long">
+        SELECT id FROM sys_api WHERE endpoint_code=#{endpoint} AND enabled=TRUE
+    </select>
+
+    <update id="addBinding">
+        INSERT INTO skill_api (skill_id,api_id,approved,approved_by,approved_at) VALUES (#{skillId},#{apiId},TRUE,#{who},#{approvedAt})
+    </update>
+
+    <update id="setStatus">
+        UPDATE sys_skill SET status=#{status}, updated_at=#{updatedAt} WHERE skill_code=#{code}
+    </update>
+    <update id="updateSkill">
+        UPDATE sys_skill SET name=#{name}, description=#{description}, param_schema=#{schema}<if test="jsonbCast">::jsonb</if>, status='active', updated_at=#{now} WHERE skill_code=#{code}
+    </update>
+    <update id="insertSkill">
+        INSERT INTO sys_skill (skill_code,name,description,read_only,param_schema,status,created_at,updated_at) VALUES (#{code},#{name},#{description},TRUE,#{schema}<if test="jsonbCast">::jsonb</if>,'active',#{createdAt},#{updatedAt})
+    </update>
+</mapper>

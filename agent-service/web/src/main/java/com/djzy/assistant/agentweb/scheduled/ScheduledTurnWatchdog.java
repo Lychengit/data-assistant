@@ -47,6 +47,7 @@ public class ScheduledTurnWatchdog {
         private Watch(Claim claim) {
             this.claim = claim;
             expires = claim.run().expires().toInstant();
+            // 续期和运行截止时间用独立定时器，模型是否正在等待工具不影响这两项检查。
             pulse = executor.scheduleWithFixedDelay(this::heartbeat, 10, 10, TimeUnit.SECONDS);
             long remaining = Math.max(0, Duration.between(Instant.now(), claim.run().deadline().toInstant()).toMillis());
             deadline = executor.schedule(() -> abort("达到任务运行上限"), remaining, TimeUnit.MILLISECONDS);

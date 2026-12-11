@@ -29,6 +29,7 @@ public class KnowledgeTaskHeartbeat {
 
     public interface Handle extends AutoCloseable { @Override void close(); }
 
+    // 外部工作运行时用短事务续心跳。执行编号由更新条件校验，不会替其他领取批次续期。
     public Handle watch(KnowledgeTasks.Claimed task) {
         ScheduledFuture<?> future=executor.scheduleWithFixedDelay(() -> {
             try { tasks.heartbeat(task.id(),task.executionId()); }

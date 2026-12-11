@@ -23,7 +23,7 @@ class JdbcConfirmStoreTest {
                 + "('c-2','s-1','t-1','alice','perf_report','已过期','pending', DATEADD('HOUR', -1, now())),"
                 + "('c-3','s-1','t-1','bob','perf_report','别人的','pending', DATEADD('HOUR', 1, now())),"
                 + "('c-4','s-1','t-1','alice','perf_report','已批准','approved', DATEADD('HOUR', 1, now()))");
-        store = new JdbcConfirmStore(jdbc);
+        store = new JdbcConfirmStore(jdbc.getDataSource());
     }
 
     @Test

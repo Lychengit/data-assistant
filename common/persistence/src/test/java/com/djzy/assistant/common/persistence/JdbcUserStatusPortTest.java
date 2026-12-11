@@ -17,7 +17,7 @@ class JdbcUserStatusPortTest {
         DataSource dataSource = PersistenceTestSupport.dataSource();
         JdbcTemplate jdbc = PersistenceTestSupport.template(dataSource);
         jdbc.update("INSERT INTO sys_user (id, username, status) VALUES (1,'alice','active'),(2,'carol','disabled')");
-        port = new JdbcUserStatusPort(jdbc);
+        port = new JdbcUserStatusPort(jdbc.getDataSource());
     }
 
     @Test

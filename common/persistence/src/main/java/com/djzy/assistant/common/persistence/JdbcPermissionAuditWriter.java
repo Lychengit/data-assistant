@@ -1,11 +1,13 @@
 package com.djzy.assistant.common.persistence;
 
+import static com.djzy.assistant.common.persistence.mybatis.SqlMapper.params;
+
+import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
 import com.djzy.assistant.common.permission.PermissionAuditEntry;
 import com.djzy.assistant.common.permission.PermissionAuditWriter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.Timestamp;
 import javax.sql.DataSource;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * {@link PermissionAuditWriter} 的 PG 实现：**同步直写、一条不漏**（§0.3-3 / §20.4），
@@ -17,42 +19,33 @@ import org.springframework.jdbc.core.JdbcTemplate;
 public final class JdbcPermissionAuditWriter implements PermissionAuditWriter {
 
     /** PostgreSQL 方言（默认）。 */
-    public static final String POSTGRES_INSERT = """
-            INSERT INTO permission_audit
-                (trace_id, user_id, role_ids, tool_name, decision, reason, scope_snapshot, created_at)
-            VALUES (?, ?, ?::jsonb, ?, ?, ?, ?::jsonb, ?)
-            """;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    private final JdbcTemplate jdbc;
-    private final String insertSql;
+    private final SqlMapper sqlMapper;
+    private final boolean postgres;
 
     public JdbcPermissionAuditWriter(DataSource dataSource) {
-        this(new JdbcTemplate(dataSource), POSTGRES_INSERT);
+        this(dataSource, true);
     }
 
-    public JdbcPermissionAuditWriter(JdbcTemplate jdbc) {
-        this(jdbc, POSTGRES_INSERT);
-    }
-
-    public JdbcPermissionAuditWriter(JdbcTemplate jdbc, String insertSql) {
-        this.jdbc = jdbc;
-        this.insertSql = insertSql;
+    public JdbcPermissionAuditWriter(DataSource dataSource, boolean postgres) {
+        this.sqlMapper = new SqlMapper(dataSource, JdbcPermissionAuditWriter.class);
+        this.postgres = postgres;
     }
 
     @Override
     public void write(PermissionAuditEntry entry) {
-        jdbc.update(
-                insertSql,
-                entry.traceId(),
-                entry.userId(),
-                json(entry.roleIds()),
-                entry.toolName(),
-                entry.decision() == null ? null : entry.decision().name(),
-                entry.reason(),
-                json(entry.scopeSnapshot()),
-                Timestamp.from(entry.createdAt()));
+        sqlMapper.write("insertAudit", params(
+                "postgres", postgres,
+                "traceId", entry.traceId(),
+                "userId", entry.userId(),
+                "roleIds", json(entry.roleIds()),
+                "toolName", entry.toolName(),
+                "decision", entry.decision() == null ? null : entry.decision().name(),
+                "reason", entry.reason(),
+                "scopeSnapshot", json(entry.scopeSnapshot()),
+                "createdAt", Timestamp.from(entry.createdAt())));
     }
 
     private static String json(Object value) {

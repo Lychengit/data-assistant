@@ -1,5 +1,8 @@
 package com.djzy.assistant.common.persistence;
 
+import static com.djzy.assistant.common.persistence.mybatis.SqlMapper.params;
+
+import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
 import com.djzy.assistant.common.bus.AgentEventCodec;
 import com.djzy.assistant.common.bus.EventQueue;
 import com.djzy.assistant.common.bus.QueueRecord;
@@ -34,7 +37,6 @@ import org.springframework.data.redis.connection.stream.StreamOffset;
 import org.springframework.data.redis.connection.stream.StreamReadOptions;
 import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * Redis Stream 队列（§19.6 / ADR-10 / ADR-28）：{@code XADD} 投递 + {@code XREADGROUP} 消费 +
@@ -85,23 +87,11 @@ public final class RedisStreamEventQueue implements EventQueue {
 
     private static final String FIELD_PAYLOAD = "payload";
 
-    static final String PG_DEAD_LETTER = """
-            INSERT INTO event_dead_letter (event_id, payload, error, retry_count, created_at)
-            VALUES (?, ?::jsonb, ?, ?, ?)
-            """;
-
-    static final String H2_DEAD_LETTER = """
-            INSERT INTO event_dead_letter (event_id, payload, error, retry_count, created_at)
-            VALUES (?, ?, ?, ?, ?)
-            """;
-
-    private static final String DEAD_LETTER_COUNT = "SELECT count(*) FROM event_dead_letter";
-
     private static final Logger log = LoggerFactory.getLogger(RedisStreamEventQueue.class);
 
     private final StringRedisTemplate template;
-    private final JdbcTemplate jdbc;
-    private final String deadLetterSql;
+    private final SqlMapper sqlMapper;
+    private final boolean postgres;
     private final String streamKey;
     private final String group;
     private final String consumerName;
@@ -130,8 +120,8 @@ public final class RedisStreamEventQueue implements EventQueue {
             long maxlen,
             boolean postgres) {
         this.template = template;
-        this.jdbc = new JdbcTemplate(dataSource);
-        this.deadLetterSql = postgres ? PG_DEAD_LETTER : H2_DEAD_LETTER;
+        this.sqlMapper = new SqlMapper(dataSource, RedisStreamEventQueue.class);
+        this.postgres = postgres;
         this.streamKey = streamKey == null || streamKey.isBlank() ? DEFAULT_STREAM_KEY : streamKey;
         this.group = DEFAULT_CONSUMER_GROUP;
         this.consumerName = consumerName == null || consumerName.isBlank() ? defaultConsumerName() : consumerName;
@@ -237,13 +227,7 @@ public final class RedisStreamEventQueue implements EventQueue {
      */
     @Override
     public void deadLetter(QueueRecord record, String reason) {
-        jdbc.update(
-                deadLetterSql,
-                record.eventId(),
-                AgentEventCodec.encode(record.event()),
-                truncate(reason),
-                record.attempts() + 1,
-                Timestamp.from(Instant.now()));
+        sqlMapper.write("insertDeadLetter", params("postgres", postgres, "eventId", record.eventId(), "payload", AgentEventCodec.encode(record.event()), "error", truncate(reason), "retryCount", record.attempts() + 1, "createdAt", Timestamp.from(Instant.now())));
         withCommands(commands -> commands.xAck(streamKeyBytes, group, RecordId.of(record.id())));
         log.error("事件进入死信表（不无限重投，必须有人看）：eventId={}，原因={}", record.eventId(), truncate(reason));
     }
@@ -256,7 +240,7 @@ public final class RedisStreamEventQueue implements EventQueue {
      */
     @Override
     public QueueStats stats() {
-        Long dead = jdbc.queryForObject(DEAD_LETTER_COUNT, Long.class);
+        Long dead = sqlMapper.<Long>one("deadLetterCount", params());
         long deadLettered = dead == null ? 0L : dead;
         PendingMessagesSummary pending;
         try {

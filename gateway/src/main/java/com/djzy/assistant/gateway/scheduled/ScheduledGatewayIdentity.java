@@ -38,6 +38,7 @@ public final class ScheduledGatewayIdentity implements UserContextResolver {
 
     @Override
     public Optional<UserContext> resolve(HttpServletRequest request) {
+        // 同时检查凭据类型和调度标记，防止同一请求混用登录凭据与执行凭据。
         var authorizations = java.util.Collections.list(request.getHeaders("Authorization"));
         String authorization = authorizations.size() == 1 ? authorizations.getFirst() : "";
         String runId = single(request, "scheduledRun");
@@ -58,12 +59,14 @@ public final class ScheduledGatewayIdentity implements UserContextResolver {
                 || attemptText == null || !attemptText.matches("[1-9][0-9]{0,8}")
                 || !proof.matches("[A-Za-z0-9_-]{43}")) return Optional.empty();
         String path = request.getRequestURI();
+        // 后台在加载目录或执行工具时，仅能使用已登记的子路径与 HTTP 方法。
         boolean preparation = "GET".equals(request.getMethod()) && READS.contains(path);
         if (!preparation && !("POST".equals(request.getMethod()) && (LOOKUPS.contains(path) || CALL.equals(path))))
             return Optional.empty();
         ScheduledGatewayMapper mapper = mapperProvider.getIfAvailable();
         if (mapper == null) return Optional.empty();
         int attempt = Integer.parseInt(attemptText);
+        // 按领取批次读取数据库授权状态。旧批次或过期执行即使持有原凭据也无法继续。
         var access = mapper.access(runId, attempt, preparation);
         if (access == null || !Hmac.constantTimeEquals(Hmac.sha256Hex(proof.getBytes(StandardCharsets.UTF_8)), access.proofHash())
                 || !users.isActive(access.owner())) return Optional.empty();

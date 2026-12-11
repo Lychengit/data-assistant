@@ -7,17 +7,17 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import javax.sql.DataSource;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 @Component
 public class PageIndexClient extends InternalModelClient {
-    public PageIndexClient(ObjectMapper mapper,JdbcTemplate jdbc,
+    public PageIndexClient(ObjectMapper mapper,DataSource dataSource,
             @Value("${knowledge-service.llm-kek:}") String kek,
             @Value("${knowledge-service.pageindex-url}") String base,
             @Value("${knowledge-service.pageindex-secret:}") String secret) {
-        super(mapper,jdbc,kek,base,secret,"PageIndex");
+        super(mapper,dataSource,kek,base,secret,"PageIndex");
     }
 
     SearchResult search(String library, String query) {

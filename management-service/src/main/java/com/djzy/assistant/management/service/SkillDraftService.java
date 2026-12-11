@@ -1,5 +1,8 @@
 package com.djzy.assistant.management.service;
 
+import static com.djzy.assistant.common.persistence.mybatis.SqlMapper.params;
+
+import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
 import com.djzy.assistant.common.api.ScheduledTaskCapability;
 import com.djzy.assistant.common.config.ConfigAuditEntry;
 import com.djzy.assistant.common.config.ConfigAuditWriter;
@@ -13,7 +16,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import org.springframework.jdbc.core.JdbcTemplate;
+import javax.sql.DataSource;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -23,14 +26,14 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 @Service
 public class SkillDraftService {
     private static final TypeReference<List<String>> STRINGS = new TypeReference<>() {};
-    private final JdbcTemplate jdbc;
+    private final SqlMapper sqlMapper;
     private final ConfigAuditWriter audit;
     private final ObjectMapper mapper;
     private final SkillRepository skills;
     private final ObjectStorage storage;
 
-    public SkillDraftService(JdbcTemplate jdbc, ConfigAuditWriter audit, ObjectMapper mapper, SkillRepository skills, ObjectStorage storage) {
-        this.jdbc = jdbc;
+    public SkillDraftService(DataSource dataSource, ConfigAuditWriter audit, ObjectMapper mapper, SkillRepository skills, ObjectStorage storage) {
+        this.sqlMapper = new SqlMapper(dataSource, SkillDraftService.class);
         this.audit = audit;
         this.mapper = mapper;
         this.skills = skills;
@@ -50,50 +53,60 @@ public class SkillDraftService {
     public Published publish(String code, Long expectedRevision, String who) {
         if (code == null || !code.matches("skill_[a-f0-9]{32}") || expectedRevision == null || expectedRevision < 1)
             throw new IllegalArgumentException("技能编码或草稿版本无效");
-        var locked = jdbc.queryForList("SELECT revision FROM skill_definition_draft WHERE skill_code = ? FOR UPDATE", Long.class, code);
+        // 发布事务先锁草稿版本。后台页面有并发修改时，让用户刷新后重新确认。
+        var locked = sqlMapper.<Long>list("lockRevision", params("code", code));
         if (locked.isEmpty()) throw new IllegalArgumentException("技能草稿不存在");
         if (!locked.getFirst().equals(expectedRevision)) throw new IllegalArgumentException("草稿已被修改，请刷新后重试");
         Draft draft = get(code);
-        Long already = jdbc.queryForObject("SELECT count(*) FROM skill_definition_published WHERE skill_code = ? AND revision = ?", Long.class, code, expectedRevision);
+        Long already = sqlMapper.<Long>one("countPublishedRevision", params("code", code, "expectedRevision", expectedRevision));
         if (already != null && already > 0) return new Published(code, expectedRevision);
-        Long existing = jdbc.queryForObject("SELECT count(*) FROM sys_skill WHERE skill_code = ?", Long.class, code);
-        Long prior = jdbc.queryForObject("SELECT count(*) FROM skill_definition_published WHERE skill_code = ?", Long.class, code);
+        Long existing = sqlMapper.<Long>one("countSkill", params("code", code));
+        Long prior = sqlMapper.<Long>one("countPublishedVersions", params("code", code));
         if (existing != null && existing > 0 && (prior == null || prior == 0))
             throw new IllegalArgumentException("技能编码已被其他技能占用");
-        if (existing != null && existing > 0 && !"active".equals(jdbc.queryForObject(
-                "SELECT status FROM sys_skill WHERE skill_code = ? FOR UPDATE", String.class, code)))
+        if (existing != null && existing > 0 && !"active".equals(sqlMapper.<String>one("findSkillStatus", params("code", code))))
             throw new IllegalArgumentException("技能已停用，请先启用后再发布");
         if (draft.description().isBlank() || draft.content().isBlank())
             throw new IllegalArgumentException("发布前请填写技能说明和执行步骤");
+        // 发布前复核绑定的接口可用且允许被该技能使用，运行时仍由网关按实时授权判断。
         for (String endpoint : draft.endpointCodes().stream().sorted().toList()) {
             requireAssignable(code, endpoint);
-            var enabled = jdbc.queryForList("SELECT enabled FROM sys_api WHERE endpoint_code = ? FOR UPDATE", Boolean.class, endpoint);
+            var enabled = sqlMapper.<Boolean>list("lockEndpoint", params("endpoint", endpoint));
             if (enabled.size() != 1 || !Boolean.TRUE.equals(enabled.getFirst()))
                 throw new IllegalArgumentException("接口不存在或已停用：" + endpoint);
         }
         Instant now = Instant.now();
         skills.publishSkill(code, draft.name(), draft.description(), "{}", now);
         skills.replaceBoundEndpointCodes(code, draft.endpointCodes(), who, now);
-        String attachmentKey = jdbc.queryForObject("SELECT attachment_key FROM skill_definition_draft WHERE skill_code = ?", String.class, code);
-        jdbc.update("INSERT INTO skill_definition_published (skill_code, revision, name, description, content, when_to_use, when_not_to_use, examples, published_by, published_at, attachment_key, attachment_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                code, draft.revision(), draft.name(), draft.description(), draft.content(), json(draft.whenToUse()),
-                json(draft.whenNotToUse()), json(draft.examples()), who, java.sql.Timestamp.from(now), attachmentKey, draft.attachmentName());
+        String attachmentKey = sqlMapper.<String>one("findDraftAttachmentKey", params("code", code));
+        sqlMapper.write("publishVersion", params(
+                        "code", code,
+                        "revision", draft.revision(),
+                        "name", draft.name(),
+                        "description", draft.description(),
+                        "content", draft.content(),
+                        "whenToUse", json(draft.whenToUse()),
+                        "whenNotToUse", json(draft.whenNotToUse()),
+                        "examples", json(draft.examples()),
+                        "who", who,
+                        "publishedAt", java.sql.Timestamp.from(now),
+                        "attachmentKey", attachmentKey,
+                        "attachmentName", draft.attachmentName()));
         audit.write(new ConfigAuditEntry(who, "skill", "skill_publish:" + code, null,
                 Map.of("revision", draft.revision(), "endpointCodes", draft.endpointCodes()), UUID.randomUUID().toString(), now));
         return new Published(code, draft.revision());
     }
 
     public List<DraftSummary> list() {
-        return jdbc.query("SELECT skill_code, name, description, revision FROM skill_definition_draft ORDER BY updated_at DESC, skill_code",
-                (rs, n) -> new DraftSummary(rs.getString("skill_code"), rs.getString("name"),
+        return sqlMapper.rows("listDrafts", params(), rs -> new DraftSummary(rs.getString("skill_code"), rs.getString("name"),
                         rs.getString("description"), rs.getLong("revision")));
     }
 
     public Draft get(String code) {
-        return jdbc.query("SELECT * FROM skill_definition_draft WHERE skill_code = ?", (rs, n) -> new Draft(
+        return sqlMapper.rows("findDraft", params("code", code), rs -> new Draft(
                 rs.getString("skill_code"), rs.getString("name"), rs.getString("description"), rs.getString("content"),
                 parse(rs.getString("when_to_use")), parse(rs.getString("when_not_to_use")),
-                parse(rs.getString("examples")), parse(rs.getString("endpoint_codes")), rs.getLong("revision"), rs.getString("attachment_name")), code)
+                parse(rs.getString("examples")), parse(rs.getString("endpoint_codes")), rs.getLong("revision"), rs.getString("attachment_name")))
                 .stream().findFirst().orElseThrow(() -> new IllegalArgumentException("技能草稿不存在"));
     }
 
@@ -101,9 +114,17 @@ public class SkillDraftService {
     public Draft create(Input input, String who) {
         Input valid = validate(null, input);
         String code = "skill_" + UUID.randomUUID().toString().replace("-", "");
-        jdbc.update("INSERT INTO skill_definition_draft (skill_code, name, description, content, when_to_use, when_not_to_use, examples, endpoint_codes, revision, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
-                code, valid.name(), valid.description(), valid.content(), json(valid.whenToUse()), json(valid.whenNotToUse()),
-                json(valid.examples()), json(valid.endpointCodes()), who, java.sql.Timestamp.from(Instant.now()));
+        sqlMapper.write("insertDraft", params(
+                        "code", code,
+                        "name", valid.name(),
+                        "description", valid.description(),
+                        "content", valid.content(),
+                        "whenToUse", json(valid.whenToUse()),
+                        "whenNotToUse", json(valid.whenNotToUse()),
+                        "examples", json(valid.examples()),
+                        "endpointCodes", json(valid.endpointCodes()),
+                        "who", who,
+                        "updatedAt", java.sql.Timestamp.from(Instant.now())));
         Draft after = get(code);
         record(who, code, null, after);
         return after;
@@ -115,9 +136,18 @@ public class SkillDraftService {
         Input valid = validate(code, input);
         if (valid.revision() == null || valid.revision() < 1) throw new IllegalArgumentException("缺少草稿版本");
         Draft before = get(code);
-        int changed = jdbc.update("UPDATE skill_definition_draft SET name=?, description=?, content=?, when_to_use=?, when_not_to_use=?, examples=?, endpoint_codes=?, revision=revision+1, updated_by=?, updated_at=? WHERE skill_code=? AND revision=?",
-                valid.name(), valid.description(), valid.content(), json(valid.whenToUse()), json(valid.whenNotToUse()),
-                json(valid.examples()), json(valid.endpointCodes()), who, java.sql.Timestamp.from(Instant.now()), code, valid.revision());
+        int changed = sqlMapper.write("updateDraft", params(
+                        "name", valid.name(),
+                        "description", valid.description(),
+                        "content", valid.content(),
+                        "whenToUse", json(valid.whenToUse()),
+                        "whenNotToUse", json(valid.whenNotToUse()),
+                        "examples", json(valid.examples()),
+                        "endpointCodes", json(valid.endpointCodes()),
+                        "who", who,
+                        "updatedAt", java.sql.Timestamp.from(Instant.now()),
+                        "code", code,
+                        "revision", valid.revision()));
         if (changed != 1) throw new IllegalArgumentException("草稿已被修改，请刷新后重试");
         Draft after = get(code);
         record(who, code, before, after);
@@ -143,8 +173,13 @@ public class SkillDraftService {
                 }
             }
         });
-        int updated = jdbc.update("UPDATE skill_definition_draft SET attachment_key=?, attachment_name=?, revision=revision+1, updated_by=?, updated_at=? WHERE skill_code=? AND revision=?",
-                key, filename, who, java.sql.Timestamp.from(Instant.now()), code, revision);
+        int updated = sqlMapper.write("putAttachment", params(
+                        "key", key,
+                        "filename", filename,
+                        "who", who,
+                        "updatedAt", java.sql.Timestamp.from(Instant.now()),
+                        "code", code,
+                        "revision", revision));
         if (updated != 1) throw new IllegalArgumentException("草稿已被修改，请刷新后重试");
         Draft after = get(code);
         record(who, code, before, after);
@@ -154,8 +189,7 @@ public class SkillDraftService {
     @Transactional
     public Draft detach(String code, long revision, String who) {
         Draft before = get(code);
-        int changed = jdbc.update("UPDATE skill_definition_draft SET attachment_key=NULL, attachment_name=NULL, revision=revision+1, updated_by=?, updated_at=? WHERE skill_code=? AND revision=?",
-                who, java.sql.Timestamp.from(Instant.now()), code, revision);
+        int changed = sqlMapper.write("removeAttachment", params("who", who, "updatedAt", java.sql.Timestamp.from(Instant.now()), "code", code, "revision", revision));
         if (changed != 1) throw new IllegalArgumentException("草稿已被修改，请刷新后重试");
         Draft after = get(code);
         record(who, code, before, after);
@@ -169,7 +203,7 @@ public class SkillDraftService {
         for (String code : endpoints) {
             requireAssignable(skillCode, code);
             if (!code.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")) throw new IllegalArgumentException("接口编码无效");
-            Long count = jdbc.queryForObject("SELECT count(*) FROM sys_api WHERE endpoint_code = ? AND enabled = TRUE", Long.class, code);
+            Long count = sqlMapper.<Long>one("countEnabledEndpoint", params("code", code));
             if (count == null || count != 1) throw new IllegalArgumentException("接口不存在或已停用：" + code);
         }
         return new Input(input.name().trim(), text(input.description(), 4000), text(input.content(), 20000),

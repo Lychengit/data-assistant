@@ -13,16 +13,12 @@ import org.springframework.jdbc.core.JdbcTemplate;
 /** 审计读留痕（§20.4）：谁在何时、用什么条件查了审计，必须写得进去、也读得出来。 */
 class JdbcAuditReadWriterTest {
 
-    private static final String H2_INSERT = """
-            INSERT INTO audit_read_audit (who, action, params, outcome, row_count, reason, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """;
 
     @Test
     void writesWhoReadWhatAndHowManyRows() {
         javax.sql.DataSource dataSource = PersistenceTestSupport.dataSource();
         JdbcTemplate jdbc = PersistenceTestSupport.template(dataSource);
-        JdbcAuditReadWriter writer = new JdbcAuditReadWriter(jdbc, H2_INSERT);
+        JdbcAuditReadWriter writer = new JdbcAuditReadWriter(jdbc.getDataSource(), false);
 
         writer.write(new AuditReadEntry(
                 "admin",

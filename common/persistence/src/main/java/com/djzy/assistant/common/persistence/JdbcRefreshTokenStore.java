@@ -1,52 +1,27 @@
 package com.djzy.assistant.common.persistence;
 
+import static com.djzy.assistant.common.persistence.mybatis.SqlMapper.params;
+
+import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
 import com.djzy.assistant.common.identity.RefreshTokenStore;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import javax.sql.DataSource;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 /** {@link RefreshTokenStore} 的 PG 实现（{@code refresh_token}，§19.4）。 */
 public final class JdbcRefreshTokenStore implements RefreshTokenStore {
 
-    private static final String INSERT = """
-            INSERT INTO refresh_token (token_hash, user_id, expires_at)
-            VALUES (?, ?, ?)
-            """;
-
-    private static final String FIND_USER = """
-            SELECT user_id
-              FROM refresh_token
-             WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?
-            """;
-
-    private static final String CONSUME = """
-            UPDATE refresh_token
-               SET revoked_at = ?
-             WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?
-            """;
-
-    private static final String REVOKE = """
-            UPDATE refresh_token
-               SET revoked_at = ?
-             WHERE token_hash = ? AND revoked_at IS NULL
-            """;
-
-    private final JdbcTemplate jdbc;
+    private final SqlMapper sqlMapper;
 
     public JdbcRefreshTokenStore(DataSource dataSource) {
-        this(new JdbcTemplate(dataSource));
-    }
-
-    public JdbcRefreshTokenStore(JdbcTemplate jdbc) {
-        this.jdbc = jdbc;
+        this.sqlMapper = new SqlMapper(dataSource, JdbcRefreshTokenStore.class);
     }
 
     @Override
     public void save(String tokenHash, String userId, Instant expiresAt) {
-        jdbc.update(INSERT, tokenHash, userId, Timestamp.from(expiresAt));
+        sqlMapper.write("insert", params("tokenHash", tokenHash, "userId", userId, "expiresAt", Timestamp.from(expiresAt)));
     }
 
     @Override
@@ -55,12 +30,12 @@ public final class JdbcRefreshTokenStore implements RefreshTokenStore {
             return Optional.empty();
         }
         Timestamp nowTs = Timestamp.from(now);
-        List<String> owners = jdbc.query(FIND_USER, (rs, rowNum) -> rs.getString("user_id"), tokenHash, nowTs);
+        List<String> owners = sqlMapper.rows("findUser", params("tokenHash", tokenHash, "nowTs", nowTs), rs -> rs.getString("user_id"));
         if (owners.isEmpty()) {
             return Optional.empty();
         }
         // 条件更新保证「一次性」：并发重放只能有一方把 revoked_at 从 NULL 改掉。
-        int updated = jdbc.update(CONSUME, nowTs, tokenHash, nowTs);
+        int updated = sqlMapper.write("consume", params("revokedAt", nowTs, "tokenHash", tokenHash, "validAfter", nowTs));
         return updated == 1 ? Optional.of(owners.get(0)) : Optional.empty();
     }
 
@@ -69,6 +44,6 @@ public final class JdbcRefreshTokenStore implements RefreshTokenStore {
         if (tokenHash == null || tokenHash.isBlank()) {
             return;
         }
-        jdbc.update(REVOKE, Timestamp.from(now), tokenHash);
+        sqlMapper.write("revoke", params("revokedAt", Timestamp.from(now), "tokenHash", tokenHash));
     }
 }

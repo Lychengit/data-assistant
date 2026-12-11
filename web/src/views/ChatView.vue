@@ -226,6 +226,7 @@ let checkingSchedule = false;
 let scheduleRevision = "none";
 let scheduleSession: string | null = null;
 
+// 当前聊天空闲时，比较后台执行修订号。只有发生变化才重新请求完整聊天历史。
 async function checkScheduledReplies(): Promise<void> {
   const id = sessionId.value;
   if (!id || checkingSchedule || document.hidden || historyLoading.value || busy.value || runningTurn.value) return;
@@ -261,6 +262,7 @@ async function send(): Promise<void> {
     if (!sessionId.value) {
       sessionId.value = await agent.createSession();
     }
+    // 先向已登录接口提交文字拿到入场券，再用券订阅 SSE，登录令牌留在正常 API 请求头。
     const ticket = await agent.startTurn(sessionId.value, text);
     question.value = "";
     // 游标**不清零**：同一会话的下一轮从上一轮结束的 seq 往后接，否则服务端会把整段重播回来

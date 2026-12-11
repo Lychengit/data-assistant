@@ -42,6 +42,7 @@ public class AgentController {
     @PostMapping(path = "/sessions", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<Map<String, Object>> createSession(@CurrentUser String userId) {
         String sessionId = chatService.createSession(userId);
+        // 返回已创建的会话号。后续发言、确认与历史读取都以用户身份与这个会话共同寻址。
         return ResponseEntity.ok(Map.of("sessionId", sessionId));
     }
 

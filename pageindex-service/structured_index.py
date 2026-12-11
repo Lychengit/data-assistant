@@ -14,6 +14,7 @@ class InvalidSource(ValueError):
     """The document cannot be indexed and no index was written."""
 
 
+# 读取已解析的画布，将节点路径和备注重建为 PageIndex 可检索的内容树。
 def xmind_tree(path):
     root = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(root, dict) or root.get("format") != "xmind-structure-v1":
@@ -38,6 +39,7 @@ def xmind_tree(path):
     return tree
 
 
+# 按 Markdown 标题层级生成结构树，保留原文片段。
 async def markdown_tree(path):
     result = await md_to_tree(path, if_add_node_text="yes")
     nodes = result["structure"]
@@ -52,6 +54,7 @@ async def markdown_tree(path):
     return nodes
 
 
+# 在当前库目录写 SDK 可读的索引结构，元数据登记原资料与本次索引任务。
 def save_tree(directory, metadata, nodes):
     document_id, source_format = metadata["document_id"], metadata["source_format"]
     pages = []

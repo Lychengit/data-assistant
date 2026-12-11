@@ -15,6 +15,7 @@ public class KnowledgeDeletion {
     }
 
     @Transactional
+    // 删除先登记待处理任务。已有索引操作或结果待确认时保留原文和索引状态。
     public void submit(String library, UUID id, boolean versionOnly, String userId) {
         if (library == null || library.isBlank() || id == null || userId == null || userId.isBlank() || userId.length() > 128)
             throw new IllegalArgumentException("缺少资料或操作者");

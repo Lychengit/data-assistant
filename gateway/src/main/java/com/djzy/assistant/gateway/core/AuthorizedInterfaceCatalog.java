@@ -35,6 +35,7 @@ public final class AuthorizedInterfaceCatalog {
     }
 
     public Catalog accessible(UserContext user) {
+        // 每轮先从授权表计算当前用户的候选。后续接口服务读取可以失败，授权结果始终实时计算。
         var grants = authorization.interfaceGrants(user.userId());
         Set<Long> visibleIds = grants.apiIds();
         Map<String, List<ApiDescriptor>> byService = new LinkedHashMap<>();
@@ -49,10 +50,12 @@ public final class AuthorizedInterfaceCatalog {
         List<UnavailableEndpoint> unavailable = new ArrayList<>();
         Map<Long, String> availableCodes = new LinkedHashMap<>();
         Map<String, CompletableFuture<Map<ApiDescriptor, InterfaceMetadata>>> reads = new LinkedHashMap<>();
+        // 并发读取各业务服务的代码目录，避免一个慢服务挡住所有健康目录。
         byService.forEach((service, apis) -> reads.put(service,
                 CompletableFuture.supplyAsync(() -> serviceMetadata(apis), readers)));
         for (var service : reads.entrySet()) {
             Map<ApiDescriptor, InterfaceMetadata> verified = service.getValue().join();
+            // 该服务目录取不到时，记录其候选接口暂不可用，其他已核验接口仍可供模型选择。
             if (verified == null) {
                 for (ApiDescriptor api : byService.get(service.getKey())) {
                     unavailable.add(new UnavailableEndpoint(api.endpointCode(), api.name()));
@@ -67,6 +70,7 @@ public final class AuthorizedInterfaceCatalog {
         Map<String, List<String>> bindings = new LinkedHashMap<>();
         grants.skillApiIds().forEach((skill, ids) -> {
             if (ScheduledGatewayIdentity.skillVisible(user, skill)) {
+                // 技能绑定只展示本轮已验证可用的接口，计划端点进一步限制为固定管理技能。
                 List<String> codes = ids.stream().filter(availableCodes::containsKey).map(availableCodes::get)
                         .filter(code -> !ScheduledTaskCapability.isManagementEndpoint(code)
                                 || ScheduledTaskCapability.SKILL_CODE.equals(skill))

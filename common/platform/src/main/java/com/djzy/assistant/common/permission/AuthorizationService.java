@@ -59,6 +59,7 @@ public final class AuthorizationService {
 
     /** 一次读取目录所需的接口授权并集及技能绑定。 */
     public InterfaceGrants interfaceGrants(String userId) {
+        // 角色是权限来源。先查直配接口，再合并当前角色可用技能绑定的已批准接口。
         List<String> roles = repository.roleIdsOf(userId);
         Set<Long> apis = new LinkedHashSet<>(repository.directApiIdsOfRoles(roles));
         Map<String, Set<Long>> skillApis = new LinkedHashMap<>();
@@ -73,6 +74,7 @@ public final class AuthorizationService {
     /** 节点 E：网关单点判定（授权）。 */
     public ApiCallDecision decideApiCall(String userId, long apiId, String skillCode) {
         if (skillCode != null && !skillCode.isBlank()) {
+            // 传了技能编码时，既要有使用这个技能的权限，也要核对该技能包含所请求的接口。
             if (!canTrigger(userId, skillCode)) {
                 return ApiCallDecision.deny("SKILL_NOT_TRIGGERABLE");
             }
@@ -81,6 +83,7 @@ public final class AuthorizationService {
             }
             return ApiCallDecision.allow();
         }
+        // 普通接口直调按用户授权并集判断，专属技能的附加规则由网关调用入口执行。
         if (!apiSet(userId).contains(apiId)) {
             return ApiCallDecision.deny("API_NOT_IN_USER_UNION");
         }

@@ -24,7 +24,7 @@ class JdbcApiRegistryTest {
                 + "(1,'医生绩效','interface-doctor','POST','/doctor/performance','read','doctor',TRUE),"
                 + "(2,'导出报表','interface-doctor','post','/report/export','write','report',FALSE)");
         jdbc.update("UPDATE sys_api SET endpoint_code = ? WHERE id = ?", "doctor.performance", 1);
-        registry = new JdbcApiRegistry(jdbc);
+        registry = new JdbcApiRegistry(jdbc.getDataSource());
     }
 
     @Test

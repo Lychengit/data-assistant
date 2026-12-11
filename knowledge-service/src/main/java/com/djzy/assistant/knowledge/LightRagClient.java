@@ -6,17 +6,17 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import javax.sql.DataSource;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 @Component
 public class LightRagClient extends InternalModelClient {
-    public LightRagClient(ObjectMapper mapper,JdbcTemplate jdbc,
+    public LightRagClient(ObjectMapper mapper,DataSource dataSource,
             @Value("${knowledge-service.llm-kek:}") String kek,
             @Value("${knowledge-service.lightrag-url}") String base,
             @Value("${knowledge-service.lightrag-secret:}") String secret) {
-        super(mapper,jdbc,kek,base,secret,"LightRAG");
+        super(mapper,dataSource,kek,base,secret,"LightRAG");
     }
 
     SearchResult search(String library, String query) {

@@ -1,11 +1,13 @@
 package com.djzy.assistant.common.persistence;
 
+import static com.djzy.assistant.common.persistence.mybatis.SqlMapper.params;
+
+import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
 import com.djzy.assistant.common.audit.DataAccessAuditEntry;
 import com.djzy.assistant.common.audit.DataAccessAuditWriter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.Timestamp;
 import javax.sql.DataSource;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * {@link DataAccessAuditWriter} 的 PG 实现：**同步直写、一条不漏**（§0.3-3 / §20.4），
@@ -17,49 +19,39 @@ import org.springframework.jdbc.core.JdbcTemplate;
 public final class JdbcDataAccessAuditWriter implements DataAccessAuditWriter {
 
     /** PostgreSQL 方言（默认）。 */
-    public static final String POSTGRES_INSERT = """
-            INSERT INTO data_access_audit
-                (request_id, trace_id, caller_key_id, user_id, service, http_method, http_path,
-                 skill_code, scope_snapshot, outcome, reason, row_count, truncated, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?)
-            """;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    private final JdbcTemplate jdbc;
-    private final String insertSql;
+    private final SqlMapper sqlMapper;
+    private final boolean postgres;
 
     public JdbcDataAccessAuditWriter(DataSource dataSource) {
-        this(new JdbcTemplate(dataSource), POSTGRES_INSERT);
+        this(dataSource, true);
     }
 
-    public JdbcDataAccessAuditWriter(JdbcTemplate jdbc) {
-        this(jdbc, POSTGRES_INSERT);
-    }
-
-    public JdbcDataAccessAuditWriter(JdbcTemplate jdbc, String insertSql) {
-        this.jdbc = jdbc;
-        this.insertSql = insertSql;
+    public JdbcDataAccessAuditWriter(DataSource dataSource, boolean postgres) {
+        this.sqlMapper = new SqlMapper(dataSource, JdbcDataAccessAuditWriter.class);
+        this.postgres = postgres;
     }
 
     @Override
     public void write(DataAccessAuditEntry entry) {
-        jdbc.update(
-                insertSql,
-                entry.requestId(),
-                entry.traceId(),
-                entry.callerKeyId(),
-                entry.userId(),
-                entry.service(),
-                entry.httpMethod(),
-                entry.httpPath(),
-                entry.skillCode(),
-                json(entry.scopeSnapshot()),
-                entry.outcome().name(),
-                entry.reason(),
-                entry.rowCount(),
-                entry.truncated(),
-                Timestamp.from(entry.createdAt()));
+        sqlMapper.write("insertAudit", params(
+                "postgres", postgres,
+                "requestId", entry.requestId(),
+                "traceId", entry.traceId(),
+                "callerKeyId", entry.callerKeyId(),
+                "userId", entry.userId(),
+                "service", entry.service(),
+                "httpMethod", entry.httpMethod(),
+                "httpPath", entry.httpPath(),
+                "skillCode", entry.skillCode(),
+                "scopeSnapshot", json(entry.scopeSnapshot()),
+                "outcome", entry.outcome().name(),
+                "reason", entry.reason(),
+                "rowCount", entry.rowCount(),
+                "truncated", entry.truncated(),
+                "createdAt", Timestamp.from(entry.createdAt())));
     }
 
     private static String json(Object value) {

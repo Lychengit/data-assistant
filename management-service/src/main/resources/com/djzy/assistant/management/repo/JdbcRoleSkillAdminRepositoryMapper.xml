@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.management.repo.JdbcRoleSkillAdminRepository">
+    <sql id="grantProjection">
+        SELECT r.role_code, s.id AS skill_id, s.skill_code, s.name AS skill_name, rs.can_view
+          FROM role_skill rs
+          JOIN sys_role r ON r.id = rs.role_id
+          JOIN sys_skill s ON s.id = rs.skill_id
+    </sql>
+
+    <!-- 此处读取配置状态，包括停用授权，供管理端展示和修改。 -->
+    <select id="list" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        <include refid="grantProjection"/>
+        WHERE r.role_code = #{roleCode}
+        ORDER BY s.skill_code
+    </select>
+
+    <select id="find" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        <include refid="grantProjection"/>
+        WHERE r.role_code = #{roleCode} AND s.skill_code = #{skillCode}
+    </select>
+    <select id="roleId" resultType="long">
+        SELECT id FROM sys_role WHERE role_code = #{code}
+    </select>
+    <select id="skillId" resultType="long">
+        SELECT id FROM sys_skill WHERE skill_code = #{code}
+    </select>
+    <update id="insert">
+        INSERT INTO role_skill (role_id, skill_id, can_view) VALUES (#{roleId}, #{skillId}, #{canView})
+    </update>
+    <update id="update">
+        UPDATE role_skill SET can_view = #{canView} WHERE role_id = #{roleId} AND skill_id = #{skillId}
+    </update>
+    <update id="delete">
+        DELETE FROM role_skill WHERE role_id = #{roleId} AND skill_id = #{skillId}
+    </update>
+</mapper>

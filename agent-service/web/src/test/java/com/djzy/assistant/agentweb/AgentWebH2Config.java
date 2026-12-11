@@ -15,7 +15,6 @@ import java.util.Map;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * H2 方言替身（§19.6）：生产实现用 PG 的 {@code ?::jsonb} 与 {@code ON CONFLICT}，
@@ -28,13 +27,13 @@ public class AgentWebH2Config {
     @Bean
     @Primary
     public EventQueue h2EventQueue(DataSource dataSource) {
-        return new PgOutboxEventBus(new JdbcTemplate(dataSource), false);
+        return new PgOutboxEventBus(dataSource, false);
     }
 
     @Bean
     @Primary
     public AgentEventFactWriter h2AgentEventFactWriter(DataSource dataSource) {
-        return new JdbcAgentEventFactWriter(new JdbcTemplate(dataSource), false);
+        return new JdbcAgentEventFactWriter(dataSource, false);
     }
 
     /**

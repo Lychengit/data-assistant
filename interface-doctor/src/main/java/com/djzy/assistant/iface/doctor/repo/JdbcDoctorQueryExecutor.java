@@ -1,29 +1,29 @@
 package com.djzy.assistant.iface.doctor.repo;
 
-import com.djzy.assistant.iface.doctor.core.DoctorQuery;
+import static com.djzy.assistant.common.persistence.mybatis.SqlMapper.params;
+
+import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
 import java.util.List;
 import java.util.Map;
 import javax.sql.DataSource;
-import org.springframework.jdbc.core.JdbcTemplate;
 
-/**
- * JDBC 实现：只执行 {@link DoctorQuery} 这种「SQL + 绑定值」形态，
- * 业务代码没有任何字符串拼接 SQL 的机会（§4.3 L2 防注入）。
- */
+/** 医生业务查询。接口层只传值，查询字段、过滤条件和排序都由 XML 声明。 */
 public final class JdbcDoctorQueryExecutor implements DoctorQueryExecutor {
-
-    private final JdbcTemplate jdbc;
+    private final SqlMapper sqlMapper;
 
     public JdbcDoctorQueryExecutor(DataSource dataSource) {
-        this(new JdbcTemplate(dataSource));
-    }
-
-    public JdbcDoctorQueryExecutor(JdbcTemplate jdbc) {
-        this.jdbc = jdbc;
+        this.sqlMapper = new SqlMapper(dataSource, JdbcDoctorQueryExecutor.class);
     }
 
     @Override
-    public List<Map<String, Object>> fetch(DoctorQuery query) {
-        return jdbc.queryForList(query.sql(), query.arguments());
+    public List<Map<String, Object>> listDoctors(String deptCode, int limit) {
+        return sqlMapper.list("listDoctors", params("deptCode", deptCode, "limit", limit));
+    }
+
+    @Override
+    public List<Map<String, Object>> performance(String month, String metricKey, String doctorId,
+            String deptCode, int limit) {
+        return sqlMapper.list("performance", params("month", month, "metricKey", metricKey,
+                "doctorId", doctorId, "deptCode", deptCode, "limit", limit));
     }
 }

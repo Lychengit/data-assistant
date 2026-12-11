@@ -1,9 +1,11 @@
 package com.djzy.assistant.iface.doctor.repo;
 
+import static com.djzy.assistant.common.persistence.mybatis.SqlMapper.params;
+
+import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
 import java.sql.Timestamp;
 import java.time.Instant;
 import javax.sql.DataSource;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * {@link ArtifactRegistry} 的 PG 实现。
@@ -12,14 +14,10 @@ import org.springframework.jdbc.core.JdbcTemplate;
  */
 public final class JdbcArtifactRegistry implements ArtifactRegistry {
 
-    private static final String INSERT = "INSERT INTO artifact"
-            + " (artifact_id, session_id, turn_id, name, size_bytes, locator, expires_at, created_at)"
-            + " VALUES (?, ?, NULL, ?, ?, ?, ?, now())";
-
-    private final JdbcTemplate jdbc;
+    private final SqlMapper sqlMapper;
 
     public JdbcArtifactRegistry(DataSource dataSource) {
-        this.jdbc = new JdbcTemplate(dataSource);
+        this.sqlMapper = new SqlMapper(dataSource, JdbcArtifactRegistry.class);
     }
 
     @Override
@@ -30,13 +28,12 @@ public final class JdbcArtifactRegistry implements ArtifactRegistry {
             long sizeBytes,
             String locator,
             Instant expiresAt) {
-        jdbc.update(
-                INSERT,
-                artifactId,
-                sessionId,
-                name,
-                sizeBytes,
-                locator,
-                expiresAt == null ? null : Timestamp.from(expiresAt));
+        sqlMapper.write("registerArtifact", params(
+                        "artifactId", artifactId,
+                        "sessionId", sessionId,
+                        "name", name,
+                        "sizeBytes", sizeBytes,
+                        "locator", locator,
+                        "expiresAt", expiresAt == null ? null : Timestamp.from(expiresAt)));
     }
 }

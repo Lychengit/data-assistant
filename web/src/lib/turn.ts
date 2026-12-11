@@ -66,6 +66,7 @@ export function newTurn(id: string, question: string): Turn {
 
 let cardCounter = 0;
 
+// 实时 SSE 和回放历史共用这一套事件映射，相同的确认、附件和执行状态得到同样的展示。
 export function applyEvent(turn: Turn, event: StreamEvent): void {
   const data = event.data ?? {};
   switch (event.name) {
@@ -129,6 +130,7 @@ export function applyEvent(turn: Turn, event: StreamEvent): void {
     case "sandbox_job":
       pushCard(turn, "沙箱任务", String(data.status ?? "job"), String(data.jobId ?? ""), event.seq, data);
       return;
+    // 后台投递用任务元数据标注轮次来源，页面展示计划名与计划触发时刻。
     case "scheduled": {
       const format = new Intl.DateTimeFormat("zh-CN", {
         dateStyle: "short", timeStyle: "short", timeZone: String(data.timezone ?? "Asia/Shanghai")

@@ -9,9 +9,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import javax.sql.DataSource;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 class SkillDefinitionControllerTest {
@@ -28,9 +29,8 @@ class SkillDefinitionControllerTest {
         AuthorizationService auth = mock(AuthorizationService.class);
         when(auth.viewableSkills("alice")).thenReturn(Set.of(code));
         when(auth.viewableSkills("bob")).thenReturn(Set.of());
-        @SuppressWarnings("unchecked") ObjectProvider<JdbcTemplate> provider = mock(ObjectProvider.class);
-        when(provider.getIfAvailable()).thenReturn(jdbc);
-        var controller = new SkillDefinitionController(auth, provider, new ObjectMapper(),
+        var beans = new StaticListableBeanFactory(Map.of("skillDataSource", data));
+        var controller = new SkillDefinitionController(auth, beans.getBeanProvider(DataSource.class), new ObjectMapper(),
                 mock(com.djzy.assistant.gateway.core.AuthorizedInterfaceCatalog.class));
         var summaries = controller.summaries(UserContext.of("alice"));
         @SuppressWarnings("unchecked") var values = (List<SkillDefinitionController.Summary>) ((Map<?, ?>) summaries.getBody()).get("skills");

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.management.service.KnowledgeAdminService">
+    <select id="listLibraryCodes" resultType="string">
+        SELECT code FROM knowledge_library ORDER BY code
+    </select>
+
+    <select id="findLibrary" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        SELECT code, name, description, enabled, relation_enabled, document_enabled
+          FROM knowledge_library
+         WHERE code = #{code}
+    </select>
+
+    <select id="countRole" resultType="int">
+        SELECT COUNT(*) FROM sys_role WHERE role_code=#{role}
+    </select>
+
+    <update id="insertLibrary">
+        INSERT INTO knowledge_library(code,name) VALUES (#{code},#{name}) ON CONFLICT DO NOTHING
+    </update>
+
+    <!-- 串行化同一知识库的配置和角色关联变更。 -->
+    <select id="lockLibrary" resultType="string">
+        SELECT code FROM knowledge_library WHERE code=#{code} FOR UPDATE
+    </select>
+
+    <update id="updateLibrary">
+        UPDATE knowledge_library SET name=#{name},description=#{description},enabled=#{enabled},relation_enabled=#{relationEnabled},document_enabled=#{documentEnabled},updated_at=now() WHERE code=#{code}
+    </update>
+
+    <update id="clearLibraryRoles">
+        DELETE FROM knowledge_library_role WHERE library_code=#{code}
+    </update>
+
+    <update id="grantLibraryRole">
+        INSERT INTO knowledge_library_role(library_code,role_id) SELECT #{code},id FROM sys_role WHERE role_code=#{role}
+    </update>
+    <select id="findLibraryRoles" resultType="string">
+        SELECT r.role_code FROM knowledge_library_role kr JOIN sys_role r ON r.id=kr.role_id WHERE kr.library_code=#{code} ORDER BY r.role_code
+    </select>
+</mapper>

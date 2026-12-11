@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.common.persistence.JdbcConfirmStore">
+    <select id="find" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        SELECT confirm_id, session_id, turn_id, user_id, action, summary, status, expires_at
+          FROM pending_confirm
+         WHERE confirm_id = #{confirmId}
+    </select>
+
+    <update id="register">
+        INSERT INTO pending_confirm
+            (confirm_id, session_id, turn_id, user_id, action, summary, status, expires_at)
+        VALUES (#{confirmId}, #{sessionId}, #{turnId}, #{userId}, #{action}, #{summary}, 'pending', #{expiresAt})
+    </update>
+
+    <update id="consume">
+        UPDATE pending_confirm
+           SET status = 'approved', resolved_at = now()
+         WHERE confirm_id = #{confirmId} AND user_id = #{userId} AND status = 'pending'
+           AND (expires_at IS NULL OR expires_at &gt; now())
+    </update>
+
+    <!-- 同时匹配用户、会话、目标接口、有效期和待确认状态。受影响行数为一才算消费成功。 -->
+    <update id="consumeEndpoint">
+        UPDATE pending_confirm SET status = 'approved', resolved_at = now()
+         WHERE confirm_id = #{confirmId} AND user_id = #{userId} AND session_id = #{sessionId} AND action = #{endpointCode}
+           AND status = 'pending' AND expires_at &gt; now()
+    </update>
+</mapper>

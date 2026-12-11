@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.common.persistence.JdbcDataAccessAuditWriter">
+    <insert id="insertAudit">
+        INSERT INTO data_access_audit
+            (request_id, trace_id, caller_key_id, user_id, service, http_method, http_path,
+             skill_code, scope_snapshot, outcome, reason, row_count, truncated, created_at)
+        VALUES (#{requestId}, #{traceId}, #{callerKeyId}, #{userId}, #{service}, #{httpMethod}, #{httpPath}, #{skillCode}, #{scopeSnapshot}<if test="postgres">::jsonb</if>, #{outcome}, #{reason}, #{rowCount}, #{truncated}, #{createdAt})
+    </insert>
+</mapper>

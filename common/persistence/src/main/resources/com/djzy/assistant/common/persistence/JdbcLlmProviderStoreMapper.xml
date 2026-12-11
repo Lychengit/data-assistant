@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.common.persistence.JdbcLlmProviderStore">
+    <select id="list" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        SELECT provider_id, adapter, base_url, model, api_key_cipher, key_hint, enabled FROM sys_llm_provider ORDER BY provider_id
+    </select>
+
+    <select id="find" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        SELECT provider_id, adapter, base_url, model, api_key_cipher, key_hint, enabled FROM sys_llm_provider WHERE provider_id = #{providerId}
+    </select>
+
+    <select id="findEnabled" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        SELECT provider_id, adapter, base_url, model, api_key_cipher, key_hint, enabled FROM sys_llm_provider WHERE enabled = true
+    </select>
+
+    <update id="updateKeepKey">
+        UPDATE sys_llm_provider
+           SET adapter = #{adapter}, base_url = #{baseUrl}, model = #{model}, enabled = #{enabled}, updated_at = now()
+         WHERE provider_id = #{providerId}
+    </update>
+
+    <update id="updateWithKey">
+        UPDATE sys_llm_provider
+           SET adapter = #{adapter}, base_url = #{baseUrl}, model = #{model}, api_key_cipher = #{cipherText}, key_hint = #{hint},
+               enabled = #{enabled}, updated_at = now()
+         WHERE provider_id = #{providerId}
+    </update>
+
+    <update id="insert">
+        INSERT INTO sys_llm_provider
+            (provider_id, adapter, base_url, model, api_key_cipher, key_hint, enabled)
+        VALUES (#{providerId}, #{adapter}, #{baseUrl}, #{model}, #{cipherText}, #{hint}, #{enabled})
+    </update>
+
+    <update id="setEnabled">
+        UPDATE sys_llm_provider SET enabled = #{enabled}, updated_at = now() WHERE provider_id = #{providerId}
+    </update>
+
+    <update id="delete">
+        DELETE FROM sys_llm_provider WHERE provider_id = #{providerId}
+    </update>
+
+    <update id="disableOthers">
+        UPDATE sys_llm_provider SET enabled = false, updated_at = now()
+         WHERE enabled = true AND provider_id &lt;&gt; #{providerId}
+    </update>
+</mapper>

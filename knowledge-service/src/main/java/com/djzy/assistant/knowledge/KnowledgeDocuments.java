@@ -91,6 +91,7 @@ public class KnowledgeDocuments {
         return db.registeredDirectory(source);
     }
 
+    // 通过服务端受管目录打开文件，再按统一存储处理，与浏览器本机目录分开。
     public Document importDirectory(DirectoryImport source) throws IOException {
         var existing = registeredDirectory(source);
         if (existing != null) return existing;
@@ -139,6 +140,7 @@ public class KnowledgeDocuments {
         }
     }
 
+    // 对象存储的上传已结束，这一步集中登记资料、版本和后续任务。
     private Document registerStored(KnowledgeUpload upload, DirectoryImport source, long modified) {
         requireLibrary(upload.library());
         UUID id = upload.documentId();
@@ -170,6 +172,7 @@ public class KnowledgeDocuments {
     }
 
     @Transactional
+    // 用户重试进入现有状态和任务协调流程，避免重复写已在执行的索引。
     public void retry(String library, UUID id, Retry part, String user) {
         if (id == null || part == null || library == null || library.isBlank())
             throw new IllegalArgumentException("缺少资料或重试类型");

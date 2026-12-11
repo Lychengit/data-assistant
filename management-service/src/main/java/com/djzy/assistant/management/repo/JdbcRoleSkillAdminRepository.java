@@ -1,9 +1,12 @@
 package com.djzy.assistant.management.repo;
 
+import static com.djzy.assistant.common.persistence.mybatis.SqlMapper.params;
+
+import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
+import com.djzy.assistant.common.persistence.mybatis.SqlRow;
 import java.util.List;
 import java.util.Optional;
 import javax.sql.DataSource;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * {@link RoleSkillAdminRepository} 的 PG 实现。
@@ -14,71 +17,42 @@ import org.springframework.jdbc.core.JdbcTemplate;
  */
 public final class JdbcRoleSkillAdminRepository implements RoleSkillAdminRepository {
 
-    private static final String COLUMNS =
-            "r.role_code, s.id AS skill_id, s.skill_code, s.name AS skill_name, rs.can_view";
-
-    private static final String JOINS = """
-              FROM role_skill rs
-              JOIN sys_role  r ON r.id = rs.role_id
-              JOIN sys_skill s ON s.id = rs.skill_id
-            """;
-
-    private static final String LIST =
-            "SELECT " + COLUMNS + JOINS + " WHERE r.role_code = ? ORDER BY s.skill_code";
-
-    private static final String FIND =
-            "SELECT " + COLUMNS + JOINS + " WHERE r.role_code = ? AND s.skill_code = ?";
-
-    private final JdbcTemplate jdbc;
-    private final String roleIdSql;
-    private final String skillIdSql;
-    private final String insertSql;
-    private final String updateSql;
-    private final String deleteSql;
+    private final SqlMapper sqlMapper;
 
     public JdbcRoleSkillAdminRepository(DataSource dataSource) {
-        this(new JdbcTemplate(dataSource));
-    }
-
-    public JdbcRoleSkillAdminRepository(JdbcTemplate jdbc) {
-        this.jdbc = jdbc;
-        this.roleIdSql = "SELECT id FROM sys_role WHERE role_code = ?";
-        this.skillIdSql = "SELECT id FROM sys_skill WHERE skill_code = ?";
-        this.insertSql = "INSERT INTO role_skill (role_id, skill_id, can_view) VALUES (?, ?, ?)";
-        this.updateSql = "UPDATE role_skill SET can_view = ? WHERE role_id = ? AND skill_id = ?";
-        this.deleteSql = "DELETE FROM role_skill WHERE role_id = ? AND skill_id = ?";
+        this.sqlMapper = new SqlMapper(dataSource, JdbcRoleSkillAdminRepository.class);
     }
 
     @Override
     public List<RoleSkillGrantView> listByRole(String roleCode) {
-        return jdbc.query(LIST, (rs, rowNum) -> view(rs), roleCode);
+        return sqlMapper.rows("list", params("roleCode", roleCode), rs -> view(rs));
     }
 
     @Override
     public Optional<RoleSkillGrantView> find(String roleCode, String skillCode) {
-        return jdbc.query(FIND, (rs, rowNum) -> view(rs), roleCode, skillCode).stream().findFirst();
+        return sqlMapper.rows("find", params("roleCode", roleCode, "skillCode", skillCode), rs -> view(rs)).stream().findFirst();
     }
 
     @Override
     public void grant(String roleCode, String skillCode, boolean canView) {
-        long roleId = requireId(roleIdSql, roleCode, "角色不存在：" + roleCode);
-        long skillId = requireId(skillIdSql, skillCode, "技能不存在：" + skillCode);
-        if (jdbc.update(updateSql, canView, roleId, skillId) == 0) {
-            jdbc.update(insertSql, roleId, skillId, canView);
+        long roleId = requireId("roleId", roleCode, "角色不存在：" + roleCode);
+        long skillId = requireId("skillId", skillCode, "技能不存在：" + skillCode);
+        if (sqlMapper.write("update", params("canView", canView, "roleId", roleId, "skillId", skillId)) == 0) {
+            sqlMapper.write("insert", params("roleId", roleId, "skillId", skillId, "canView", canView));
         }
     }
 
     @Override
     public boolean revoke(String roleCode, String skillCode) {
-        Optional<Long> roleId = findId(roleIdSql, roleCode);
-        Optional<Long> skillId = findId(skillIdSql, skillCode);
+        Optional<Long> roleId = findId("roleId", roleCode);
+        Optional<Long> skillId = findId("skillId", skillCode);
         if (roleId.isEmpty() || skillId.isEmpty()) {
             return false;
         }
-        return jdbc.update(deleteSql, roleId.get(), skillId.get()) > 0;
+        return sqlMapper.write("delete", params("roleId", roleId.get(), "skillId", skillId.get())) > 0;
     }
 
-    private static RoleSkillGrantView view(java.sql.ResultSet rs) throws java.sql.SQLException {
+    private static RoleSkillGrantView view(SqlRow rs) {
         return new RoleSkillGrantView(
                 rs.getString("role_code"),
                 rs.getLong("skill_id"),
@@ -87,11 +61,11 @@ public final class JdbcRoleSkillAdminRepository implements RoleSkillAdminReposit
                 rs.getBoolean("can_view"));
     }
 
-    private long requireId(String sql, String code, String message) {
-        return findId(sql, code).orElseThrow(() -> new IllegalArgumentException(message));
+    private long requireId(String statement, String code, String message) {
+        return findId(statement, code).orElseThrow(() -> new IllegalArgumentException(message));
     }
 
-    private Optional<Long> findId(String sql, String code) {
-        return jdbc.query(sql, (rs, rowNum) -> rs.getLong(1), code).stream().findFirst();
+    private Optional<Long> findId(String statement, String code) {
+        return sqlMapper.<Long>list(statement, params("code", code)).stream().findFirst();
     }
 }

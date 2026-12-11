@@ -22,6 +22,7 @@
     SELECT <include refid="taskColumns"/> FROM agent_scheduled_task
     WHERE id=CAST(#{id} AS uuid) AND owner_user_id=#{owner} FOR UPDATE
   </select>
+  <!-- 只取已到期且未暂停的计划；其他节点持有的计划锁直接跳过。 -->
   <select id="due" resultType="com.djzy.assistant.agentweb.scheduled.ScheduledTaskMapper$Task">
     SELECT <include refid="taskColumns"/> FROM agent_scheduled_task
     WHERE NOT paused AND next_run_at &lt;= clock_timestamp() ORDER BY next_run_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
@@ -45,6 +46,7 @@
     UPDATE agent_scheduled_run SET state='cancelled',reason='计划已删除',finished_at=clock_timestamp()
     WHERE task_id=CAST(#{id} AS uuid) AND state='queued'
   </update>
+  <!-- 计划 ID 与计划时间共同标识一个期次，补跑和并发扫描都复用这条约束。 -->
   <insert id="insertRun">
     INSERT INTO agent_scheduled_run(id,task_id,owner_user_id,session_id,name,instruction,timezone,scheduled_at,once_only,state)
     VALUES(CAST(#{runId} AS uuid),CAST(#{task.id} AS uuid),#{task.owner},#{task.session},#{task.name},
@@ -55,6 +57,7 @@
     UPDATE agent_scheduled_run SET skipped_from=#{from}
     WHERE id=CAST(#{id} AS uuid)
   </update>
+  <!-- 原子领取一个待处理期次，更新尝试序号、凭据摘要和执行截止时间并返回领取信息。 -->
   <select id="take" resultType="com.djzy.assistant.agentweb.scheduled.ScheduledTaskMapper$Run" affectData="true" flushCache="true">
     UPDATE agent_scheduled_run r SET state='starting',attempt=attempt+1,proof_hash=#{proof},
       budget_ms=COALESCE(budget_ms,#{budget}),active_since=clock_timestamp(),
@@ -100,6 +103,7 @@
     UPDATE agent_scheduled_run SET completion_observed=TRUE
     WHERE <include refid="currentAttempt"/> AND expires_at &gt; clock_timestamp()
   </update>
+  <!-- 只有本次有效凭据和当前领取批次可以续期，新有效期最多延至本次运行截止时间。 -->
   <select id="renew" resultType="java.time.OffsetDateTime" affectData="true" flushCache="true">
     UPDATE agent_scheduled_run SET expires_at=LEAST(clock_timestamp()+INTERVAL '5 minutes',deadline_at)
     WHERE <include refid="currentAttempt"/> AND proof_hash=#{proof} AND expires_at &gt; clock_timestamp()
@@ -118,6 +122,7 @@
       proof_hash=NULL,expires_at=NULL,active_since=NULL,deadline_at=NULL
     WHERE <include refid="currentAttempt"/>
   </update>
+  <!-- 仅重排未尝试业务写入的过期轮次，避免因续跑产生重复副作用。 -->
   <update id="retryExpired">
     UPDATE agent_scheduled_run SET state='queued',reason='执行节点失联，等待重新领取',ready_at=clock_timestamp(),
       recovery_count=recovery_count+1,completion_observed=FALSE,
@@ -126,6 +131,7 @@
     WHERE <include refid="currentAttempt"/> AND expires_at &lt;= clock_timestamp() AND NOT write_attempted AND recovery_count &lt; 2
       AND used_ms+GREATEST(0,EXTRACT(EPOCH FROM (expires_at-active_since))*1000)::bigint &lt; budget_ms
   </update>
+  <!-- 按当前领取批次登记终态。涉及未确认写入时，保留结果待核实供用户结案。 -->
   <select id="settle" resultType="string" affectData="true" flushCache="true">
     UPDATE agent_scheduled_run SET
       state=CASE WHEN write_started OR write_uncertain THEN 'outcome_unknown' ELSE #{state} END,

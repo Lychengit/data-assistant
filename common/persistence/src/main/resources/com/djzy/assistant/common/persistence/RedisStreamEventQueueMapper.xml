@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.common.persistence.RedisStreamEventQueue">
+    <select id="deadLetterCount" resultType="long">
+        SELECT count(*) FROM event_dead_letter
+    </select>
+    <insert id="insertDeadLetter">
+        INSERT INTO event_dead_letter (event_id, payload, error, retry_count, created_at)
+        VALUES (#{eventId}, #{payload}<if test="postgres">::jsonb</if>, #{error}, #{retryCount}, #{createdAt})
+    </insert>
+</mapper>

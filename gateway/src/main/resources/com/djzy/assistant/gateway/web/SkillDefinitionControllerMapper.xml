@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.gateway.web.SkillDefinitionController">
+    <!-- 摘要、正文和附件都只从当前启用技能的最新发布版本读取。 -->
+    <sql id="latestPublishedVersion">
+        FROM skill_definition_published p
+        JOIN sys_skill s ON s.skill_code = p.skill_code AND s.status = 'active'
+        WHERE p.skill_code = #{code}
+          AND p.revision = (SELECT MAX(v.revision) FROM skill_definition_published v WHERE v.skill_code = p.skill_code)
+    </sql>
+
+    <select id="findSummary" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        SELECT p.skill_code, p.name, p.description, p.when_to_use, p.when_not_to_use,
+               (p.attachment_key IS NOT NULL AND p.attachment_name IS NOT NULL) AS has_attachment
+        <include refid="latestPublishedVersion"/>
+    </select>
+
+    <select id="findDetail" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        SELECT p.skill_code, p.revision, p.name, p.description, p.content, p.when_to_use, p.when_not_to_use, p.examples
+        <include refid="latestPublishedVersion"/>
+    </select>
+
+    <select id="findAttachment" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        SELECT p.skill_code, p.revision, p.attachment_name, p.attachment_key
+        <include refid="latestPublishedVersion"/>
+        AND p.attachment_key IS NOT NULL AND p.attachment_name IS NOT NULL
+    </select>
+</mapper>

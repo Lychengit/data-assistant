@@ -22,7 +22,6 @@ import javax.sql.DataSource;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * 测试基座：演示账号 + H2 方言替身。
@@ -46,51 +45,43 @@ public final class ManagementTestSupport {
     @TestConfiguration
     public static class H2DialectConfig {
 
-        private static final String H2_INSERT = """
-                INSERT INTO config_audit (who, target, field, before, after, request_id, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """;
 
-        private static final String H2_AUDIT_READ_INSERT = """
-                INSERT INTO audit_read_audit (who, action, params, outcome, row_count, reason, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """;
 
         @Bean
         @Primary
         public ConfigAuditWriter h2ConfigAuditWriter(DataSource dataSource) {
-            return new JdbcConfigAuditWriter(new JdbcTemplate(dataSource), H2_INSERT);
+            return new JdbcConfigAuditWriter(dataSource, false);
         }
 
         @Bean
         @Primary
         public RoleApiAdminRepository h2RoleApiAdminRepository(DataSource dataSource) {
-            return new JdbcRoleApiAdminRepository(new JdbcTemplate(dataSource));
+            return new JdbcRoleApiAdminRepository(dataSource);
         }
 
         @Bean
         @Primary
         public ApiAdminRepository h2ApiAdminRepository(DataSource dataSource) {
-            return new JdbcApiAdminRepository(new JdbcTemplate(dataSource));
+            return new JdbcApiAdminRepository(dataSource);
         }
 
         @Bean
         @Primary
         public MetricAdminRepository h2MetricAdminRepository(DataSource dataSource) {
-            return new JdbcMetricAdminRepository(new JdbcTemplate(dataSource), false);
+            return new JdbcMetricAdminRepository(dataSource, false);
         }
 
         @Bean
         @Primary
         public AuditReadWriter h2AuditReadWriter(DataSource dataSource) {
-            return new JdbcAuditReadWriter(new JdbcTemplate(dataSource), H2_AUDIT_READ_INSERT);
+            return new JdbcAuditReadWriter(dataSource, false);
         }
 
         /** M3：H2 没有 jsonb，manifest / exported_columns 按纯文本列处理（{@code jsonbCast=false}）。 */
         @Bean
         @Primary
         public SkillRepository h2SkillRepository(DataSource dataSource) {
-            return new JdbcSkillRepository(new JdbcTemplate(dataSource), false);
+            return new JdbcSkillRepository(dataSource, false);
         }
 
         /**

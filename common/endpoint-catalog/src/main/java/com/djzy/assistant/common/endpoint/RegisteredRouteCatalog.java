@@ -1,5 +1,8 @@
 package com.djzy.assistant.common.endpoint;
 
+import static com.djzy.assistant.common.persistence.mybatis.SqlMapper.params;
+
+import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
 import com.djzy.assistant.common.api.ApiEnvelope;
 import com.djzy.assistant.common.api.ConfirmationPolicy;
 import com.djzy.assistant.common.security.Hmac;
@@ -17,12 +20,12 @@ import java.util.Set;
 import jakarta.validation.Valid;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import javax.sql.DataSource;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.core.MethodParameter;
 import org.springframework.core.ResolvableType;
 import org.springframework.core.annotation.AnnotatedElementUtils;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -46,7 +49,7 @@ public class RegisteredRouteCatalog implements ApplicationRunner {
     private static final List<String> FRAMEWORK_PREFIXES = List.of("/error", "/actuator");
 
     private final RequestMappingHandlerMapping handlerMapping;
-    private final JdbcTemplate jdbc;
+    private final SqlMapper sqlMapper;
     private final String apiPrefix;
     private final String serviceName;
     private final List<String> otherApiPrefixes;
@@ -56,17 +59,17 @@ public class RegisteredRouteCatalog implements ApplicationRunner {
 
     public RegisteredRouteCatalog(
             RequestMappingHandlerMapping handlerMapping,
-            JdbcTemplate jdbc,
+            DataSource dataSource,
             String apiPrefix,
             String serviceName) {
-        this(handlerMapping, jdbc, apiPrefix, serviceName, List.of());
+        this(handlerMapping, dataSource, apiPrefix, serviceName, List.of());
     }
 
     /** A mixed-purpose service may also serve user-facing controllers with their own authentication. */
-    public RegisteredRouteCatalog(RequestMappingHandlerMapping handlerMapping, JdbcTemplate jdbc,
+    public RegisteredRouteCatalog(RequestMappingHandlerMapping handlerMapping, DataSource dataSource,
             String apiPrefix, String serviceName, List<String> otherApiPrefixes) {
         this.handlerMapping = handlerMapping;
-        this.jdbc = jdbc;
+        this.sqlMapper = new SqlMapper(dataSource, RegisteredRouteCatalog.class);
         this.apiPrefix = apiPrefix;
         this.serviceName = serviceName;
         this.otherApiPrefixes = List.copyOf(otherApiPrefixes);
@@ -75,6 +78,7 @@ public class RegisteredRouteCatalog implements ApplicationRunner {
     @Override
     @Transactional
     public void run(ApplicationArguments args) {
+        // 从 Spring 已装配的真实路由读注解，再生成接口编码、参数结构和确认规则。
         Map<String, Method> actual = scanHandlers();
         Map<String, RegisteredRoute> byPath = new LinkedHashMap<>();
         Map<String, EndpointMetadata> byCode = new LinkedHashMap<>();
@@ -109,14 +113,16 @@ public class RegisteredRouteCatalog implements ApplicationRunner {
         log.info("接口注册自检通过：service={} 接口数={} routes={}", serviceName, routes.size(), routes.keySet());
     }
 
+    // 在授权库登记接口身份，随后核验同一编码仍指向同一服务及读写类型。
     private void registerIdentity(EndpointMetadata metadata) {
-        jdbc.update("""
-                INSERT INTO sys_api (endpoint_code, name, service, http_method, http_path, kind, enabled)
-                VALUES (?, ?, ?, ?, ?, ?, TRUE) ON CONFLICT DO NOTHING
-                """, metadata.code(), metadata.name(), metadata.service(), metadata.httpMethod(), metadata.httpPath(),
-                metadata.write() ? "write" : "read");
-        List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT service, kind FROM sys_api WHERE endpoint_code = ?", metadata.code());
+        sqlMapper.write("registerEndpoint", params(
+                        "code", metadata.code(),
+                        "name", metadata.name(),
+                        "service", metadata.service(),
+                        "httpMethod", metadata.httpMethod(),
+                        "httpPath", metadata.httpPath(),
+                        "kind", metadata.write() ? "write" : "read"));
+        List<Map<String, Object>> rows = sqlMapper.<Map<String, Object>>list("findRegistration", params("code", metadata.code()));
         if (rows.size() != 1 || !metadata.service().equals(String.valueOf(rows.get(0).get("service")))
                 || !((metadata.write() ? "write" : "read").equalsIgnoreCase(String.valueOf(rows.get(0).get("kind"))))) {
             throw new IllegalStateException("接口编码冲突、未迁移或副作用类型不一致: " + metadata.code());

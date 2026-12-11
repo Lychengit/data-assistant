@@ -60,9 +60,11 @@ public class KnowledgeTasks {
     private Claimed claimFirst(List<String> kinds,String workerId) {
         if (workerId==null || workerId.isBlank() || workerId.length()>128)
             throw new IllegalArgumentException("缺少任务类型或执行者");
+        // 数据库短事务领取一个待处理任务。涉及模型、文件和索引组件的操作在离开事务后进行。
         Map<String,Object> row=tasks.next(kinds);
         if(row==null) return null;
         long id=((Number)row.get("id")).longValue();
+        // 领取后分配本次执行编号，后续续期和写回以它判断是否仍是当前执行者。
         UUID executionId=UUID.randomUUID();
         if(tasks.claim(id,executionId,workerId)!=1) throw new IllegalStateException("任务领取状态已变化");
         return new Claimed(id,(UUID)row.get("document_id"),(String)row.get("kind"),(String)row.get("detail"),executionId);
@@ -96,6 +98,7 @@ public class KnowledgeTasks {
         if(row==null) return null;
         long id=((Number)row.get("id")).longValue();
         UUID reconciliationId=UUID.randomUUID();
+        // 过期只说明调用方失联。将结果登记为待确认，由组件状态核验后再重试。
         String reason=row.get("cleanup_step") != null ? "外部清理结果待确认" : "执行状态待核实";
         if(tasks.reconcile(id,(UUID)row.get("execution_id"),reconciliationId,reason)!=1)
             throw new IllegalStateException("任务状态已变化");
@@ -268,6 +271,7 @@ public class KnowledgeTasks {
         return complete(id,reconciliationId,"reconcile","parse",row -> tasks.saveParse((UUID)row.get("document_id"),storageKey));
     }
 
+    // 完成时先锁任务并复核执行编号，再更新资料状态和任务状态。
     private boolean complete(long id, UUID executionId, String state, String kind, java.util.function.ToIntFunction<Map<String,Object>> save) {
         Map<String,Object> row=tasks.lockOwned(id,executionId,state);
         if(row==null) return false;

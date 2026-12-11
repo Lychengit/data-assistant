@@ -186,12 +186,14 @@ public final class ChatService {
         return scheduledReports.download(userId, id);
     }
 
+    // 到期轮次复用聊天执行链，计划归属、轮次标记和后台凭据均从领取记录取得。
     public void startScheduledTurn(Claim claim) {
         Run run = claim.run();
         if (!scheduledTasks.active(run.owner())) {
             scheduledTasks.settle(run, "failed", "创建者账号已停用", null, null);
             return;
         }
+        // 优先使用计划绑定的原会话。只有原会话不存在时，才会创建备用会话。
         String target = scheduledTasks.targetSession(run);
         String sessionId = catalog.exists(run.owner(), target) ? target : catalog.create(run.owner());
         ChatSession session = requireSession(run.owner(), sessionId);
@@ -206,6 +208,7 @@ public final class ChatService {
             return;
         }
         String turnId = UUID.randomUUID().toString();
+        // 持久化本次执行关联的聊天和轮次。领取资格已变化时，当前节点停止启动。
         if (!scheduledTasks.bind(run, turnId, sessionId)) return;
         String plannedAt = run.scheduled().atZoneSameInstant(java.time.ZoneId.of(run.timezone())).toString();
         String instruction = "定时任务「" + run.name() + "」，计划时间 " + plannedAt + "。请执行以下任务：\n" + run.instruction();
@@ -236,6 +239,7 @@ public final class ChatService {
         }
     }
 
+    // 重启后优先核对持久状态和已生成回复，再决定结案、恢复确认或重领。
     private void reconcileScheduledTurn(Run run) {
         if (run.writeStarted() || run.writeUncertain()) {
             scheduledTasks.settle(run, "outcome_unknown", "业务写入结果待核实", null, null);
@@ -315,6 +319,7 @@ public final class ChatService {
             throw ApiException.badRequest("消息不能为空");
         }
         ChatSession session = requireSession(userId, sessionId);
+        // 原会话若有后台写操作等待确认，沿用原确认入口，避免前台提问覆盖待处理状态。
         Run scheduledPending = scheduledTasks == null ? null : scheduledTasks.pending(userId, sessionId);
         if (scheduledPending != null && !"running".equals(scheduledPending.state())) {
             throw ApiException.conflict(UnifiedErrors.CONFIRM_PENDING);
@@ -593,10 +598,12 @@ public final class ChatService {
                 recordQuestionForList(session, userId, text);
             }
             // 运行时和本轮提示共用同一份能力目录。
+            // 能力目录读取失败也进入本轮清理流程，释放启动前拿到的会话占用。
             readingCatalog = true;
             ToolCatalog tools = toolsFor(bearerToken, scheduled);
             readingCatalog = false;
             Map<String, Object> attributes = new LinkedHashMap<>();
+            // 把当前轮次的授权快照贴在提问旁；历史轮次里的能力清单可能过期。
             attributes.put(AgentTurn.ATTR_CONTEXT_REMINDER, SystemPromptComposer.turnReminder(tools));
             if (scheduled != null) attributes.put(AgentTurn.ATTR_SCHEDULED_RUN, scheduled.claim.run().id());
             AgentTurn turn = new AgentTurn(
@@ -691,6 +698,7 @@ public final class ChatService {
                 }));
     }
 
+    // 目录按本次凭据实时读取。后台附加报告保存工具，计划管理由普通技能目录提供。
     private ToolCatalog toolsFor(String credential, ScheduledTurn scheduled) {
         ToolCatalog tools = toolPlane.catalogFor(credential);
         return scheduled == null ? tools : scheduledReports.catalog(tools);
@@ -713,6 +721,7 @@ public final class ChatService {
         }
     }
 
+    // 将运行结果投影到计划状态。已生成回复、等待确认和写入结果未知分别登记。
     private void completeScheduled(ScheduledTurn scheduled, ChatSession session, String turnId) {
         if (scheduled == null || scheduled.closed.get()) return;
         String stopReason = scheduled.watch.stopReason();
@@ -787,6 +796,7 @@ public final class ChatService {
 
     private AgentRunRequest runRequest(
             ChatSession session, String userId, String bearerToken, String turnId, ToolCatalog tools, ScheduledTurn scheduled) {
+        // 把通过认证的本轮凭据绑定到工具调用器，模型只提交工具和业务参数。
         var invoker = toolPlane.invokerFor(bearerToken);
         if (scheduled != null)
             invoker = scheduledReports.invoker(invoker, userId, session.sessionId(), scheduled.claim);
@@ -1090,6 +1100,7 @@ public final class ChatService {
      * @param suspended {@code true} = 这一轮挂起等用户确认：坑位要放（用户马上要续跑），
      *     但开始标记**留着**（续跑要用它拿回用户的原话）
      */
+    // 同一入口收尾持久状态和实时订阅，挂起确认轮次保留续跑需要的数据。
     private void finishTurnBookkeeping(ChatSession session, String turnId, boolean suspended) {
         // 先清标记，再释放租约，避免删掉另一实例随后写入的开始标记。
         if (!suspended) {

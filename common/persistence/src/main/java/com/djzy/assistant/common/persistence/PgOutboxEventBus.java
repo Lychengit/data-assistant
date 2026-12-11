@@ -1,5 +1,8 @@
 package com.djzy.assistant.common.persistence;
 
+import static com.djzy.assistant.common.persistence.mybatis.SqlMapper.params;
+
+import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
 import com.djzy.assistant.common.bus.AgentEventCodec;
 import com.djzy.assistant.common.bus.EventQueue;
 import com.djzy.assistant.common.bus.QueueRecord;
@@ -9,8 +12,8 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import javax.sql.DataSource;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * PG Outbox 队列（§19.6 / ADR-10）：事件先落 {@code event_outbox} 表，消费者再从表里拉。
@@ -39,72 +42,16 @@ public final class PgOutboxEventBus implements EventQueue {
     /** 退避上限：重试间隔按 2^n 秒增长，但不超过 30s。 */
     private static final Duration MAX_BACKOFF = Duration.ofSeconds(30);
 
-    static final String PG_INSERT = """
-            INSERT INTO event_outbox (event_id, session_id, turn_id, payload, created_at)
-            VALUES (?, ?, ?, ?::jsonb, ?)
-            ON CONFLICT (event_id) DO NOTHING
-            """;
-
-    static final String H2_INSERT = """
-            MERGE INTO event_outbox (event_id, session_id, turn_id, payload, created_at)
-            KEY (event_id) VALUES (?, ?, ?, ?, ?)
-            """;
-
-    static final String PG_DEAD_LETTER = """
-            INSERT INTO event_dead_letter (event_id, payload, error, retry_count, created_at)
-            VALUES (?, ?::jsonb, ?, ?, ?)
-            """;
-
-    static final String H2_DEAD_LETTER = """
-            INSERT INTO event_dead_letter (event_id, payload, error, retry_count, created_at)
-            VALUES (?, ?, ?, ?, ?)
-            """;
-
-    private static final String POLL = """
-            SELECT id, payload, attempts
-              FROM event_outbox
-             WHERE delivered_at IS NULL AND next_attempt_at <= now()
-             ORDER BY id
-             LIMIT ?
-            """;
-
-    private static final String SELECT_PAGE = """
-            SELECT id, payload, attempts
-              FROM event_outbox
-             WHERE delivered_at IS NULL AND event_id = ?
-            """;
-
-    private static final String ACK = "UPDATE event_outbox SET delivered_at = ? WHERE id = ?";
-
-    private static final String NACK = """
-            UPDATE event_outbox
-               SET attempts = attempts + 1, next_attempt_at = ?, last_error = ?
-             WHERE id = ?
-            """;
-
-    private static final String MARK_DELIVERED = "UPDATE event_outbox SET delivered_at = ? WHERE id = ?";
-
-    private static final String PENDING_STATS =
-            "SELECT count(*) AS pending, min(created_at) AS oldest FROM event_outbox WHERE delivered_at IS NULL";
-
-    private static final String DEAD_LETTER_COUNT = "SELECT count(*) FROM event_dead_letter";
-
-    private final JdbcTemplate jdbc;
-    private final String insertSql;
-    private final String deadLetterSql;
+    private final SqlMapper sqlMapper;
+    private final boolean postgres;
 
     public PgOutboxEventBus(DataSource dataSource) {
-        this(new JdbcTemplate(dataSource), true);
+        this(dataSource, true);
     }
 
-    public PgOutboxEventBus(JdbcTemplate jdbc) {
-        this(jdbc, true);
-    }
-
-    public PgOutboxEventBus(JdbcTemplate jdbc, boolean postgres) {
-        this.jdbc = jdbc;
-        this.insertSql = postgres ? PG_INSERT : H2_INSERT;
-        this.deadLetterSql = postgres ? PG_DEAD_LETTER : H2_DEAD_LETTER;
+    public PgOutboxEventBus(DataSource dataSource, boolean postgres) {
+        this.sqlMapper = new SqlMapper(dataSource, PgOutboxEventBus.class);
+        this.postgres = postgres;
     }
 
     @Override
@@ -115,13 +62,12 @@ public final class PgOutboxEventBus implements EventQueue {
     /** 入队。重复入队（重放）不产生第二行：{@code event_id} 唯一。 */
     @Override
     public void publish(AgentEvent event) {
-        jdbc.update(
-                insertSql,
-                event.eventId(),
-                event.sessionId(),
-                event.turnId(),
-                AgentEventCodec.encode(event),
-                Timestamp.from(java.time.Instant.ofEpochMilli(event.timestampEpochMs())));
+        sqlMapper.write(postgres ? "publishPostgres" : "publishH2", params(
+                "eventId", event.eventId(),
+                "sessionId", event.sessionId(),
+                "turnId", event.turnId(),
+                "payload", AgentEventCodec.encode(event),
+                "createdAt", Timestamp.from(java.time.Instant.ofEpochMilli(event.timestampEpochMs()))));
     }
 
     @Override
@@ -129,11 +75,10 @@ public final class PgOutboxEventBus implements EventQueue {
         if (max <= 0) {
             return List.of();
         }
-        return jdbc.query(POLL, (rs, rowNum) -> new QueueRecord(
+        return sqlMapper.rows("poll", params("max", max), rs -> new QueueRecord(
                         rs.getString("id"),
                         AgentEventCodec.decode(rs.getString("payload")),
-                        rs.getInt("attempts")),
-                max);
+                        rs.getInt("attempts")));
     }
 
     @Override
@@ -142,12 +87,8 @@ public final class PgOutboxEventBus implements EventQueue {
             return;
         }
         Timestamp now = Timestamp.from(java.time.Instant.now());
-        jdbc.batchUpdate(ACK, records, records.size(), (ps, record) -> {
-            ps.setTimestamp(1, now);
-            // 位点在 PG 侧是 BIGINT：必须按数字绑定，否则 PG 报「bigint = character varying」
-            // （H2 会宽容地隐式转换，所以只有真库跑得出来）
-            ps.setLong(2, numericId(record));
-        });
+        // 先把位点转为 BIGINT 参数，再一次确认整批已经落库的事件。
+        sqlMapper.write("ack", params("at", now, "ids", records.stream().map(PgOutboxEventBus::numericId).toList()));
     }
 
     @Override
@@ -155,26 +96,23 @@ public final class PgOutboxEventBus implements EventQueue {
         if (records == null || records.isEmpty()) {
             return;
         }
-        List<Object[]> args = new ArrayList<>(records.size());
+        List<Map<String, Object>> args = new ArrayList<>(records.size());
         for (QueueRecord record : records) {
             Duration backoff = backoffFor(record.attempts() + 1);
-            args.add(new Object[] {
-                Timestamp.from(java.time.Instant.now().plus(backoff)), truncate(reason), numericId(record)
-            });
+            args.add(params("retryAt", Timestamp.from(java.time.Instant.now().plus(backoff)), "id", numericId(record)));
         }
-        jdbc.batchUpdate(NACK, args);
+        sqlMapper.write("nack", params("records", args, "reason", truncate(reason)));
     }
 
     @Override
     public void deadLetter(QueueRecord record, String reason) {
-        jdbc.update(
-                deadLetterSql,
-                record.eventId(),
-                AgentEventCodec.encode(record.event()),
-                truncate(reason),
-                record.attempts() + 1,
-                Timestamp.from(java.time.Instant.now()));
-        jdbc.update(MARK_DELIVERED, Timestamp.from(java.time.Instant.now()), numericId(record));
+        sqlMapper.write(postgres ? "deadLetterPostgres" : "deadLetterH2", params(
+                "eventId", record.eventId(),
+                "payload", AgentEventCodec.encode(record.event()),
+                "error", truncate(reason),
+                "retryCount", record.attempts() + 1,
+                "createdAt", Timestamp.from(java.time.Instant.now())));
+        sqlMapper.write("markDelivered", params("deliveredAt", Timestamp.from(java.time.Instant.now()), "id", numericId(record)));
     }
 
     /** 队列位点在 PG 侧是 {@code BIGSERIAL}；QueueRecord.id 是对外不透明的字符串，这里只做本实现的解析。 */
@@ -188,26 +126,22 @@ public final class PgOutboxEventBus implements EventQueue {
 
     @Override
     public QueueStats stats() {
-        Long dead = jdbc.queryForObject(DEAD_LETTER_COUNT, Long.class);
-        return jdbc.query(PENDING_STATS, rs -> {
-            if (!rs.next()) {
-                return new QueueStats(0L, dead == null ? 0L : dead, 0L);
-            }
+        Long dead = sqlMapper.<Long>one("deadLetterCount", params());
+        return sqlMapper.rows("pendingStats", params(), rs -> {
             Timestamp oldest = rs.getTimestamp("oldest");
             return new QueueStats(
                     rs.getLong("pending"),
                     dead == null ? 0L : dead,
                     oldest == null ? 0L : oldest.getTime());
-        });
+        }).getFirst();
     }
 
     /** 单条查询（运维排查用）：按 event_id 看它还在不在队列里。 */
     public List<QueueRecord> find(String eventId) {
-        return jdbc.query(SELECT_PAGE, (rs, rowNum) -> new QueueRecord(
+        return sqlMapper.rows("findPendingEvent", params("eventId", eventId), rs -> new QueueRecord(
                         rs.getString("id"),
                         AgentEventCodec.decode(rs.getString("payload")),
-                        rs.getInt("attempts")),
-                eventId);
+                        rs.getInt("attempts")));
     }
 
     private static Duration backoffFor(int attempt) {

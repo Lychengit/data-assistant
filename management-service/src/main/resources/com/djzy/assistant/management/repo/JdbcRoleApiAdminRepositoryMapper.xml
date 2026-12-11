@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.management.repo.JdbcRoleApiAdminRepository">
+    <sql id="grantProjection">
+        SELECT r.role_code, a.endpoint_code, a.http_method, a.http_path
+          FROM role_api ra
+          JOIN sys_role r ON r.id = ra.role_id
+          JOIN sys_api a ON a.id = ra.api_id
+    </sql>
+
+    <!-- 单角色列表和单条查询共用授权投影，保持接口信息的字段口径一致。 -->
+    <select id="list" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        <include refid="grantProjection"/>
+        WHERE r.role_code = #{roleCode}
+        ORDER BY a.endpoint_code
+    </select>
+
+    <select id="find" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        <include refid="grantProjection"/>
+        WHERE r.role_code = #{roleCode} AND a.endpoint_code = #{endpointCode}
+    </select>
+    <select id="roleId" resultType="long">
+        SELECT id FROM sys_role WHERE role_code = #{code}
+    </select>
+    <select id="apiId" resultType="long">
+        SELECT id FROM sys_api WHERE endpoint_code = #{code}
+    </select>
+    <select id="exists" resultType="long">
+        SELECT count(*) FROM role_api WHERE role_id = #{roleId} AND api_id = #{apiId}
+    </select>
+    <update id="insert">
+        INSERT INTO role_api (role_id, api_id) VALUES (#{roleId}, #{apiId})
+    </update>
+    <update id="delete">
+        DELETE FROM role_api WHERE role_id = #{roleId} AND api_id = #{apiId}
+    </update>
+</mapper>

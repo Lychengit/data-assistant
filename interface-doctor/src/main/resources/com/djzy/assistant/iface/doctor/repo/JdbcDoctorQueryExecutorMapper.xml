@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.iface.doctor.repo.JdbcDoctorQueryExecutor">
+    <select id="listDoctors" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        SELECT DISTINCT doctor_id, doctor_name, dept_code
+        FROM doctor_metric
+        <where>
+            <if test="deptCode != null and !deptCode.isBlank()">dept_code = #{deptCode}</if>
+        </where>
+        ORDER BY doctor_id ASC
+        LIMIT #{limit}
+    </select>
+    <select id="performance" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        SELECT doctor_id, doctor_name, dept_code, stat_month, metric_key, metric_value
+        FROM doctor_metric
+        WHERE stat_month = #{month} AND metric_key = #{metricKey}
+        <if test="doctorId != null and !doctorId.isBlank()">AND doctor_id = #{doctorId}</if>
+        <if test="deptCode != null and !deptCode.isBlank()">AND dept_code = #{deptCode}</if>
+        ORDER BY metric_value DESC, doctor_id ASC
+        LIMIT #{limit}
+    </select>
+</mapper>

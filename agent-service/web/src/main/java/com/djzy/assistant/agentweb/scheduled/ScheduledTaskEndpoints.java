@@ -102,11 +102,13 @@ public class ScheduledTaskEndpoints {
     }
 
     private CallerInfo requireCaller(ApiEnvelope<?> request) {
+        // 可信调用信息来自已验签的网关信封，业务参数里即使出现身份也不能用于鉴权。
         CallerInfo caller = request.caller();
         if (!"gateway".equals(http.getAttribute(RequestAttributes.CALLER_KEY_ID)) || caller.endpointCode() == null) {
             throw ApiException.forbidden();
         }
         var metadata = catalog.metadata(caller.endpointCode()).orElseThrow(ApiException::forbidden);
+        // 当前会话由网关签入信封，Agent 再用共享会话目录校验归属。
         String session = caller.interactiveSessionId();
         if (!metadata.httpPath().equals(http.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE))
                 || !metadata.httpMethod().equals(http.getMethod()) || !metadata.metadataVersion().equals(caller.metadataVersion())

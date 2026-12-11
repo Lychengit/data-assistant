@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.common.persistence.PgOutboxEventBus">
+    <select id="poll" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        SELECT id, payload, attempts
+          FROM event_outbox
+         WHERE delivered_at IS NULL AND next_attempt_at &lt;= now()
+         ORDER BY id
+         LIMIT #{max}
+    </select>
+
+    <update id="markDelivered">
+        UPDATE event_outbox SET delivered_at = #{deliveredAt} WHERE id = #{id}
+    </update>
+
+    <select id="deadLetterCount" resultType="long">
+        SELECT count(*) FROM event_dead_letter
+    </select>
+
+    <select id="pendingStats" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        SELECT count(*) AS pending, min(created_at) AS oldest FROM event_outbox WHERE delivered_at IS NULL
+    </select>
+
+    <select id="findPendingEvent" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        SELECT id, payload, attempts
+          FROM event_outbox
+         WHERE delivered_at IS NULL AND event_id = #{eventId}
+    </select>
+    <insert id="publishPostgres">
+        INSERT INTO event_outbox (event_id, session_id, turn_id, payload, created_at)
+        VALUES (#{eventId}, #{sessionId}, #{turnId}, #{payload}::jsonb, #{createdAt})
+        ON CONFLICT (event_id) DO NOTHING
+    </insert>
+    <insert id="publishH2">
+        MERGE INTO event_outbox (event_id, session_id, turn_id, payload, created_at)
+        KEY (event_id) VALUES (#{eventId}, #{sessionId}, #{turnId}, #{payload}, #{createdAt})
+    </insert>
+    <insert id="deadLetterPostgres">
+        INSERT INTO event_dead_letter (event_id, payload, error, retry_count, created_at)
+        VALUES (#{eventId}, #{payload}::jsonb, #{error}, #{retryCount}, #{createdAt})
+    </insert>
+    <insert id="deadLetterH2">
+        INSERT INTO event_dead_letter (event_id, payload, error, retry_count, created_at)
+        VALUES (#{eventId}, #{payload}, #{error}, #{retryCount}, #{createdAt})
+    </insert>
+    <update id="ack">
+        UPDATE event_outbox SET delivered_at = #{at}
+        WHERE id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </update>
+    <update id="nack">
+        UPDATE event_outbox SET attempts = attempts + 1, last_error = #{reason},
+            next_attempt_at = CASE id
+                <foreach collection="records" item="row">WHEN #{row.id} THEN CAST(#{row.retryAt} AS TIMESTAMP WITH TIME ZONE)</foreach>
+            END
+        WHERE id IN
+        <foreach collection="records" item="row" open="(" separator="," close=")">#{row.id}</foreach>
+    </update>
+</mapper>

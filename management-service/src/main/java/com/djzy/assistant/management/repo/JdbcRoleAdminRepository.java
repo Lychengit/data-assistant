@@ -1,8 +1,10 @@
 package com.djzy.assistant.management.repo;
 
+import static com.djzy.assistant.common.persistence.mybatis.SqlMapper.params;
+
+import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
 import java.util.List;
 import javax.sql.DataSource;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * {@link RoleAdminRepository} 的 PG 实现。
@@ -11,23 +13,15 @@ import org.springframework.jdbc.core.JdbcTemplate;
  */
 public final class JdbcRoleAdminRepository implements RoleAdminRepository {
 
-    private static final String LIST = "SELECT role_code, role_name, remark FROM sys_role ORDER BY id";
-
-    private final JdbcTemplate jdbc;
+    private final SqlMapper sqlMapper;
 
     public JdbcRoleAdminRepository(DataSource dataSource) {
-        this(new JdbcTemplate(dataSource));
-    }
-
-    public JdbcRoleAdminRepository(JdbcTemplate jdbc) {
-        this.jdbc = jdbc;
+        this.sqlMapper = new SqlMapper(dataSource, JdbcRoleAdminRepository.class);
     }
 
     @Override
     public List<RoleView> listAll() {
-        return jdbc.query(
-                LIST,
-                (rs, rowNum) ->
+        return sqlMapper.rows("list", params(), rs ->
                         new RoleView(rs.getString("role_code"), rs.getString("role_name"), rs.getString("remark")));
     }
 }

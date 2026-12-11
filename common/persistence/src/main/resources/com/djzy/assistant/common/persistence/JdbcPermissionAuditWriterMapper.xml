@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.common.persistence.JdbcPermissionAuditWriter">
+    <insert id="insertAudit">
+        INSERT INTO permission_audit
+            (trace_id, user_id, role_ids, tool_name, decision, reason, scope_snapshot, created_at)
+        VALUES (#{traceId}, #{userId}, #{roleIds}<if test="postgres">::jsonb</if>, #{toolName}, #{decision}, #{reason}, #{scopeSnapshot}<if test="postgres">::jsonb</if>, #{createdAt})
+    </insert>
+</mapper>

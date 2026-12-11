@@ -16,7 +16,7 @@ class JdbcRefreshTokenStoreTest {
     @Test
     void consumesOnceAndRejectsReplay() {
         JdbcTemplate jdbc = PersistenceTestSupport.template(PersistenceTestSupport.dataSource());
-        JdbcRefreshTokenStore store = new JdbcRefreshTokenStore(jdbc);
+        JdbcRefreshTokenStore store = new JdbcRefreshTokenStore(jdbc.getDataSource());
         store.save("hash-1", "alice", NOW.plusSeconds(3600));
 
         assertEquals("alice", store.consume("hash-1", NOW).orElseThrow());
@@ -29,7 +29,7 @@ class JdbcRefreshTokenStoreTest {
     @Test
     void rejectsExpiredAndRevokedTokens() {
         JdbcTemplate jdbc = PersistenceTestSupport.template(PersistenceTestSupport.dataSource());
-        JdbcRefreshTokenStore store = new JdbcRefreshTokenStore(jdbc);
+        JdbcRefreshTokenStore store = new JdbcRefreshTokenStore(jdbc.getDataSource());
         store.save("hash-expired", "bob", NOW.minusSeconds(1));
         store.save("hash-revoked", "bob", NOW.plusSeconds(3600));
         store.revoke("hash-revoked", NOW);

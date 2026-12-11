@@ -29,7 +29,7 @@ class JdbcPermissionRepositoryTest {
         DataSource dataSource = PersistenceTestSupport.dataSource();
         jdbc = PersistenceTestSupport.template(dataSource);
         seed(jdbc);
-        authorization = new AuthorizationService(new JdbcPermissionRepository(jdbc));
+        authorization = new AuthorizationService(new JdbcPermissionRepository(jdbc.getDataSource()));
     }
 
     private static void seed(JdbcTemplate jdbc) {

@@ -5,7 +5,6 @@ import com.djzy.assistant.common.api.EndpointCatalogProtocol;
 import com.djzy.assistant.common.endpoint.RegisteredRouteCatalog;
 import com.djzy.assistant.common.endpoint.InternalCatalogController;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 import com.djzy.assistant.common.persistence.JdbcDataAccessAuditWriter;
 import com.djzy.assistant.common.persistence.RedisNonceStore;
@@ -45,9 +44,9 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 @Import({ObjectStorageConfig.class, InternalCatalogController.class})
 public class InterfaceDoctorConfig {
     @Bean
-    public RegisteredRouteCatalog registeredRouteCatalog(RequestMappingHandlerMapping mappings, JdbcTemplate jdbc,
+    public RegisteredRouteCatalog registeredRouteCatalog(RequestMappingHandlerMapping mappings, DataSource dataSource,
             DoctorInterfaceProperties properties, @Value("${spring.application.name}") String serviceName) {
-        return new RegisteredRouteCatalog(mappings, jdbc, properties.getApiPrefix(), serviceName);
+        return new RegisteredRouteCatalog(mappings, dataSource, properties.getApiPrefix(), serviceName);
     }
 
 

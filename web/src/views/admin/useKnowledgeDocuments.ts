@@ -51,6 +51,7 @@ export function useKnowledgeDocuments(
   const documents = ref<DocumentItem[]>([]);
   interface DocumentTask { document_id: string; kind: string; state: string }
   const documentTasks = ref<DocumentTask[]>([]);
+  // 优先展示结果待核实，再展示正在执行与排队状态，避免把失联显示成普通失败。
   function taskLabel(doc: DocumentItem) {
     const tasks=documentTasks.value.filter(task=>task.document_id===doc.id);
     const task=tasks.find(task=>task.state==='reconcile') ?? tasks.find(task=>task.state==='running') ?? tasks[0];
@@ -59,6 +60,7 @@ export function useKnowledgeDocuments(
     if(task.state==='reconcile') return `${action}结果待核实`;
     return task.state==='running' ? `${action}中` : `等待${action}`;
   }
+  // 版本替换期间共用资料组状态，页面据此控制按钮，最终仍由后端复核。
   function groupBusy(doc: DocumentItem) {
     return documents.value.some(item=>item.documentGroupId===doc.documentGroupId
       && (!!taskLabel(item) || item.reprocessState==='preparing'));
@@ -111,6 +113,7 @@ export function useKnowledgeDocuments(
   const selectedFiles = ref<File[]>([]);
   const fileInput = ref<HTMLInputElement | null>(null);
 
+  // 并行加载资料状态和后台任务。这两份结果只应用到发请求时所选知识库。
   async function refreshDocuments() {
     const code=selectedLibrary.value;
     if (!code) return;

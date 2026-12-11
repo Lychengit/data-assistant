@@ -204,6 +204,7 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
 
     @Override
     public AgentSession start(AgentRunRequest request) {
+        // 按当前工具定义和模型配置复用 Agent。会话和工具调用器仍绑定本次请求。
         HarnessAgent agent = agentFor(request);
         return new AgentscopeSession(request.sessionId(), agent, request);
     }
@@ -249,6 +250,7 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
     }
 
     private HarnessAgent buildAgent(AgentRunRequest request) {
+        // 从框架装配层接入模型、共享状态和按轮注入的系统提示词。
         HarnessAgent.Builder builder = HarnessAgent.builder()
                 .name(AGENT_NAME)
                 .model(modelProvider.modelFor(request))
@@ -273,6 +275,7 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
                 // 子代理一律关掉：它们会自己调模型、自己用工具，绕开平台的工具白名单与审计（ADR-31 基线）。
                 .disableSubagents()
                 .disableDynamicSubagents();
+        // 大结果转存依赖共享工作区；启用每轮沙箱时，还要确认结果目录确实路由到共享存储。
         boolean sharedResults = workspaceStore != null && (!sandbox.enabled()
                 || sandbox.sharedPrefixes().stream().anyMatch(p -> SharedResultReader.PREFIX.equals(p)
                         || SharedResultReader.DIRECTORY.equals(p)));
@@ -368,7 +371,9 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
         if (confirmIdForTurn != null) {
             contextBuilder.put(CallAttributes.CONFIRM_ID, confirmIdForTurn);
         }
+        // 身份、确认凭据、时限和授权后的调用器随框架上下文传递。
         RuntimeContext context = contextBuilder.build();
+        // 沙箱装配只处理已经启用每轮沙箱的场景，脚本工具另按需创建执行容器。
         sandboxLifecycle.prepareSandbox(context);
         sandboxLifecycle.mountSandboxArtifactReader(agentscope.agent, context);
         Msg message = buildMessage(agentscope, turn);
@@ -602,6 +607,7 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
     }
 
     @SuppressWarnings("unchecked")
+    // 恢复挂起的框架工具调用和确认数据，续跑时仍使用这一轮重新取得的权限。
     private static void restoreConfirmation(AgentscopeSession session, Snapshot snapshot) {
         try {
             if (!session.sessionId().equals(snapshot.sessionId())) throw new IllegalArgumentException();

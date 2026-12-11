@@ -50,6 +50,7 @@ public final class GatewayToolPlane implements ToolPlane {
 
     @Override
     public ToolCatalog catalogFor(String token) {
+        // 先加载这一轮的授权目录，再补技能摘要。工具 schema 只包含当前用户可选择的编码。
         Map<String, Object> directory = fetchDirectory(token);
         Map<String, String> unavailable = unavailableEndpoints(directory.get("unavailableEndpoints"));
         Map<String, List<String>> bindings = skillsByEndpoint(directory.get("skillEndpoints"));
@@ -85,6 +86,7 @@ public final class GatewayToolPlane implements ToolPlane {
         var details = ToolSpec.read(DETAILS_TOOL, "按接口编码读取参数说明及可用的返回契约。",
                 Map.of("type", "object", "properties", Map.of("endpointCode", code),
                         "required", List.of("endpointCode"), "additionalProperties", false), ToolCategory.IFACE);
+        // 统一调用工具可以包含读写两类接口。把写入和确认规则按具体接口注入运行时。
         Set<String> policies = entries.stream().flatMap(item -> EndpointToolPolicy.tags(item.code(), item.write(),
                         item.confirmation().requiresConfirmation(item.write())).stream())
                 .collect(java.util.stream.Collectors.toUnmodifiableSet());
@@ -236,6 +238,7 @@ public final class GatewayToolPlane implements ToolPlane {
         if (!(rawCode instanceof String code) || !code.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")) {
             return ToolInvocationResult.denied(UnifiedErrors.NOT_FOUND_OR_FORBIDDEN, "ENDPOINT_CODE_INVALID");
         }
+        // 计划写操作需要识别丢失的回执。数据库可能已提交，单纯重发可能重复创建。
         boolean changesPlan = !details && ScheduledTaskCapability.isManagementEndpoint(code)
                 && !"scheduled-task.list".equals(code);
         Map<String, Object> payload = new LinkedHashMap<>();
@@ -248,6 +251,7 @@ public final class GatewayToolPlane implements ToolPlane {
             }
             payload.put("args", args);
             payload.put("requestId", request.requestId());
+            // 会话和确认编号取自运行时，不从模型输入的 args 读取。
             payload.put("sessionId", request.sessionId());
             payload.put("confirmId", request.confirmId());
             if (input.get("skillCode") instanceof String skill && !skill.isBlank()) payload.put("skillCode", skill);

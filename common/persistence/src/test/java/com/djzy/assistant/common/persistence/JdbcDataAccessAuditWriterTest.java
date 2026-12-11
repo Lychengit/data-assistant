@@ -12,18 +12,12 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 class JdbcDataAccessAuditWriterTest {
 
-    private static final String H2_INSERT = """
-            INSERT INTO data_access_audit
-                (request_id, trace_id, caller_key_id, user_id, service, http_method, http_path, skill_code,
-                 scope_snapshot, outcome, reason, row_count, truncated, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """;
 
     @Test
     void writesEveryAccessSynchronously() {
         javax.sql.DataSource dataSource = PersistenceTestSupport.dataSource();
         JdbcTemplate jdbc = PersistenceTestSupport.template(dataSource);
-        JdbcDataAccessAuditWriter writer = new JdbcDataAccessAuditWriter(jdbc, H2_INSERT);
+        JdbcDataAccessAuditWriter writer = new JdbcDataAccessAuditWriter(jdbc.getDataSource(), false);
 
         writer.write(new DataAccessAuditEntry(
                 "req-1",

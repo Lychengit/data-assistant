@@ -136,7 +136,7 @@ class SkillDraftTest {
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin)).andReturn().getResponse().getStatus();
         assertTrue(uploadStatus == 404 || uploadStatus == 405);
         assertEquals(0L, jdbc.queryForObject("SELECT count(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME=?", Long.class, "SYS_SKILL_VERSION"));
-        var permissions = new AuthorizationService(new JdbcPermissionRepository(jdbc));
+        var permissions = new AuthorizationService(new JdbcPermissionRepository(jdbc.getDataSource()));
         assertFalse(permissions.canTrigger("alice", code));
         assertEquals(200, mvc.perform(put("/v1/admin/role-skill").header(HttpHeaders.AUTHORIZATION, "Bearer " + admin)
                 .contentType(MediaType.APPLICATION_JSON).content(MAPPER.writeValueAsString(Map.of("roleCode", "boss", "skillCode", code))))

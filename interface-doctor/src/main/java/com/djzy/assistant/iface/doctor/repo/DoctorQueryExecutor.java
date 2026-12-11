@@ -1,12 +1,12 @@
 package com.djzy.assistant.iface.doctor.repo;
 
-import com.djzy.assistant.iface.doctor.core.DoctorQuery;
 import java.util.List;
 import java.util.Map;
 
-/** 参数化查询执行端口（接口服务唯一的取数出口）。 */
-@FunctionalInterface
+/** 医生业务查询入口。调用方传入筛选值，Mapper 决定执行的查询。 */
 public interface DoctorQueryExecutor {
 
-    List<Map<String, Object>> fetch(DoctorQuery query);
+    List<Map<String, Object>> listDoctors(String deptCode, int limit);
+
+    List<Map<String, Object>> performance(String month, String metricKey, String doctorId, String deptCode, int limit);
 }

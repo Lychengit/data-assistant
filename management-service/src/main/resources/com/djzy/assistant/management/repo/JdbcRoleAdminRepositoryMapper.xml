@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.management.repo.JdbcRoleAdminRepository">
+    <select id="list" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        SELECT role_code, role_name, remark FROM sys_role ORDER BY id
+    </select>
+</mapper>

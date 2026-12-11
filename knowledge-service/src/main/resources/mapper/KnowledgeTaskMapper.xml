@@ -14,6 +14,7 @@
     INSERT INTO knowledge_document_task(document_id, kind, requested_by, detail)
     VALUES (#{documentId}, #{kind}, #{requestedBy}, CAST(#{detail} AS jsonb))
   </insert>
+  <!-- 同一个资料同时只允许一种冲突处理。跳过被其他节点锁定的行，领取事务保持短小。 -->
   <select id="next" resultType="map">
     SELECT t.id, t.document_id, t.kind, t.detail::text AS detail
       FROM knowledge_document_task t JOIN knowledge_document d ON d.id=t.document_id
@@ -26,11 +27,13 @@
                         WHERE earlier.document_id=t.document_id AND earlier.state='queued' AND earlier.id &lt; t.id)
      ORDER BY t.id LIMIT 1 FOR UPDATE OF t,d SKIP LOCKED
   </select>
+  <!-- 领取时绑定新的执行编号，后续任何进度和结果都必须用相同编号更新。 -->
   <update id="claim">
     UPDATE knowledge_document_task SET state='running', execution_id=#{executionId}, worker_id=#{workerId},
            attempt=attempt+1, started_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP, error_message=NULL
      WHERE id=#{id} AND (state='queued' OR (kind='pageindex_duplicate_cleanup' AND state='failed'))
   </update>
+  <!-- 按数据库时间找失联任务。调用方随后进入待核实，不能把这条查询当作失败确认。 -->
   <select id="staleByAge" resultType="map">
     SELECT id,document_id,kind,detail::text AS detail,execution_id,detail-&gt;&gt;'cleanupStep' AS cleanup_step
       FROM knowledge_document_task
@@ -48,6 +51,7 @@
      ORDER BY t.updated_at,t.id LIMIT 10
   </select>
   <!-- Track recovery selection separately from the lightweight status scanner. -->
+  <!-- 为需要核实的关系索引任务登记检查时点，多节点不会同时领取这次检查。 -->
   <select id="takeRelationRecoveryCandidate" resultType="map" affectData="true" flushCache="true">
     WITH candidate AS (
       SELECT t.id, d.library_code FROM knowledge_document_task t
@@ -68,6 +72,7 @@
     UPDATE knowledge_document_task SET updated_at=CURRENT_TIMESTAMP,error_message=COALESCE(#{reason},error_message)
      WHERE id=#{id} AND execution_id=#{executionId} AND state='reconcile'
   </update>
+  <!-- 写回前同时核对任务状态和当前执行身份，防止迟到的旧执行覆盖新状态。 -->
   <select id="lockOwned" resultType="map">
     SELECT t.document_id,t.kind,t.requested_by,d.library_code,t.detail-&gt;&gt;'parsedKey' AS parsed_key,
            t.detail-&gt;&gt;'cleanupStep' AS cleanup_step,
@@ -152,11 +157,13 @@
     UPDATE knowledge_document_task SET updated_at=CURRENT_TIMESTAMP
      WHERE id=#{id} AND execution_id=#{executionId} AND state='running'
   </update>
+  <!-- 上传解析产物前登记目标对象键。恢复时可按此键核对对象。 -->
   <update id="setParseTarget">
     UPDATE knowledge_document_task SET detail=jsonb_set(detail,'{parsedKey}',to_jsonb(CAST(#{storageKey} AS text)),true),
            updated_at=CURRENT_TIMESTAMP
      WHERE id=#{id} AND execution_id=#{executionId} AND state='running' AND kind='parse'
   </update>
+  <!-- 从执行状态切到待核实时更换身份，之前的执行编号不能再提交结果。 -->
   <update id="reconcile">
     UPDATE knowledge_document_task SET state='reconcile', execution_id=#{reconciliationId},
            error_message=#{reason}, updated_at=CURRENT_TIMESTAMP

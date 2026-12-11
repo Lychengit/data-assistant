@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.common.persistence.JdbcAgentEventFactWriter">
+    <insert id="turn">
+        <choose>
+            <when test="postgres">
+                INSERT INTO conversation_turn (event_id, session_id, turn_id, trace_id, user_input, final_answer, figures_json, expressions_json, ledger_json, verify_result, latency_ms, created_at)
+                VALUES (#{eventId}, #{sessionId}, #{turnId}, #{traceId}, #{userInput}, #{finalAnswer}, #{figuresJson}::jsonb, #{expressionsJson}::jsonb, #{ledgerJson}::jsonb, #{verifyResult}::jsonb, #{latencyMs}, #{createdAt})
+                ON CONFLICT (event_id) DO NOTHING
+            </when>
+            <otherwise>
+                MERGE INTO conversation_turn (event_id, session_id, turn_id, trace_id, user_input, final_answer, figures_json, expressions_json, ledger_json, verify_result, latency_ms, created_at)
+                KEY (event_id) VALUES (#{eventId}, #{sessionId}, #{turnId}, #{traceId}, #{userInput}, #{finalAnswer}, #{figuresJson}, #{expressionsJson}, #{ledgerJson}, #{verifyResult}, #{latencyMs}, #{createdAt})
+            </otherwise>
+        </choose>
+    </insert>
+    <insert id="tool">
+        <choose>
+            <when test="postgres">
+                INSERT INTO tool_call (event_id, trace_id, turn_id, tool_name, args, result_size, status, error, latency_ms, created_at)
+                VALUES (#{eventId}, #{traceId}, #{turnId}, #{toolName}, #{args}::jsonb, #{resultSize}, #{status}, #{error}, #{latencyMs}, #{createdAt})
+                ON CONFLICT (event_id) DO NOTHING
+            </when>
+            <otherwise>
+                MERGE INTO tool_call (event_id, trace_id, turn_id, tool_name, args, result_size, status, error, latency_ms, created_at)
+                KEY (event_id) VALUES (#{eventId}, #{traceId}, #{turnId}, #{toolName}, #{args}, #{resultSize}, #{status}, #{error}, #{latencyMs}, #{createdAt})
+            </otherwise>
+        </choose>
+    </insert>
+    <insert id="step">
+        <choose>
+            <when test="postgres">
+                INSERT INTO agent_step (event_id, session_id, turn_id, trace_id, seq, type, content, tool_name, tool_args, tool_result, created_at)
+                VALUES (#{eventId}, #{sessionId}, #{turnId}, #{traceId}, #{seq}, #{type}, #{content}, #{toolName}, #{toolArgs}::jsonb, #{toolResult}::jsonb, #{createdAt})
+                ON CONFLICT (event_id) DO NOTHING
+            </when>
+            <otherwise>
+                MERGE INTO agent_step (event_id, session_id, turn_id, trace_id, seq, type, content, tool_name, tool_args, tool_result, created_at)
+                KEY (event_id) VALUES (#{eventId}, #{sessionId}, #{turnId}, #{traceId}, #{seq}, #{type}, #{content}, #{toolName}, #{toolArgs}, #{toolResult}, #{createdAt})
+            </otherwise>
+        </choose>
+    </insert>
+</mapper>

@@ -1,12 +1,25 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.djzy.assistant.knowledge.KnowledgeSearchMapper">
+  <!-- 角色关联可以有多条，接口每个库只返回一次。 -->
+  <select id="listLibraries" resultType="com.djzy.assistant.knowledge.KnowledgeSearchMapper$LibraryRow">
+    SELECT DISTINCT k.code, k.name, k.description, k.relation_enabled, k.document_enabled
+      FROM knowledge_library k
+      JOIN knowledge_library_role kr ON kr.library_code = k.code
+      JOIN sys_user_role ur ON ur.role_id = kr.role_id
+      JOIN sys_user u ON u.id = ur.user_id
+     WHERE u.username = #{user} AND u.status = 'active' AND k.enabled = TRUE
+     ORDER BY k.code
+  </select>
+
+  <!-- 同时核验账号状态、角色关联、库开关和请求的检索方式。 -->
   <select id="allowed" resultType="boolean">
     SELECT EXISTS(SELECT 1 FROM knowledge_library k WHERE k.code=#{library} AND k.enabled=true
       AND ((#{capability}='relation' AND k.relation_enabled=true) OR (#{capability}='document' AND k.document_enabled=true))
       AND EXISTS (SELECT 1 FROM knowledge_library_role kr JOIN sys_user_role ur ON ur.role_id=kr.role_id
         JOIN sys_user u ON u.id=ur.user_id WHERE kr.library_code=k.code AND u.username=#{user} AND u.status='active'))
   </select>
+  <!-- 删除、替换和重新处理中的资料必须通过当前版本与索引状态校验。 -->
   <select id="currentSourceName" resultType="string">
     SELECT file_name FROM knowledge_document WHERE id=#{id} AND library_code=#{library}
       AND deletion_state='active' AND version_state='active'

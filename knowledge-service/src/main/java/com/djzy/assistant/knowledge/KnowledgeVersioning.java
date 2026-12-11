@@ -11,6 +11,7 @@ public class KnowledgeVersioning {
 
     /** Publish only a ready staged version, retaining the old file as a historical source. */
     @Transactional
+    // 只有该资料版本要求的处理项均就绪，才在数据库事务里切换有效版本。
     public boolean activateIfReady(String library, UUID id) {
         String groupValue=versions.lockReady(library,id);
         if(groupValue==null) return false;

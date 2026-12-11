@@ -56,17 +56,21 @@ public final class SkillScriptRunner {
     public String run(String token, String code, String script, List<String> args) throws Exception {
         if (script == null || args == null || args.size() > 50 || args.stream().anyMatch(a -> a == null || a.length() > 4000))
             throw new IllegalArgumentException("脚本参数无效");
+        // 下载前通过网关复核用户可用技能和最新发布附件。
         var attachment = reader.read(token, code);
+        // 按档案规则检查内容。只有当前附件内的文件能成为本次执行入口。
         var contents = new SkillScriptArchive().inspect(attachment.filename(), attachment.bytes()).files();
         if (!contents.containsKey(script))
             throw new IllegalArgumentException("脚本不属于当前技能附件");
         String interpreter = SkillScriptArchive.interpreterFor(script)
                 .orElseThrow(() -> new IllegalArgumentException("脚本类型不受支持"));
+        // 每次执行使用独立暂存目录，容器只挂入本次准备的工作区。
         Path stage = Files.createTempDirectory("data-assistant-skill-");
         try {
             Path skills = stage.resolve("skills");
             Path root = skills.resolve("attachment");
             for (var entry : contents.entrySet()) {
+                // 归一化后仍要检查路径属于附件根目录，约束压缩包里的文件落点。
                 Path target = root.resolve(entry.getKey()).normalize();
                 if (!target.startsWith(root)) throw new IllegalArgumentException("脚本路径无效");
                 Files.createDirectories(target.getParent());
@@ -77,6 +81,7 @@ public final class SkillScriptRunner {
             if (encoded.length() > 16000) throw new IllegalArgumentException("脚本参数过长");
             var settings = new SandboxSettings(true, image, "/workspace", 512L * 1024 * 1024, 1L, null, List.of("skills/"), null);
             var context = settings.toProjectingFilesystemSpec().toSandboxContext(stage);
+            // 工具被实际调用才创建容器。普通聊天及知识检索不会经过这里。
             var options = (DockerSandboxClientOptions) context.getClientOptions();
             try (Sandbox sandbox = options.createClient().create(context.getWorkspaceSpec(), context.getSnapshotSpec(), options)) {
                 sandbox.start();
@@ -84,10 +89,12 @@ public final class SkillScriptRunner {
                 var result = sandbox.exec(RuntimeContext.empty(),
                         "python3 /workspace/skills/__launcher__.py " + encoded + " " + interpreter, timeoutSeconds);
                 if (!result.ok()) throw new IllegalStateException("脚本执行失败");
+                // 输出被截断时明确返回失败，避免把缺少末尾内容的结果交给模型当作完整输出。
                 if (result.truncated()) throw new IllegalStateException("脚本输出被沙箱截断，请缩小结果范围");
                 return result.combinedOutput();
             }
         } finally {
+            // 容器资源随作用域关闭。最后倒序移除暂存文件，先处理子路径。
             try (var paths = Files.walk(stage)) {
                 for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
             }

@@ -122,6 +122,7 @@ def rag_for(workspace, cfg):
         llm_model_func=llm, tokenizer=BgeTokenizer(app.state.tokenizer), chunk_token_size=app.state.chunk_tokens,
         chunk_overlap_token_size=min(40, app.state.chunk_tokens // 10), enable_llm_cache=False, enable_llm_cache_for_entity_extract=False)
 
+# 每次打开指定知识库的存储，核对 SDK 各后端沿用了相同工作区。操作后释放存储连接。
 async def with_rag(workspace, cfg, action):
     rag = rag_for(workspace, cfg)
     try:
@@ -134,6 +135,7 @@ async def with_rag(workspace, cfg, action):
         await rag.finalize_storages()
 
 
+# 同进程同库写操作互斥。状态恢复可先观察是否忙，查询走独立读取路径。
 async def with_workspace_write(workspace, cfg, action, *, if_idle=False):
     # This lock coordinates writes within one adapter process.
     lock = app.state.write_locks[workspace]
@@ -145,6 +147,7 @@ async def with_workspace_write(workspace, cfg, action, *, if_idle=False):
 
 async def graph_evidence(rag, tracking, key, chunk_cache, retrieved):
     """Check all origins and select one tracked excerpt per source for the response."""
+    # 用 LightRAG 自己的关系或实体来源记录获取片段 ID，再核对片段所属的原始文档。
     row = await tracking.get_by_id(key)
     if not isinstance(row, dict) or not isinstance(row.get("chunk_ids"), list):
         return None
@@ -159,6 +162,7 @@ async def graph_evidence(rag, tracking, key, chunk_cache, retrieved):
         if not isinstance(chunk, dict):
             return None
         doc = chunk.get("full_doc_id")
+        # 原文 ID 必须与该片段保存的来源字段匹配，供 Java 知识库服务复核当前有效版本。
         if not isinstance(doc, str) or not re.fullmatch(r"doc_[a-f0-9]{32}", doc) or chunk.get("file_path") != doc:
             return None
         content = chunk.get("content")
@@ -226,6 +230,7 @@ async def document_status(request: Request):
 
 
 @app.post("/internal/recover")
+# 先确认该库写入空闲，再调用 LightRAG 队列恢复入口，避免重复提交同一份资料。
 async def recover_document(request: Request):
     raw = await request.body()
     if not await authorized(request, raw):
@@ -311,6 +316,7 @@ async def delete_document(request: Request):
         return JSONResponse({"error": "delete_failed"}, status_code=500)
 
 @app.post("/internal/search")
+# 检索返回实体、关系与原文片段，并尽量保留每个图谱结果涉及的全部来源。
 async def search(request: Request):
     raw=await request.body()
     if not await authorized(request,raw): return JSONResponse({"error":"unauthorized"},status_code=401)

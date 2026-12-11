@@ -1,5 +1,8 @@
 package com.djzy.assistant.common.persistence;
 
+import static com.djzy.assistant.common.persistence.mybatis.SqlMapper.params;
+
+import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
 import com.djzy.assistant.common.confirm.ConfirmRecord;
 import com.djzy.assistant.common.confirm.ConfirmStatus;
 import com.djzy.assistant.common.confirm.ConfirmStore;
@@ -10,7 +13,6 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import javax.sql.DataSource;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * {@link ConfirmStore} 的 PG 实现（pending_confirm，§19.9 / W1）。
@@ -19,42 +21,13 @@ import org.springframework.jdbc.core.JdbcTemplate;
  */
 public final class JdbcConfirmStore implements ConfirmStore {
 
-    private static final String FIND = """
-            SELECT confirm_id, session_id, turn_id, user_id, action, summary, status, expires_at
-              FROM pending_confirm
-             WHERE confirm_id = ?
-            """;
-
-    private static final String CONSUME = """
-            UPDATE pending_confirm
-               SET status = 'approved', resolved_at = now()
-             WHERE confirm_id = ? AND user_id = ? AND status = 'pending'
-               AND (expires_at IS NULL OR expires_at > now())
-            """;
-
-    private static final String REGISTER = """
-            INSERT INTO pending_confirm
-                (confirm_id, session_id, turn_id, user_id, action, summary, status, expires_at)
-            VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
-            """;
-
-    private static final String CONSUME_ENDPOINT = """
-            UPDATE pending_confirm SET status = 'approved', resolved_at = now()
-             WHERE confirm_id = ? AND user_id = ? AND session_id = ? AND action = ?
-               AND status = 'pending' AND expires_at > now()
-            """;
-
     /** 凭据活多久：与技能执行脚本里那一次确认同一个口径（30 分钟）。 */
     private static final Duration DEFAULT_TTL = Duration.ofMinutes(30);
 
-    private final JdbcTemplate jdbc;
+    private final SqlMapper sqlMapper;
 
     public JdbcConfirmStore(DataSource dataSource) {
-        this(new JdbcTemplate(dataSource));
-    }
-
-    public JdbcConfirmStore(JdbcTemplate jdbc) {
-        this.jdbc = jdbc;
+        this.sqlMapper = new SqlMapper(dataSource, JdbcConfirmStore.class);
     }
 
     @Override
@@ -62,7 +35,7 @@ public final class JdbcConfirmStore implements ConfirmStore {
         if (confirmId == null || confirmId.isBlank()) {
             return Optional.empty();
         }
-        List<ConfirmRecord> rows = jdbc.query(FIND, (rs, rowNum) -> {
+        List<ConfirmRecord> rows = sqlMapper.rows("find", params("confirmId", confirmId), rs -> {
             Timestamp expiresAt = rs.getTimestamp("expires_at");
             return new ConfirmRecord(
                     rs.getString("confirm_id"),
@@ -73,7 +46,7 @@ public final class JdbcConfirmStore implements ConfirmStore {
                     rs.getString("summary"),
                     ConfirmStatus.valueOf(rs.getString("status").toUpperCase()),
                     expiresAt == null ? null : expiresAt.toInstant());
-        }, confirmId);
+        });
         return rows.stream().findFirst();
     }
 
@@ -96,15 +69,14 @@ public final class JdbcConfirmStore implements ConfirmStore {
         }
         String confirmId = UUID.randomUUID().toString();
         Instant expiresAt = Instant.now().plus(ttl == null ? DEFAULT_TTL : ttl);
-        jdbc.update(
-                REGISTER,
-                confirmId,
-                sessionId,
-                turnId,
-                userId,
-                action,
-                summary,
-                Timestamp.from(expiresAt));
+        sqlMapper.write("register", params(
+                        "confirmId", confirmId,
+                        "sessionId", sessionId,
+                        "turnId", turnId,
+                        "userId", userId,
+                        "action", action,
+                        "summary", summary,
+                        "expiresAt", Timestamp.from(expiresAt)));
         return confirmId;
     }
 
@@ -113,13 +85,13 @@ public final class JdbcConfirmStore implements ConfirmStore {
         if (confirmId == null || confirmId.isBlank() || userId == null || userId.isBlank()) {
             return false;
         }
-        return jdbc.update(CONSUME, confirmId, userId) == 1;
+        return sqlMapper.write("consume", params("confirmId", confirmId, "userId", userId)) == 1;
     }
 
     @Override
     public boolean consumeForEndpoint(String confirmId, String userId, String sessionId, String endpointCode) {
         if (confirmId == null || confirmId.isBlank() || userId == null || userId.isBlank()
                 || sessionId == null || sessionId.isBlank() || endpointCode == null || endpointCode.isBlank()) return false;
-        return jdbc.update(CONSUME_ENDPOINT, confirmId, userId, sessionId, endpointCode) == 1;
+        return sqlMapper.write("consumeEndpoint", params("confirmId", confirmId, "userId", userId, "sessionId", sessionId, "endpointCode", endpointCode)) == 1;
     }
 }

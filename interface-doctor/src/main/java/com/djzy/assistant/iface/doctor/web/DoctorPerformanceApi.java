@@ -5,7 +5,6 @@ import com.djzy.assistant.common.api.ApiKind;
 import com.djzy.assistant.iface.doctor.config.DoctorInterfaceProperties;
 import com.djzy.assistant.common.endpoint.AgentEndpoint;
 import com.djzy.assistant.common.endpoint.AgentField;
-import com.djzy.assistant.iface.doctor.core.DoctorQuery;
 import com.djzy.assistant.iface.doctor.repo.DoctorQueryExecutor;
 import com.djzy.assistant.iface.doctor.repo.MetricDictionary;
 import com.djzy.assistant.iface.doctor.repo.MetricInfo;
@@ -14,9 +13,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -26,9 +23,7 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * 接口：医生绩效明细（{@code POST /doctor/performance}）。
  *
- * <p>一个接口一个文件：入参 DTO、校验规则、SQL 都在这一个类里。SQL 写在这里而不是由公共模板拼装，
- * 是因为真实业务的查询会长出连接、窗口函数、按维度分组的复杂形态——模板一旦要"够用"，
- * 就会长成一个谁也改不动的动态 SQL 构造器，而且每个接口的差异都会变成模板里的开关。
+ * <p>接口声明参数与业务校验，医生查询的 XML Mapper 负责筛选和排序。
  *
  * <p>启动时根据实际 Spring 路由、接口注解和入参 DTO 生成目录，业务编码自动登记但不自动授予权限。
  */
@@ -60,26 +55,10 @@ public class DoctorPerformanceApi {
                 .find(args.metricKey())
                 .orElseThrow(() -> new IllegalArgumentException("未知指标：" + args.metricKey()));
 
-        // 每个 where 片段都是代码里的常量，值一律走占位符：接口服务没有任何拼字符串的机会（§4.3 L2）
-        List<String> predicates = new ArrayList<>(List.of("stat_month = ?", "metric_key = ?"));
-        List<Object> params = new ArrayList<>(List.of(args.month(), metric.metricKey()));
-        if (notBlank(args.doctorId())) {
-            predicates.add("doctor_id = ?");
-            params.add(args.doctorId());
-        }
-        if (notBlank(args.deptCode())) {
-            predicates.add("dept_code = ?");
-            params.add(args.deptCode());
-        }
-        // TODO 数据可见范围：接入真实业务时，在这里按 body.caller().userId() 和业务规则推导可看科室并追加条件；
-        // 同时把实际用到的条件写进审计（现在审计里那一栏是空的，别当成"没有范围限制"）。
-        String sql = "SELECT doctor_id, doctor_name, dept_code, stat_month, metric_key, metric_value"
-                + " FROM doctor_metric WHERE " + String.join(" AND ", predicates)
-                + " ORDER BY metric_value DESC, doctor_id ASC LIMIT ?";
-        params.add(maxRows + 1);
-
-        return DoctorQueryResult.of(
-                PATH, executor.fetch(new DoctorQuery(sql, params)), maxRows, provenance(args, metric, body));
+        // 当前查询使用演示数据的筛选条件。接入真实数据时，接口服务在此处按可信身份推导科室范围并记录审计。
+        // XML 负责应用可选筛选条件。多取一行即可判断结果是否超过约定的展示上限。
+        var rows = executor.performance(args.month(), metric.metricKey(), args.doctorId(), args.deptCode(), maxRows + 1);
+        return DoctorQueryResult.of(PATH, rows, maxRows, provenance(args, metric, body));
     }
 
     private static Map<String, Object> provenance(Args args, MetricInfo metric, ApiEnvelope<Args> body) {
@@ -99,10 +78,6 @@ public class DoctorPerformanceApi {
         if (value != null) {
             target.put(key, value);
         }
-    }
-
-    private static boolean notBlank(String value) {
-        return value != null && !value.isBlank();
     }
 
     /** 入参 DTO 与字段说明是生成契约的来源。 */

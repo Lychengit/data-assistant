@@ -1,35 +1,32 @@
 package com.djzy.assistant.common.persistence;
 
+import static com.djzy.assistant.common.persistence.mybatis.SqlMapper.params;
+
+import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
+import com.djzy.assistant.common.persistence.mybatis.SqlRow;
 import com.djzy.assistant.common.api.ApiDescriptor;
 import com.djzy.assistant.common.api.ApiKind;
 import com.djzy.assistant.common.api.ApiRegistry;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import javax.sql.DataSource;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 /** {@link ApiRegistry} 的 PG 实现（{@code sys_api}，§4.7 / §20.3）。 */
 public final class JdbcApiRegistry implements ApiRegistry {
 
     private static final String COLUMNS = "id, name, service, http_method, http_path, kind, enabled, endpoint_code";
 
-    private final JdbcTemplate jdbc;
+    private final SqlMapper sqlMapper;
 
     public JdbcApiRegistry(DataSource dataSource) {
-        this(new JdbcTemplate(dataSource));
-    }
-
-    public JdbcApiRegistry(JdbcTemplate jdbc) {
-        this.jdbc = jdbc;
+        this.sqlMapper = new SqlMapper(dataSource, JdbcApiRegistry.class);
     }
 
     @Override
     public Optional<ApiDescriptor> findByCode(String endpointCode) {
         if (endpointCode == null || !endpointCode.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")) return Optional.empty();
-        return jdbc.query("SELECT " + COLUMNS + " FROM sys_api WHERE endpoint_code = ?",
-                (rs, rowNum) -> toDescriptor(rs), endpointCode).stream().findFirst();
+        return sqlMapper.rows("findByCode", params("endpointCode", endpointCode), rs -> toDescriptor(rs)).stream().findFirst();
     }
 
     @Override
@@ -37,12 +34,10 @@ public final class JdbcApiRegistry implements ApiRegistry {
         if (ids == null || ids.isEmpty()) {
             return List.of();
         }
-        String sql = "SELECT " + COLUMNS + " FROM sys_api WHERE id IN ("
-                + String.join(",", java.util.Collections.nCopies(ids.size(), "?")) + ") ORDER BY id";
-        return jdbc.query(sql, (rs, rowNum) -> toDescriptor(rs), new ArrayList<>(ids).toArray());
+        return sqlMapper.rows("findByIds", params("ids", ids), JdbcApiRegistry::toDescriptor);
     }
 
-    private static ApiDescriptor toDescriptor(java.sql.ResultSet rs) throws java.sql.SQLException {
+    private static ApiDescriptor toDescriptor(SqlRow rs) {
         return new ApiDescriptor(
                 rs.getLong("id"),
                 rs.getString("name"),

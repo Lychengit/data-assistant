@@ -1,5 +1,8 @@
 package com.djzy.assistant.management.service;
 
+import static com.djzy.assistant.common.persistence.mybatis.SqlMapper.params;
+
+import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
 import com.djzy.assistant.common.knowledge.KnowledgeUpload;
 import com.djzy.assistant.common.storage.ObjectStorage;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -8,7 +11,7 @@ import java.io.InputStream;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.jdbc.core.JdbcTemplate;
+import javax.sql.DataSource;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -16,16 +19,12 @@ import org.springframework.web.multipart.MultipartFile;
 @Service
 public class KnowledgeDocumentService {
     private static final Logger log = LoggerFactory.getLogger(KnowledgeDocumentService.class);
-    private static final String FILE_COLUMNS = """
-            SELECT id,library_code,file_name,size_bytes,status,deletion_state,version_state,storage_key,parsed_storage_key
-              FROM knowledge_document WHERE id=?
-            """;
-    private final JdbcTemplate jdbc;
+    private final SqlMapper sqlMapper;
     private final ObjectStorage storage;
     private final KnowledgeSourceAccess knowledge;
 
-    public KnowledgeDocumentService(JdbcTemplate jdbc, ObjectStorage storage, KnowledgeSourceAccess knowledge) {
-        this.jdbc = jdbc;
+    public KnowledgeDocumentService(DataSource dataSource, ObjectStorage storage, KnowledgeSourceAccess knowledge) {
+        this.sqlMapper = new SqlMapper(dataSource, KnowledgeDocumentService.class);
         this.storage = storage;
         this.knowledge = knowledge;
     }
@@ -48,6 +47,7 @@ public class KnowledgeDocumentService {
             throw new IllegalArgumentException("请选择知识库和非空文件");
         var upload = new KnowledgeUpload(library, UUID.randomUUID(), replacesDocumentId,
                 KnowledgeUpload.fileName(file.getOriginalFilename()), file.getSize(), user);
+        // 先以新资料编号写入对象存储。此过程不占用旧版本的数据库行锁。
         String key = KnowledgeUpload.storageKey(upload.documentId());
         boolean stored = false;
         try (var stream = file.getInputStream()) {
@@ -59,6 +59,7 @@ public class KnowledgeDocumentService {
         }
 
         try {
+            // 文件落存储后，交给知识库服务登记版本和后续任务。
             return knowledge.register(upload);
         } catch (KnowledgeSourceAccess.RegistrationRejected e) {
             discard(key, upload.documentId());
@@ -67,6 +68,7 @@ public class KnowledgeDocumentService {
         } catch (RuntimeException e) {
             // A lost response says nothing about whether the remote transaction committed.
             try {
+                // 发送失败或回执丢失时按相同资料编号回查。查不到时保留原件，等状态可核实。
                 var registered = knowledge.findRegistration(upload);
                 if (registered != null) return registered;
             } catch (RuntimeException lookupFailure) {
@@ -83,9 +85,9 @@ public class KnowledgeDocumentService {
     }
 
     public SourceFile findById(UUID id) {
-        return jdbc.query(FILE_COLUMNS, (rs, row) -> new SourceFile(rs.getObject("id", UUID.class), rs.getString("library_code"),
+        return sqlMapper.rows("findSourceFile", params("id", id), rs -> new SourceFile(rs.getObject("id", UUID.class), rs.getString("library_code"),
                 rs.getString("file_name"), rs.getLong("size_bytes"), rs.getString("status"), rs.getString("deletion_state"),
-                rs.getString("version_state"), rs.getString("storage_key"), rs.getString("parsed_storage_key")), id)
+                rs.getString("version_state"), rs.getString("storage_key"), rs.getString("parsed_storage_key")))
                 .stream().findFirst().orElse(null);
     }
 

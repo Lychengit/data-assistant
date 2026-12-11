@@ -49,6 +49,7 @@ public final class ServiceRouter {
         return URI.create(base + EndpointCatalogProtocol.CATALOG_PATH);
     }
 
+    // 优先用按服务名配置的地址，否则走服务发现使用的地址模板。接口参数不参与选主机。
     private String baseFor(String service) {
         String name = requireSafe(service, "服务名");
         String base = serviceBaseUrls.getOrDefault(name, baseUrlTemplate.replace("{service}", name));

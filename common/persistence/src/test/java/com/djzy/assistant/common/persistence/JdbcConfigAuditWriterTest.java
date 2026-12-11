@@ -12,15 +12,11 @@ import org.springframework.jdbc.core.JdbcTemplate;
 /** 配置变更审计（§20.7）：记下「谁把哪个配置从什么改成了什么」。 */
 class JdbcConfigAuditWriterTest {
 
-    private static final String H2_INSERT = """
-            INSERT INTO config_audit (who, target, field, before, after, request_id, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """;
 
     @Test
     void recordsBeforeAndAfter() {
         JdbcTemplate jdbc = PersistenceTestSupport.template(PersistenceTestSupport.dataSource());
-        JdbcConfigAuditWriter writer = new JdbcConfigAuditWriter(jdbc, H2_INSERT);
+        JdbcConfigAuditWriter writer = new JdbcConfigAuditWriter(jdbc.getDataSource(), false);
 
         writer.write(new ConfigAuditEntry(
                 "admin",

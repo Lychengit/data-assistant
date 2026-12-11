@@ -13,6 +13,16 @@
   <description>PG / Redis 落地的端口实现：权限读取、审计直写、接口注册表、用户状态、nonce 一次性消费</description>
   <dependencies>
     <dependency>
+      <groupId>org.mybatis</groupId>
+      <artifactId>mybatis-spring</artifactId>
+      <version>3.0.4</version>
+    </dependency>
+    <dependency>
+      <groupId>org.mybatis</groupId>
+      <artifactId>mybatis</artifactId>
+      <version>3.5.17</version>
+    </dependency>
+    <dependency>
       <groupId>com.djzy.assistant</groupId>
       <artifactId>common-platform</artifactId>
     </dependency>

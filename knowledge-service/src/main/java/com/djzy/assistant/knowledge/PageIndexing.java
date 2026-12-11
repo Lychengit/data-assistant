@@ -31,6 +31,7 @@ public class PageIndexing {
         }
     }
 
+    // 带当前资料和任务编号调用 PageIndex，组件确认建成后登记实际索引编号。
     private void process(KnowledgeTasks.Claimed task) {
         Map<String,Object> input;
         try {

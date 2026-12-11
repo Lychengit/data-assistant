@@ -1,11 +1,13 @@
 package com.djzy.assistant.common.persistence;
 
+import static com.djzy.assistant.common.persistence.mybatis.SqlMapper.params;
+
+import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
 import com.djzy.assistant.common.config.ConfigAuditEntry;
 import com.djzy.assistant.common.config.ConfigAuditWriter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.Timestamp;
 import javax.sql.DataSource;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * {@link ConfigAuditWriter} 的 PG 实现（§20.7）：与合规审计同样**同步直写、一条不漏**。
@@ -16,40 +18,32 @@ import org.springframework.jdbc.core.JdbcTemplate;
 public final class JdbcConfigAuditWriter implements ConfigAuditWriter {
 
     /** PostgreSQL 方言（默认）。 */
-    public static final String POSTGRES_INSERT = """
-            INSERT INTO config_audit (who, target, field, before, after, request_id, created_at)
-            VALUES (?, ?, ?, ?::jsonb, ?::jsonb, ?, ?)
-            """;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    private final JdbcTemplate jdbc;
-    private final String insertSql;
+    private final SqlMapper sqlMapper;
+    private final boolean postgres;
 
     public JdbcConfigAuditWriter(DataSource dataSource) {
-        this(new JdbcTemplate(dataSource), POSTGRES_INSERT);
+        this(dataSource, true);
     }
 
-    public JdbcConfigAuditWriter(JdbcTemplate jdbc) {
-        this(jdbc, POSTGRES_INSERT);
-    }
-
-    public JdbcConfigAuditWriter(JdbcTemplate jdbc, String insertSql) {
-        this.jdbc = jdbc;
-        this.insertSql = insertSql;
+    public JdbcConfigAuditWriter(DataSource dataSource, boolean postgres) {
+        this.sqlMapper = new SqlMapper(dataSource, JdbcConfigAuditWriter.class);
+        this.postgres = postgres;
     }
 
     @Override
     public void write(ConfigAuditEntry entry) {
-        jdbc.update(
-                insertSql,
-                entry.who(),
-                entry.target(),
-                entry.field(),
-                json(entry.before()),
-                json(entry.after()),
-                entry.requestId(),
-                Timestamp.from(entry.createdAt()));
+        sqlMapper.write("insertAudit", params(
+                "postgres", postgres,
+                "who", entry.who(),
+                "target", entry.target(),
+                "field", entry.field(),
+                "before", json(entry.before()),
+                "after", json(entry.after()),
+                "requestId", entry.requestId(),
+                "createdAt", Timestamp.from(entry.createdAt())));
     }
 
     private static String json(Object value) {

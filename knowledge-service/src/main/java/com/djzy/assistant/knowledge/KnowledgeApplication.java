@@ -13,6 +13,7 @@ import com.djzy.assistant.common.web.SecurityAuditLog;
 import com.djzy.assistant.common.web.SignatureVerificationFilter;
 import com.djzy.assistant.common.storage.s3.ObjectStorageConfig;
 import java.util.Map;
+import javax.sql.DataSource;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
@@ -21,7 +22,6 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.Ordered;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
@@ -31,8 +31,8 @@ import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandl
 public class KnowledgeApplication {
     public static void main(String[] args) { SpringApplication.run(KnowledgeApplication.class, args); }
 
-    @Bean RegisteredRouteCatalog catalog(RequestMappingHandlerMapping mappings, JdbcTemplate jdbc) {
-        return new RegisteredRouteCatalog(mappings, jdbc, "/knowledge", "knowledge-service");
+    @Bean RegisteredRouteCatalog catalog(RequestMappingHandlerMapping mappings, DataSource dataSource) {
+        return new RegisteredRouteCatalog(mappings, dataSource, "/knowledge", "knowledge-service");
     }
     @Bean NonceStore nonceStore(@Value("${knowledge-service.nonce-store:redis}") String type, StringRedisTemplate redis) {
         if ("redis".equals(type)) return new RedisNonceStore(redis);

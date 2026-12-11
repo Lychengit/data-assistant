@@ -4,11 +4,10 @@ import io.agentscope.core.state.AgentStateStore;
 import io.agentscope.core.state.State;
 import io.agentscope.core.state.VersionedState;
 import io.agentscope.extensions.jdbc.dialect.AbstractJdbcDialect;
-import io.agentscope.extensions.jdbc.dialect.BoundSql;
 import io.agentscope.extensions.jdbc.state.JdbcAgentStateStore;
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.SQLException;
+import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
+import java.util.Map;
+import org.springframework.dao.DataAccessException;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -26,8 +25,7 @@ import javax.sql.DataSource;
  * 表现是：一轮跑完，挂起快照 / 轮次开始标记还留在库里；下次读历史时就会把「早就结束的一轮」
  * 当成「还在跑」或「挂起等确认」。静默失效比报错难查得多，所以必须补上。
  *
- * <p><b>怎么补</b>：方言里本来就有现成的语句 {@code sessionStateDeleteByKey}（框架只是没接上），
- * 所以这里不手写 SQL，直接用方言那条。
+ * <p>按 key 删除由 Mapper XML 执行，使用同一个框架状态表和槽位格式。
  *
  * <p><b>唯一的耦合点</b>：框架表用**槽位号**寻址，槽位号 = {@code <userId>:<sessionId>}，
  * 没有 userId 时用占位名 {@link #ANON_USER}（与框架 {@code JdbcAgentStateStore.ANON_USER} 一致）。
@@ -51,13 +49,11 @@ public final class PlatformAgentStateStore implements AgentStateStore {
     private static final String ANON_USER = "__anon__";
 
     private final AgentStateStore delegate;
-    private final AbstractJdbcDialect dialect;
-    private final DataSource dataSource;
+    private final SqlMapper sqlMapper;
 
-    PlatformAgentStateStore(AgentStateStore delegate, AbstractJdbcDialect dialect, DataSource dataSource) {
+    private PlatformAgentStateStore(AgentStateStore delegate, DataSource dataSource) {
         this.delegate = delegate;
-        this.dialect = dialect;
-        this.dataSource = dataSource;
+        this.sqlMapper = new SqlMapper(dataSource, PlatformAgentStateStore.class);
     }
 
     /**
@@ -72,7 +68,7 @@ public final class PlatformAgentStateStore implements AgentStateStore {
         AbstractJdbcDialect dialect = AbstractJdbcDialect.from(dataSource)
                 .autoCreateTable(false)
                 .build();
-        return new PlatformAgentStateStore(new JdbcAgentStateStore(dataSource, dialect), dialect, dataSource);
+        return new PlatformAgentStateStore(new JdbcAgentStateStore(dataSource, dialect), dataSource);
     }
 
     /**
@@ -84,12 +80,10 @@ public final class PlatformAgentStateStore implements AgentStateStore {
      */
     @Override
     public void delete(String userId, String sessionId, String key) {
-        BoundSql sql = dialect.sessionStateDeleteByKey(slotId(userId, sessionId), key);
-        try (Connection conn = dataSource.getConnection();
-                PreparedStatement stmt = conn.prepareStatement(sql.sql())) {
-            bind(stmt, sql.params());
-            stmt.executeUpdate();
-        } catch (SQLException e) {
+        try {
+            // 同时匹配用户会话槽和状态键，避免删除这段状态时误删完整聊天。
+            sqlMapper.write("deleteStateKey", Map.of("sessionId", slotId(userId, sessionId), "stateKey", key));
+        } catch (DataAccessException e) {
             throw new RuntimeException("按 key 删除会话状态失败：key=" + key, e);
         }
     }
@@ -150,12 +144,6 @@ public final class PlatformAgentStateStore implements AgentStateStore {
             out.append(c);
         }
         return out.toString();
-    }
-
-    private static void bind(PreparedStatement stmt, List<Object> params) throws SQLException {
-        for (int i = 0; i < params.size(); i++) {
-            stmt.setObject(i + 1, params.get(i));
-        }
     }
 
     // ==================== 以下一律委托给框架实现 ====================

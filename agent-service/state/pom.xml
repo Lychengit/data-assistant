@@ -22,6 +22,7 @@
     （agentscope-extensions-jdbc），本模块只认 AgentStateStore 这个接口——所以换存储不动这里。
   -->
   <dependencies>
+    <dependency><groupId>com.djzy.assistant</groupId><artifactId>common-persistence</artifactId></dependency>
     <dependency>
       <groupId>com.djzy.assistant</groupId>
       <artifactId>agent-spi</artifactId>

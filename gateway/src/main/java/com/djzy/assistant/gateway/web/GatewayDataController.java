@@ -93,12 +93,14 @@ public class GatewayDataController {
             audit.deny("ENDPOINT_CODE_INVALID");
             return error(HttpStatus.BAD_REQUEST, UnifiedErrors.NOT_FOUND_OR_FORBIDDEN);
         }
+        // 计划管理只接受交互 Agent 和指定技能，后台凭据无法再次创建或修改计划。
         boolean managePlan = ScheduledTaskCapability.isManagementEndpoint(request.endpointCode());
         if (managePlan && (!Boolean.TRUE.equals(interactiveAgent) || scheduled != null
                 || !ScheduledTaskCapability.SKILL_CODE.equals(request.skillCode()) || isBlank(request.sessionId()))) {
             audit.deny("INTERACTIVE_SKILL_REQUIRED");
             return error(HttpStatus.FORBIDDEN, UnifiedErrors.FORBIDDEN);
         }
+        // 下游路由和确认规则由已授权的接口元数据提供，调用方只选择接口编码。
         InterfaceMetadata metadata;
         try {
             metadata = endpointCatalog.findAccessible(userContext, request.endpointCode());
@@ -122,6 +124,7 @@ public class GatewayDataController {
         }
         ApiDescriptor target = new ApiDescriptor(registered.id(), registered.name(), metadata.service(),
                 metadata.httpMethod(), metadata.httpPath(), registered.kind(), registered.enabled(), metadata.code());
+        // 后台凭据绑定原会话。请求中的会话与领取记录不一致时立即阻断。
         if (scheduled != null && !scheduled.session().equals(request.sessionId())) {
             audit.deny("SCHEDULED_SESSION_MISMATCH");
             return error(HttpStatus.FORBIDDEN, UnifiedErrors.FORBIDDEN);
@@ -187,6 +190,7 @@ public class GatewayDataController {
             verifiedConfirmId = request.confirmId();
         }
 
+        // 转发后台写请求前记录写入已开始。这样失联恢复时能识别未拿到回执的副作用。
         boolean trackedWrite = scheduled != null && descriptor.kind().isWrite();
         if (trackedWrite && !scheduled.beginWrite()) {
             audit.deny("SCHEDULED_WRITE_NOT_AVAILABLE");
@@ -201,10 +205,12 @@ public class GatewayDataController {
         CallerInfo caller = new CallerInfo(userId, requestId, traceId, request.skillCode(), verifiedConfirmId,
                 endpointCode, metadata.metadataVersion(),
                 ScheduledTaskCapability.isManagementEndpoint(endpointCode) ? request.sessionId() : null);
+        // 网关装入可信用户信息和模型提交的业务参数，下游可据此应用本业务的数据范围。
         ApiEnvelope<Map<String, Object>> envelope = new ApiEnvelope<>(caller, request.args());
         boolean uncertain = true;
         try {
             DownstreamResponse response = downstream.send(envelope, descriptor);
+            // 收到 5xx 也可能已发生业务写入，保留待核实状态。
             uncertain = response.status() >= 500;
             if (HttpStatusCode.valueOf(response.status()).is5xxServerError()) {
                 breaker.recordFailure();

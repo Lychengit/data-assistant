@@ -48,6 +48,7 @@ public class ScheduledTaskJob {
     }
 
     @XxlJob("agentScheduledTaskScan")
+    // 先处理过期领取，再把到期计划登记为执行记录，最后领取并启动待执行轮次。
     public void scan() {
         for (var run : tasks.expired()) {
             try { chat.recoverScheduledTurn(run); }

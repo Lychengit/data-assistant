@@ -2,11 +2,13 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.djzy.assistant.gateway.scheduled.ScheduledGatewayMapper">
   <sql id="attempt">id=CAST(#{runId} AS uuid) AND attempt=#{attempt}</sql>
+  <!-- 网关按本次执行编号和尝试序号查身份、原会话与摘要。过期或状态不符时拒绝授权。 -->
   <select id="access" resultType="com.djzy.assistant.gateway.scheduled.ScheduledGatewayMapper$Access">
     SELECT owner_user_id,session_id,proof_hash FROM agent_scheduled_run
     WHERE <include refid="attempt"/> AND expires_at &gt; clock_timestamp()
       AND (state='running' OR (#{preparation} AND state='starting'))
   </select>
+  <!-- 转发前先登记正在写入，替换节点能够识别回执丢失的写请求。 -->
   <update id="beginWrite">
     UPDATE agent_scheduled_run SET write_started=TRUE,write_attempted=TRUE
     WHERE <include refid="attempt"/> AND state='running' AND expires_at &gt; clock_timestamp()

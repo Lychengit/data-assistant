@@ -94,6 +94,7 @@ public class AuthService {
         }
     }
 
+    // 从数据库读取当前角色，再签发访问令牌，并单独登记刷新令牌摘要。
     private AuthResult issue(UserAccount account) {
         List<String> roles = authorizationService.rolesOf(account.userId());
         String accessToken = tokenIssuer.issue(

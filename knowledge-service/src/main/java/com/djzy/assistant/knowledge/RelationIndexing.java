@@ -42,6 +42,7 @@ public class RelationIndexing {
         recoverNext();
     }
 
+    // 先向集合对应的 LightRAG 工作区核对已有状态，确认后复用结果或调用 SDK 恢复。
     private void recoverNext() {
         var row=taskMapper.takeRelationRecoveryCandidate();
         if(row==null) return;
@@ -60,6 +61,7 @@ public class RelationIndexing {
         }
     }
 
+    // 按资料格式准备文本并保留源文件标识，同时让任务编号控制结果写回。
     private void process(KnowledgeTasks.Claimed task) {
         Map<String,Object> input;
         try {

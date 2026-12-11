@@ -23,6 +23,7 @@ public final class SkillAttachmentReader {
         this.storage = storage;
     }
 
+    // 使用调用者凭据向网关换取受授权的附件定位，再到统一对象存储读取内容。
     public Attachment read(String token, String code) {
         if (token == null || token.isBlank() || code == null || !code.matches("skill_[a-f0-9]{32}"))
             throw ApiException.notFound();

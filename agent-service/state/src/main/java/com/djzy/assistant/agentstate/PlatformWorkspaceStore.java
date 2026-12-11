@@ -3,9 +3,9 @@ package com.djzy.assistant.agentstate;
 import io.agentscope.extensions.jdbc.dialect.AbstractJdbcDialect;
 import io.agentscope.extensions.jdbc.store.JdbcStore;
 import io.agentscope.harness.agent.filesystem.remote.store.BaseStore;
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.SQLException;
+import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
+import java.util.Map;
+import org.springframework.dao.DataAccessException;
 import javax.sql.DataSource;
 
 /**
@@ -28,8 +28,7 @@ import javax.sql.DataSource;
  *
  * <p><b>表名的耦合点</b>：框架的表名是固定前缀 {@code agentscope_} + {@code store} → {@code agentscope_store}
  * （由方言的 {@code storeTableName()} 决定，可以被覆盖）。平台不覆盖它，迁移脚本也照着这个名字建表；
- * 这里用方言取值而不是把名字写死，所以框架将来改了默认名，迁移脚本与代码会一起对不上——这是有意为之：
- * 宁可启动失败，也不要「表名悄悄变了、读写落到两张表上」。
+ * 启动时将框架报告的表名与 Mapper XML 的表名进行核对。框架升级改变默认名时，应用会提示核对迁移和 Mapper。
  */
 public final class PlatformWorkspaceStore {
 
@@ -55,11 +54,13 @@ public final class PlatformWorkspaceStore {
      * 前者处理「忘了跑迁移」，后者处理「表在但连不上 / 没权限」——两种情况都不该让运维猜。
      */
     private static void requireTable(DataSource dataSource, String table) {
-        String probe = "SELECT 1 FROM " + table + " WHERE 1 = 0";
-        try (Connection conn = dataSource.getConnection();
-                PreparedStatement stmt = conn.prepareStatement(probe)) {
-            stmt.executeQuery();
-        } catch (SQLException e) {
+        if (!"agentscope_store".equals(table)) {
+            throw new IllegalStateException("AgentScope 工作区表名已变更，请核对数据库迁移与 Mapper");
+        }
+        try {
+            // 空结果也能确认驱动可连接，且当前账号对框架工作区表有读取权限。
+            new SqlMapper(dataSource, PlatformWorkspaceStore.class).list("probeWorkspaceTable", Map.of());
+        } catch (DataAccessException e) {
             throw new IllegalStateException(
                     "工作区共享存储不可用：读不到表 " + table
                             + "。多半是没跑建表脚本（deploy/migrations/V17__workspace_store.sql）；"

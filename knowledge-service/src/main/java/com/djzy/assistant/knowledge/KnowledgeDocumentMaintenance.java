@@ -41,6 +41,7 @@ public class KnowledgeDocumentMaintenance {
     }
 
     @XxlJob("knowledgeDocumentMaintenance")
+    // 先领取待处理的维护任务，再从上一次记录的步骤继续，等外部操作结束后写回进度。
     public void processNext() {
         var task = tasks.claimMaintenance(workerId);
         if (task == null) return;
@@ -113,6 +114,7 @@ public class KnowledgeDocumentMaintenance {
         return found;
     }
 
+    // 先登记即将执行的清理步骤，提交事务后再调用组件，最后凭领取编号记录完成。
     private void step(KnowledgeTasks.Claimed task, String name, Runnable action, IntSupplier recordDone) {
         if (action != null) {
             updates.executeWithoutResult(tx -> {

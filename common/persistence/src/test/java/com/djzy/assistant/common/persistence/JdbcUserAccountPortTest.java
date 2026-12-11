@@ -24,7 +24,7 @@ class JdbcUserAccountPortTest {
                 "INSERT INTO sys_user (id, username, password_hash, display_name, status) VALUES (?, ?, ?, ?, ?)",
                 2L, "gone", hash, "已停用", "disabled");
 
-        JdbcUserAccountPort port = new JdbcUserAccountPort(jdbc);
+        JdbcUserAccountPort port = new JdbcUserAccountPort(jdbc.getDataSource());
 
         UserAccount admin = port.findByUsername("admin").orElseThrow();
         assertEquals("admin", admin.userId());

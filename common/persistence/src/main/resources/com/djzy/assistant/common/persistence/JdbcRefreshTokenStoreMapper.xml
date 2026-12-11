@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.common.persistence.JdbcRefreshTokenStore">
+    <update id="insert">
+        INSERT INTO refresh_token (token_hash, user_id, expires_at)
+        VALUES (#{tokenHash}, #{userId}, #{expiresAt})
+    </update>
+
+    <select id="findUser" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        SELECT user_id
+          FROM refresh_token
+         WHERE token_hash = #{tokenHash} AND revoked_at IS NULL AND expires_at &gt; #{nowTs}
+    </select>
+
+    <update id="consume">
+        UPDATE refresh_token
+           SET revoked_at = #{revokedAt}
+         WHERE token_hash = #{tokenHash} AND revoked_at IS NULL AND expires_at &gt; #{validAfter}
+    </update>
+
+    <update id="revoke">
+        UPDATE refresh_token
+           SET revoked_at = #{revokedAt}
+         WHERE token_hash = #{tokenHash} AND revoked_at IS NULL
+    </update>
+</mapper>

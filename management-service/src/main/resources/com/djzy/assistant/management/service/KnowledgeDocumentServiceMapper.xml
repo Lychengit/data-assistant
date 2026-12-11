@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.management.service.KnowledgeDocumentService">
+    <select id="findSourceFile" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        SELECT id,library_code,file_name,size_bytes,status,deletion_state,version_state,storage_key,parsed_storage_key
+          FROM knowledge_document WHERE id=#{id}
+    </select>
+</mapper>

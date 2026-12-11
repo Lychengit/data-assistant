@@ -12,17 +12,12 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 class JdbcPermissionAuditWriterTest {
 
-    private static final String H2_INSERT = """
-            INSERT INTO permission_audit
-                (trace_id, user_id, role_ids, tool_name, decision, reason, scope_snapshot, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """;
 
     @Test
     void writesEveryDecisionSynchronously() {
         javax.sql.DataSource dataSource = PersistenceTestSupport.dataSource();
         JdbcTemplate jdbc = PersistenceTestSupport.template(dataSource);
-        JdbcPermissionAuditWriter writer = new JdbcPermissionAuditWriter(jdbc, H2_INSERT);
+        JdbcPermissionAuditWriter writer = new JdbcPermissionAuditWriter(jdbc.getDataSource(), false);
 
         writer.write(new PermissionAuditEntry(
                 "req-1",

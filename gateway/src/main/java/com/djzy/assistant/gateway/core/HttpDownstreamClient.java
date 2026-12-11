@@ -59,6 +59,7 @@ public final class HttpDownstreamClient implements DownstreamClient {
     }
 
     @Override
+    // 使用网关核验过的目标和签名信封转发。重试规则以登记的接口读写属性为准。
     public DownstreamResponse send(ApiEnvelope<Map<String, Object>> envelope, ApiDescriptor descriptor) {
         String body = InternalCallCodec.toJson(envelope);
         boolean write = descriptor.kind().isWrite();

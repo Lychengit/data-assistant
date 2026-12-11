@@ -86,6 +86,7 @@ def library_directory(library):
     return Path(STORE) / ("kb_" + library.encode("utf-8").hex())
 
 
+# 只将当前知识库的本地索引目录和本次模型配置交给 PageIndex 客户端。
 def client_for(library, cfg):
     model = cfg["name"] if cfg["name"].startswith("openai/") else "openai/" + cfg["name"]
     backend = {"api_key": cfg["api_key"], "api_base": cfg["base_url"]}
@@ -121,6 +122,7 @@ def index_task_id(body):
     return value
 
 
+# 从 SDK 目录按资料 ID 和可选任务编号找回完整索引；优先复用指定索引号，找不到时再从匹配项中选择。
 def completed_index(client, document_id, task_id=None, preferred=None):
     matches = []
     for entry in documents(client):
@@ -217,9 +219,11 @@ async def index(request: Request):
         task_id = index_task_id(body)
         async with app.state.lock:
             client = client_for(library, cfg)
+            # 先找本次资料已完成的索引，已经建成且回执丢失时可直接复用。
             old = await asyncio.to_thread(completed_index, client, document_id, task_id)
             if old:
                 return {"status": "indexed", "indexId": old}
+            # 通过签名的 Java 来源接口流式下载原资料或标准化产物，临时文件仅供本次建索引。
             path = "/internal/page-source"
             payload = json.dumps({"library": library, "documentId": document_id}, separators=(",", ":")).encode()
             with tempfile.TemporaryDirectory(prefix="pageindex-") as tmp:
@@ -239,6 +243,7 @@ async def index(request: Request):
                 metadata = {"document_id": document_id, "source_format": source_format}
                 if task_id is not None:
                     metadata["index_task_id"] = task_id
+                # PDF 走 SDK 直接导入，XMind 和 Markdown 生成树后写入同库目录。
                 if source_format == "pdf":
                     try:
                         result = await asyncio.to_thread(client.submit_document, str(source), metadata=metadata)
@@ -381,6 +386,7 @@ async def completed_indexes(request: Request):
 
 
 @app.post("/internal/search")
+# 检索按库定位资料；解析 PageIndex 工具记录后，把组件判断和实际读取的证据传给 Java。
 async def search(request: Request):
     raw = await request.body()
     if not await authorized(request, raw):

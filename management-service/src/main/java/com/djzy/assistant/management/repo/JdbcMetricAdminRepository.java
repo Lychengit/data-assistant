@@ -1,5 +1,9 @@
 package com.djzy.assistant.management.repo;
 
+import static com.djzy.assistant.common.persistence.mybatis.SqlMapper.params;
+
+import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
+import com.djzy.assistant.common.persistence.mybatis.SqlRow;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
@@ -8,7 +12,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import javax.sql.DataSource;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * {@link MetricAdminRepository} 的 PG 实现。
@@ -22,48 +25,21 @@ public final class JdbcMetricAdminRepository implements MetricAdminRepository {
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
     private static final TypeReference<List<String>> LIST_TYPE = new TypeReference<>() {};
 
-    private static final String COLUMNS = """
-            metric_key, domain, name, aliases, definition, formula, time_basis,
-            unit, scale, rounding, derived_of, timezone, basis, enabled
-            """;
-
-    private static final String LIST = "SELECT " + COLUMNS + " FROM metric_dictionary ORDER BY metric_key";
-
-    private static final String FIND = "SELECT " + COLUMNS + " FROM metric_dictionary WHERE metric_key = ?";
-
-    private final JdbcTemplate jdbc;
-    private final String updateSql;
-    private final String insertSql;
-    private final String enableSql;
-    private final String deleteSql;
+    private final SqlMapper sqlMapper;
+    private final boolean jsonbCast;
 
     public JdbcMetricAdminRepository(DataSource dataSource) {
-        this(new JdbcTemplate(dataSource), true);
+        this(dataSource, true);
     }
 
-    public JdbcMetricAdminRepository(JdbcTemplate jdbc, boolean jsonbCast) {
-        this.jdbc = jdbc;
-        String cast = jsonbCast ? "::jsonb" : "";
-        this.updateSql = """
-                UPDATE metric_dictionary
-                   SET domain = ?, name = ?, aliases = ?%s, definition = ?, formula = ?, time_basis = ?,
-                       unit = ?, scale = ?, rounding = ?, derived_of = ?%s, timezone = ?, basis = ?,
-                       enabled = ?, updated_at = now()
-                 WHERE metric_key = ?
-                """.formatted(cast, cast);
-        this.insertSql = """
-                INSERT INTO metric_dictionary
-                    (metric_key, domain, name, aliases, definition, formula, time_basis,
-                     unit, scale, rounding, derived_of, timezone, basis, enabled)
-                VALUES (?, ?, ?, ?%s, ?, ?, ?, ?, ?, ?, ?%s, ?, ?, ?)
-                """.formatted(cast, cast);
-        this.enableSql = "UPDATE metric_dictionary SET enabled = ?, updated_at = now() WHERE metric_key = ?";
-        this.deleteSql = "DELETE FROM metric_dictionary WHERE metric_key = ?";
+    public JdbcMetricAdminRepository(DataSource dataSource, boolean jsonbCast) {
+        this.sqlMapper = new SqlMapper(dataSource, JdbcMetricAdminRepository.class);
+        this.jsonbCast = jsonbCast;
     }
 
     @Override
     public List<MetricDefinitionView> list() {
-        return jdbc.query(LIST, (rs, rowNum) -> toView(rs));
+        return sqlMapper.rows("list", params(), rs -> toView(rs));
     }
 
     @Override
@@ -71,60 +47,60 @@ public final class JdbcMetricAdminRepository implements MetricAdminRepository {
         if (metricKey == null || metricKey.isBlank()) {
             return Optional.empty();
         }
-        return jdbc.query(FIND, (rs, rowNum) -> toView(rs), metricKey).stream().findFirst();
+        return sqlMapper.rows("find", params("metricKey", metricKey), rs -> toView(rs)).stream().findFirst();
     }
 
     @Override
     public void upsert(MetricDefinitionView metric) {
-        int updated = jdbc.update(
-                updateSql,
-                metric.domain(),
-                metric.name(),
-                json(metric.aliases()),
-                metric.definition(),
-                metric.formula(),
-                metric.timeBasis(),
-                metric.unit(),
-                metric.scale(),
-                metric.rounding(),
-                json(metric.derivedOf()),
-                metric.timezone(),
-                metric.basis(),
-                metric.enabled(),
-                metric.metricKey());
+        int updated = sqlMapper.write("update", params(
+                "jsonbCast", jsonbCast,
+                "domain", metric.domain(),
+                "name", metric.name(),
+                "aliases", json(metric.aliases()),
+                "definition", metric.definition(),
+                "formula", metric.formula(),
+                "timeBasis", metric.timeBasis(),
+                "unit", metric.unit(),
+                "scale", metric.scale(),
+                "rounding", metric.rounding(),
+                "derivedOf", json(metric.derivedOf()),
+                "timezone", metric.timezone(),
+                "basis", metric.basis(),
+                "enabled", metric.enabled(),
+                "metricKey", metric.metricKey()));
         if (updated == 0) {
-            jdbc.update(
-                    insertSql,
-                    metric.metricKey(),
-                    metric.domain(),
-                    metric.name(),
-                    json(metric.aliases()),
-                    metric.definition(),
-                    metric.formula(),
-                    metric.timeBasis(),
-                    metric.unit(),
-                    metric.scale(),
-                    metric.rounding(),
-                    json(metric.derivedOf()),
-                    metric.timezone(),
-                    metric.basis(),
-                    metric.enabled());
+            sqlMapper.write("insert", params(
+                    "jsonbCast", jsonbCast,
+                    "metricKey", metric.metricKey(),
+                    "domain", metric.domain(),
+                    "name", metric.name(),
+                    "aliases", json(metric.aliases()),
+                    "definition", metric.definition(),
+                    "formula", metric.formula(),
+                    "timeBasis", metric.timeBasis(),
+                    "unit", metric.unit(),
+                    "scale", metric.scale(),
+                    "rounding", metric.rounding(),
+                    "derivedOf", json(metric.derivedOf()),
+                    "timezone", metric.timezone(),
+                    "basis", metric.basis(),
+                    "enabled", metric.enabled()));
         }
     }
 
     @Override
     public boolean setEnabled(String metricKey, boolean enabled) {
-        return jdbc.update(enableSql, enabled, metricKey) > 0;
+        return sqlMapper.write("enable", params("enabled", enabled, "metricKey", metricKey)) > 0;
     }
 
     @Override
     public boolean delete(String metricKey) {
-        return jdbc.update(deleteSql, metricKey) > 0;
+        return sqlMapper.write("delete", params("metricKey", metricKey)) > 0;
     }
 
     @Override
     public List<Map<String, Object>> listUnitConversions() {
-        return jdbc.query("SELECT from_unit, to_unit, factor FROM unit_convert ORDER BY from_unit, to_unit", (rs, rowNum) -> {
+        return sqlMapper.rows("listUnitConversions", params(), rs -> {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("fromUnit", rs.getString("from_unit"));
             row.put("toUnit", rs.getString("to_unit"));
@@ -136,18 +112,13 @@ public final class JdbcMetricAdminRepository implements MetricAdminRepository {
     @Override
     public void upsertUnitConversion(String fromUnit, String toUnit, BigDecimal factor) {
         // 先 UPDATE 再 INSERT：不依赖各库的 upsert 方言（PG 的 ON CONFLICT / H2 的 MERGE 写法不同）
-        int updated = jdbc.update(
-                "UPDATE unit_convert SET factor = ? WHERE from_unit = ? AND to_unit = ?", factor, fromUnit, toUnit);
+        int updated = sqlMapper.write("updateUnitConversion", params("factor", factor, "fromUnit", fromUnit, "toUnit", toUnit));
         if (updated == 0) {
-            jdbc.update(
-                    "INSERT INTO unit_convert (from_unit, to_unit, factor) VALUES (?, ?, ?)",
-                    fromUnit,
-                    toUnit,
-                    factor);
+            sqlMapper.write("insertUnitConversion", params("fromUnit", fromUnit, "toUnit", toUnit, "factor", factor));
         }
     }
 
-    private static MetricDefinitionView toView(java.sql.ResultSet rs) throws java.sql.SQLException {
+    private static MetricDefinitionView toView(SqlRow rs) {
         return new MetricDefinitionView(
                 rs.getString("metric_key"),
                 rs.getString("domain"),

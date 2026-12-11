@@ -179,6 +179,7 @@ final class PlatformToolAdapter extends ToolBase {
             // 用户拿到一个打不开的链接，比直接失败更难查（2026-09-27 实测的坏文件就是这个味道）。
             return Mono.just(errorBlock(toolUse, artifactFailure.get()));
         }
+        // 绑定框架上下文给出的身份和轮次，再调用平台工具适配器。
         ToolInvocationRequest invocation = new ToolInvocationRequest(
                 spec.name(),
                 input,
@@ -245,6 +246,7 @@ final class PlatformToolAdapter extends ToolBase {
     private static ToolResultBlock toBlock(ToolUseBlock toolUse, ToolInvocationResult result) {
         String content = result.content();
         String text = content == null || content.isBlank() ? "工具暂不可用，请稍后重试" : content;
+        // 把平台拒绝、超时与执行失败转成框架可识别的工具状态，模型能据此区分结果。
         ToolResultState state = switch (result.status()) {
             case DENIED -> ToolResultState.DENIED;
             case ERROR, TIMEOUT -> ToolResultState.ERROR;

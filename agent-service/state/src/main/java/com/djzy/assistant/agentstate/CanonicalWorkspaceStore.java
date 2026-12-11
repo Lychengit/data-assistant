@@ -40,6 +40,7 @@ public final class CanonicalWorkspaceStore implements BaseStore {
         if (found.item() != null) delegate.delete(namespace, found.key());
     }
 
+    // 把旧键和归一化后新键放在同一用户命名空间里核对，兼容历史数据并避免猜测冲突结果。
     private Located locate(List<String> namespace, String key) {
         if (key == null || key.isBlank() || key.equals("/")) throw new IllegalArgumentException("工作区文件路径无效");
         String relative = key.startsWith("/") ? key.substring(1) : key;

@@ -1,10 +1,11 @@
 package com.djzy.assistant.common.persistence;
 
+import static com.djzy.assistant.common.persistence.mybatis.SqlMapper.params;
+
+import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
 import com.djzy.assistant.common.permission.PermissionRepository;
-import java.util.Collections;
 import java.util.List;
 import javax.sql.DataSource;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * {@link PermissionRepository} 的 PG 实现（零缓存直查，§0.3-4）。
@@ -17,51 +18,10 @@ import org.springframework.jdbc.core.JdbcTemplate;
  */
 public final class JdbcPermissionRepository implements PermissionRepository {
 
-    private static final String ROLES_OF_USER = """
-            SELECT r.role_code
-              FROM sys_user_role ur
-              JOIN sys_user u ON u.id = ur.user_id
-              JOIN sys_role r ON r.id = ur.role_id
-             WHERE u.username = ?
-             ORDER BY r.role_code
-            """;
-
-    private static final String SKILLS_OF_ROLES_PREFIX = """
-            SELECT DISTINCT s.skill_code
-              FROM role_skill rs
-              JOIN sys_role r ON r.id = rs.role_id
-              JOIN sys_skill s ON s.id = rs.skill_id
-             WHERE rs.can_view = TRUE AND s.status = 'active'
-               AND EXISTS (SELECT 1 FROM skill_definition_published p WHERE p.skill_code = s.skill_code)
-               AND r.role_code IN (
-            """;
-
-    private static final String APPROVED_APIS_OF_SKILL = """
-            SELECT DISTINCT a.id
-              FROM skill_api sa
-              JOIN sys_skill s ON s.id = sa.skill_id
-              JOIN sys_api a ON a.id = sa.api_id
-             WHERE s.skill_code = ? AND s.status = 'active' AND sa.approved = TRUE AND a.enabled = TRUE
-               AND EXISTS (SELECT 1 FROM skill_definition_published p WHERE p.skill_code = s.skill_code)
-             ORDER BY a.id
-            """;
-
-    private static final String DIRECT_APIS_OF_ROLES_PREFIX = """
-            SELECT DISTINCT a.id
-              FROM role_api ra
-              JOIN sys_role r ON r.id = ra.role_id
-              JOIN sys_api a ON a.id = ra.api_id
-             WHERE a.enabled = TRUE AND r.role_code IN (
-            """;
-
-    private final JdbcTemplate jdbc;
+    private final SqlMapper sqlMapper;
 
     public JdbcPermissionRepository(DataSource dataSource) {
-        this(new JdbcTemplate(dataSource));
-    }
-
-    public JdbcPermissionRepository(JdbcTemplate jdbc) {
-        this.jdbc = jdbc;
+        this.sqlMapper = new SqlMapper(dataSource, JdbcPermissionRepository.class);
     }
 
     @Override
@@ -69,7 +29,7 @@ public final class JdbcPermissionRepository implements PermissionRepository {
         if (isBlank(userId)) {
             return List.of();
         }
-        return jdbc.queryForList(ROLES_OF_USER, String.class, userId);
+        return sqlMapper.<String>list("rolesOfUser", params("userId", userId));
     }
 
     @Override
@@ -77,8 +37,7 @@ public final class JdbcPermissionRepository implements PermissionRepository {
         if (isEmpty(roleIds)) {
             return List.of();
         }
-        String sql = SKILLS_OF_ROLES_PREFIX + placeholders(roleIds.size()) + ") ORDER BY s.skill_code";
-        return jdbc.queryForList(sql, String.class, roleIds.toArray());
+        return sqlMapper.list("skillsOfRoles", params("roleIds", roleIds));
     }
 
     @Override
@@ -86,7 +45,7 @@ public final class JdbcPermissionRepository implements PermissionRepository {
         if (isBlank(skillCode)) {
             return List.of();
         }
-        return jdbc.queryForList(APPROVED_APIS_OF_SKILL, Long.class, skillCode);
+        return sqlMapper.<Long>list("approvedApisOfSkill", params("skillCode", skillCode));
     }
 
     @Override
@@ -94,12 +53,7 @@ public final class JdbcPermissionRepository implements PermissionRepository {
         if (isEmpty(roleIds)) {
             return List.of();
         }
-        String sql = DIRECT_APIS_OF_ROLES_PREFIX + placeholders(roleIds.size()) + ") ORDER BY a.id";
-        return jdbc.queryForList(sql, Long.class, roleIds.toArray());
-    }
-
-    static String placeholders(int count) {
-        return String.join(",", Collections.nCopies(count, "?"));
+        return sqlMapper.list("directApisOfRoles", params("roleIds", roleIds));
     }
 
     private static boolean isEmpty(List<String> values) {

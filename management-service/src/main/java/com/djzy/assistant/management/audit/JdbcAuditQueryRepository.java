@@ -1,5 +1,8 @@
 package com.djzy.assistant.management.audit;
 
+import static com.djzy.assistant.common.persistence.mybatis.SqlMapper.params;
+
+import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
 import com.djzy.assistant.common.api.ApiRoute;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.Timestamp;
@@ -10,7 +13,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import javax.sql.DataSource;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * 审计查询的 JDBC 实现（**只读连接**，§18.4.6 / §20.4）。
@@ -26,53 +28,23 @@ public final class JdbcAuditQueryRepository implements AuditQueryRepository {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    private static final String DATA_ACCESS_COLUMNS = """
-            id, request_id, trace_id, caller_key_id, user_id, service, http_method, http_path, skill_code,
-            scope_snapshot, outcome, reason, row_count, truncated, created_at
-            """;
-
-    private static final String DATA_ACCESS = "SELECT " + DATA_ACCESS_COLUMNS + " FROM data_access_audit WHERE created_at >= ? AND created_at < ?";
-
-    private static final String PERMISSION_COLUMNS = """
-            id, trace_id, user_id, role_ids, tool_name, decision, reason, scope_snapshot, created_at
-            """;
-
-    private static final String PERMISSION = "SELECT " + PERMISSION_COLUMNS + " FROM permission_audit WHERE created_at >= ? AND created_at < ?";
-
-    private static final String CONFIG_COLUMNS = "id, who, target, field, before, after, request_id, created_at";
-
-    private static final String CONFIG = "SELECT " + CONFIG_COLUMNS + " FROM config_audit WHERE created_at >= ? AND created_at < ?";
-
-    private static final String AUDIT_READ = """
-            SELECT id, who, action, params, outcome, row_count, reason, created_at
-              FROM audit_read_audit
-             WHERE created_at >= ? AND created_at < ?
-            """;
-
-    private static final String TAIL = " ORDER BY created_at DESC, id DESC LIMIT ?";
-
-    private final JdbcTemplate jdbc;
+    private final SqlMapper sqlMapper;
 
     public JdbcAuditQueryRepository(DataSource dataSource) {
-        this(new JdbcTemplate(dataSource));
-    }
-
-    public JdbcAuditQueryRepository(JdbcTemplate jdbc) {
-        this.jdbc = Objects.requireNonNull(jdbc, "jdbc");
+        this.sqlMapper = new SqlMapper(dataSource, JdbcAuditQueryRepository.class);
     }
 
     @Override
     public List<Map<String, Object>> dataAccess(
             AuditWindow window, String requestId, String userId, String httpPath, String outcome) {
-        StringBuilder sql = new StringBuilder(DATA_ACCESS);
-        List<Object> args = new ArrayList<>(List.of(start(window), end(window)));
-        addEquals(sql, args, "request_id", requestId);
-        addEquals(sql, args, "user_id", userId);
-        addEquals(sql, args, "http_path", httpPath);
-        addEquals(sql, args, "outcome", outcome == null ? null : outcome.trim().toUpperCase(java.util.Locale.ROOT));
-        sql.append(TAIL);
-        args.add(window.limit());
-        return jdbc.query(sql.toString(), (rs, rowNum) -> {
+        return sqlMapper.rows("dataAccess", params(
+                "limit", window.limit(),
+                "start", start(window),
+                "end", end(window),
+                "requestId", normalizedFilter(requestId, false),
+                "userId", normalizedFilter(userId, false),
+                "httpPath", normalizedFilter(httpPath, false),
+                "outcome", normalizedFilter(outcome, true)), rs -> {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("id", rs.getLong("id"));
             row.put("requestId", rs.getString("request_id"));
@@ -90,19 +62,18 @@ public final class JdbcAuditQueryRepository implements AuditQueryRepository {
             row.put("truncated", rs.getBoolean("truncated"));
             row.put("createdAt", instant(rs.getTimestamp("created_at")));
             return row;
-        }, args.toArray());
+        });
     }
 
     @Override
     public List<Map<String, Object>> permissionAudits(AuditWindow window, String traceId, String userId, String decision) {
-        StringBuilder sql = new StringBuilder(PERMISSION);
-        List<Object> args = new ArrayList<>(List.of(start(window), end(window)));
-        addEquals(sql, args, "trace_id", traceId);
-        addEquals(sql, args, "user_id", userId);
-        addEquals(sql, args, "decision", decision == null ? null : decision.trim().toUpperCase(java.util.Locale.ROOT));
-        sql.append(TAIL);
-        args.add(window.limit());
-        return jdbc.query(sql.toString(), (rs, rowNum) -> {
+        return sqlMapper.rows("permissionAudits", params(
+                "limit", window.limit(),
+                "start", start(window),
+                "end", end(window),
+                "traceId", normalizedFilter(traceId, false),
+                "userId", normalizedFilter(userId, false),
+                "decision", normalizedFilter(decision, true)), rs -> {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("id", rs.getLong("id"));
             row.put("traceId", rs.getString("trace_id"));
@@ -114,18 +85,17 @@ public final class JdbcAuditQueryRepository implements AuditQueryRepository {
             row.put("scope", json(rs.getString("scope_snapshot")));
             row.put("createdAt", instant(rs.getTimestamp("created_at")));
             return row;
-        }, args.toArray());
+        });
     }
 
     @Override
     public List<Map<String, Object>> configAudits(AuditWindow window, String target, String who) {
-        StringBuilder sql = new StringBuilder(CONFIG);
-        List<Object> args = new ArrayList<>(List.of(start(window), end(window)));
-        addEquals(sql, args, "target", target);
-        addEquals(sql, args, "who", who);
-        sql.append(TAIL);
-        args.add(window.limit());
-        return jdbc.query(sql.toString(), (rs, rowNum) -> {
+        return sqlMapper.rows("configAudits", params(
+                "limit", window.limit(),
+                "start", start(window),
+                "end", end(window),
+                "target", normalizedFilter(target, false),
+                "who", normalizedFilter(who, false)), rs -> {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("id", rs.getLong("id"));
             row.put("who", rs.getString("who"));
@@ -136,17 +106,16 @@ public final class JdbcAuditQueryRepository implements AuditQueryRepository {
             row.put("requestId", rs.getString("request_id"));
             row.put("createdAt", instant(rs.getTimestamp("created_at")));
             return row;
-        }, args.toArray());
+        });
     }
 
     @Override
     public List<Map<String, Object>> auditReads(AuditWindow window, String who) {
-        StringBuilder sql = new StringBuilder(AUDIT_READ);
-        List<Object> args = new ArrayList<>(List.of(start(window), end(window)));
-        addEquals(sql, args, "who", who);
-        sql.append(TAIL);
-        args.add(window.limit());
-        return jdbc.query(sql.toString(), (rs, rowNum) -> {
+        return sqlMapper.rows("auditReads", params(
+                "limit", window.limit(),
+                "start", start(window),
+                "end", end(window),
+                "who", normalizedFilter(who, false)), rs -> {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("id", rs.getLong("id"));
             row.put("who", rs.getString("who"));
@@ -157,7 +126,7 @@ public final class JdbcAuditQueryRepository implements AuditQueryRepository {
             row.put("reason", rs.getString("reason"));
             row.put("createdAt", instant(rs.getTimestamp("created_at")));
             return row;
-        }, args.toArray());
+        });
     }
 
     @Override
@@ -210,15 +179,7 @@ public final class JdbcAuditQueryRepository implements AuditQueryRepository {
     }
 
     private List<Map<String, Object>> toolCalls(String traceId, AuditWindow window) {
-        return jdbc.query(
-                """
-                SELECT id, trace_id, turn_id, tool_name, args, result_size, status, error, latency_ms, created_at
-                  FROM tool_call
-                 WHERE trace_id = ? AND created_at >= ? AND created_at < ?
-                 ORDER BY created_at, id
-                 LIMIT ?
-                """,
-                (rs, rowNum) -> {
+        return sqlMapper.rows("toolCalls", params("traceId", traceId, "start", start(window), "end", end(window), "limit", window.limit()), rs -> {
                     Map<String, Object> row = new LinkedHashMap<>();
                     row.put("id", rs.getLong("id"));
                     row.put("turnId", rs.getString("turn_id"));
@@ -230,24 +191,11 @@ public final class JdbcAuditQueryRepository implements AuditQueryRepository {
                     row.put("latencyMs", rs.getObject("latency_ms"));
                     row.put("createdAt", instant(rs.getTimestamp("created_at")));
                     return row;
-                },
-                traceId,
-                start(window),
-                end(window),
-                window.limit());
+                });
     }
 
     private List<Map<String, Object>> llmCalls(String traceId, AuditWindow window) {
-        return jdbc.query(
-                """
-                SELECT id, turn_id, model, prompt_hash, prompt_preview, response_preview,
-                       tokens_in, tokens_out, cost, latency_ms, status, created_at
-                  FROM llm_call
-                 WHERE trace_id = ? AND created_at >= ? AND created_at < ?
-                 ORDER BY created_at, id
-                 LIMIT ?
-                """,
-                (rs, rowNum) -> {
+        return sqlMapper.rows("llmCalls", params("traceId", traceId, "start", start(window), "end", end(window), "limit", window.limit()), rs -> {
                     Map<String, Object> row = new LinkedHashMap<>();
                     row.put("id", rs.getLong("id"));
                     row.put("turnId", rs.getString("turn_id"));
@@ -262,23 +210,11 @@ public final class JdbcAuditQueryRepository implements AuditQueryRepository {
                     row.put("status", rs.getString("status"));
                     row.put("createdAt", instant(rs.getTimestamp("created_at")));
                     return row;
-                },
-                traceId,
-                start(window),
-                end(window),
-                window.limit());
+                });
     }
 
     private List<Map<String, Object>> steps(String traceId, AuditWindow window) {
-        return jdbc.query(
-                """
-                SELECT id, turn_id, seq, type, content, tool_name, tool_args, tool_result, created_at
-                  FROM agent_step
-                 WHERE trace_id = ? AND created_at >= ? AND created_at < ?
-                 ORDER BY seq, id
-                 LIMIT ?
-                """,
-                (rs, rowNum) -> {
+        return sqlMapper.rows("steps", params("traceId", traceId, "start", start(window), "end", end(window), "limit", window.limit()), rs -> {
                     Map<String, Object> row = new LinkedHashMap<>();
                     row.put("id", rs.getLong("id"));
                     row.put("turnId", rs.getString("turn_id"));
@@ -290,24 +226,11 @@ public final class JdbcAuditQueryRepository implements AuditQueryRepository {
                     row.put("toolResult", json(rs.getString("tool_result")));
                     row.put("createdAt", instant(rs.getTimestamp("created_at")));
                     return row;
-                },
-                traceId,
-                start(window),
-                end(window),
-                window.limit());
+                });
     }
 
     private List<Map<String, Object>> turns(String traceId, AuditWindow window) {
-        return jdbc.query(
-                """
-                SELECT id, session_id, turn_id, user_input, final_answer, figures_json, expressions_json,
-                       ledger_json, verify_result, latency_ms, created_at
-                  FROM conversation_turn
-                 WHERE trace_id = ? AND created_at >= ? AND created_at < ?
-                 ORDER BY created_at, id
-                 LIMIT ?
-                """,
-                (rs, rowNum) -> {
+        return sqlMapper.rows("turns", params("traceId", traceId, "start", start(window), "end", end(window), "limit", window.limit()), rs -> {
                     Map<String, Object> row = new LinkedHashMap<>();
                     row.put("id", rs.getLong("id"));
                     row.put("sessionId", rs.getString("session_id"));
@@ -321,51 +244,47 @@ public final class JdbcAuditQueryRepository implements AuditQueryRepository {
                     row.put("latencyMs", rs.getObject("latency_ms"));
                     row.put("createdAt", instant(rs.getTimestamp("created_at")));
                     return row;
-                },
-                traceId,
-                start(window),
-                end(window),
-                window.limit());
+                });
     }
 
     @Override
     public Map<String, Object> overview(AuditWindow window) {
         Map<String, Object> overview = new LinkedHashMap<>();
         Map<String, Object> dataAccess = new LinkedHashMap<>();
-        dataAccess.put("total", count("SELECT count(*) FROM data_access_audit WHERE created_at >= ? AND created_at < ?", window));
-        dataAccess.put("allowed", count("SELECT count(*) FROM data_access_audit WHERE created_at >= ? AND created_at < ? AND outcome = 'ALLOW'", window));
-        dataAccess.put("denied", count("SELECT count(*) FROM data_access_audit WHERE created_at >= ? AND created_at < ? AND outcome = 'DENY'", window));
-        dataAccess.put("errors", count("SELECT count(*) FROM data_access_audit WHERE created_at >= ? AND created_at < ? AND outcome = 'ERROR'", window));
-        dataAccess.put("truncated", count("SELECT count(*) FROM data_access_audit WHERE created_at >= ? AND created_at < ? AND truncated = TRUE", window));
+        dataAccess.put("total", count("countDataAccess", window));
+        dataAccess.put("allowed", count("countAllowedDataAccess", window));
+        dataAccess.put("denied", count("countDeniedDataAccess", window));
+        dataAccess.put("errors", count("countErroredDataAccess", window));
+        dataAccess.put("truncated", count("countTruncatedDataAccess", window));
         overview.put("dataAccess", dataAccess);
 
         Map<String, Object> permission = new LinkedHashMap<>();
-        permission.put("total", count("SELECT count(*) FROM permission_audit WHERE created_at >= ? AND created_at < ?", window));
-        permission.put("denied", count("SELECT count(*) FROM permission_audit WHERE created_at >= ? AND created_at < ? AND decision = 'DENY'", window));
+        permission.put("total", count("countPermissions", window));
+        permission.put("denied", count("countDeniedPermissions", window));
         // 拦截数 = 判定拒绝 + 数据访问被拒（§18.4.6 M6）
         overview.put("permission", permission);
         overview.put("blocked", (Long) permission.get("denied") + (Long) dataAccess.get("denied"));
 
         Map<String, Object> llm = new LinkedHashMap<>();
-        llm.put("calls", count("SELECT count(*) FROM llm_call WHERE created_at >= ? AND created_at < ?", window));
-        llm.put("failed", count("SELECT count(*) FROM llm_call WHERE created_at >= ? AND created_at < ? AND status IS NOT NULL AND status <> 'ok'", window));
-        llm.put("tokensIn", decimal("SELECT coalesce(sum(tokens_in), 0) FROM llm_call WHERE created_at >= ? AND created_at < ?", window));
-        llm.put("tokensOut", decimal("SELECT coalesce(sum(tokens_out), 0) FROM llm_call WHERE created_at >= ? AND created_at < ?", window));
-        llm.put("cost", decimal("SELECT coalesce(sum(cost), 0) FROM llm_call WHERE created_at >= ? AND created_at < ?", window));
-        List<Long> latencies = latencies("SELECT latency_ms FROM llm_call WHERE created_at >= ? AND created_at < ? AND latency_ms IS NOT NULL", window);
+        llm.put("calls", count("countLlmCalls", window));
+        llm.put("failed", count("countFailedLlmCalls", window));
+        llm.put("tokensIn", decimal("sumPromptTokens", window));
+        llm.put("tokensOut", decimal("sumCompletionTokens", window));
+        llm.put("cost", decimal("sumLlmCost", window));
+        List<Long> latencies = latencies("llmLatencies", window);
         llm.put("latencyP50Ms", percentile(latencies, 50));
         llm.put("latencyP95Ms", percentile(latencies, 95));
         overview.put("llm", llm);
 
         Map<String, Object> tools = new LinkedHashMap<>();
-        tools.put("calls", count("SELECT count(*) FROM tool_call WHERE created_at >= ? AND created_at < ?", window));
-        tools.put("failed", count("SELECT count(*) FROM tool_call WHERE created_at >= ? AND created_at < ? AND status IS NOT NULL AND status <> 'ok'", window));
-        tools.put("ifaceCalls", count("SELECT count(*) FROM tool_call WHERE created_at >= ? AND created_at < ? AND tool_name LIKE 'iface\\_%'", window));
+        tools.put("calls", count("countToolCalls", window));
+        tools.put("failed", count("countFailedToolCalls", window));
+        tools.put("ifaceCalls", count("countInterfaceToolCalls", window));
         overview.put("toolCalls", tools);
 
         Map<String, Object> configs = new LinkedHashMap<>();
-        configs.put("changes", count("SELECT count(*) FROM config_audit WHERE created_at >= ? AND created_at < ?", window));
-        configs.put("auditReads", count("SELECT count(*) FROM audit_read_audit WHERE created_at >= ? AND created_at < ?", window));
+        configs.put("changes", count("countConfigChanges", window));
+        configs.put("auditReads", count("countAuditReads", window));
         overview.put("config", configs);
 
         // 跑偏信号（§10.4）：被拒访问、被截断、接口侧重试/失败的调用
@@ -382,20 +301,20 @@ public final class JdbcAuditQueryRepository implements AuditQueryRepository {
         return overview;
     }
 
-    private long count(String sql, AuditWindow window) {
-        Long value = jdbc.queryForObject(sql, Long.class, start(window), end(window));
+    private long count(String statement, AuditWindow window) {
+        Long value = sqlMapper.one(statement, params("start", start(window), "end", end(window)));
         return value == null ? 0L : value;
     }
 
-    private java.math.BigDecimal decimal(String sql, AuditWindow window) {
-        java.math.BigDecimal value = jdbc.queryForObject(sql, java.math.BigDecimal.class, start(window), end(window));
+    private java.math.BigDecimal decimal(String statement, AuditWindow window) {
+        java.math.BigDecimal value = sqlMapper.one(statement, params("start", start(window), "end", end(window)));
         return value == null ? java.math.BigDecimal.ZERO : value;
     }
 
-    private List<Long> latencies(String sql, AuditWindow window) {
+    private List<Long> latencies(String statement, AuditWindow window) {
         // SQL 已过滤 NULL；这里只排序，分位用最近秩算（不依赖各库的百分位函数）
         List<Long> values = new ArrayList<>(
-                jdbc.query(sql, (rs, rowNum) -> rs.getLong(1), start(window), end(window)));
+                sqlMapper.<Long>list(statement, params("start", start(window), "end", end(window))));
         values.sort(Comparator.naturalOrder());
         return values;
     }
@@ -409,12 +328,10 @@ public final class JdbcAuditQueryRepository implements AuditQueryRepository {
         return sorted.get(Math.max(0, Math.min(index, sorted.size() - 1)));
     }
 
-    private static void addEquals(StringBuilder sql, List<Object> args, String column, String value) {
-        if (value == null || value.isBlank()) {
-            return;
-        }
-        sql.append(" AND ").append(column).append(" = ?");
-        args.add(value.trim());
+    private static String normalizedFilter(String value, boolean caseInsensitive) {
+        if (value == null || value.isBlank()) return null;
+        String normalized = value.trim();
+        return caseInsensitive ? normalized.toUpperCase(java.util.Locale.ROOT) : normalized;
     }
 
     private static Timestamp start(AuditWindow window) {
