@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useRouter } from "vue-router";
-import { Archive, ArchiveRestore, ChartNoAxesCombined, ChevronDown, ChevronUp, Clock3, LogOut, MessageSquare, Plus, Search, Settings2, X } from "lucide-vue-next";
+import { Archive, ArchiveRestore, ArrowUpRight, ChartNoAxesCombined, ChevronDown, Clock3, LogOut, MessageSquare, Plus, Search, Settings2, X } from "lucide-vue-next";
 import type { SessionSummary } from "@/api/agent";
-import { adminLinks } from "@/lib/adminNavigation";
 import { auth, isAdmin, logout } from "@/stores/auth";
 
 const props = defineProps<{
@@ -96,12 +95,9 @@ async function signOut(): Promise<void> {
     </div>
 
     <div class="history-footer">
-      <details v-if="isAdmin" class="manage">
-        <summary><Settings2 :size="16" /> 管理后台 <ChevronUp :size="14" /></summary>
-        <nav aria-label="管理后台">
-          <RouterLink v-for="link in adminLinks" :key="link.to" :to="link.to" @click="emit('close')">{{ link.label }}</RouterLink>
-        </nav>
-      </details>
+      <RouterLink v-if="isAdmin" class="manage" to="/admin" @click="emit('close')">
+        <Settings2 :size="16" /> 管理后台 <ArrowUpRight :size="14" />
+      </RouterLink>
       <div class="account">
         <span class="avatar">{{ Array.from(account)[0]?.toLocaleUpperCase() }}</span>
         <span class="account-name" :title="account">{{ account }}</span>
@@ -142,16 +138,12 @@ async function signOut(): Promise<void> {
 .history-row:hover .archive-action, .history-row:focus-within .archive-action { opacity: 1; }
 .history-row:hover .session-date, .history-row:focus-within .session-date { visibility: hidden; }
 .archive-list { border-top: 1px solid var(--chat-line); margin-top: 15px; padding-top: 8px; }
-.archive-list summary, .manage summary { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 8px; cursor: pointer; border-radius: 7px; color: var(--chat-muted); font-size: 12px; list-style: none; }
+.archive-list summary, .manage { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 8px; cursor: pointer; border-radius: 7px; color: var(--chat-muted); font-size: 12px; list-style: none; }
 summary::-webkit-details-marker { display: none; }
-.archive-list summary span, .manage summary svg:last-child { margin-left: auto; }
-.archive-list summary:hover, .manage summary:hover { background: #e9edea; }
+.archive-list summary span, .manage svg:last-child { margin-left: auto; }
+.archive-list summary:hover, .manage:hover { background: #e9edea; }
 .archive-list[open] summary svg:last-child { transform: rotate(180deg); }
 .history-footer { padding: 10px 12px 11px; border-top: 1px solid var(--chat-line); }
-.manage { position: relative; }
-.manage nav { position: absolute; bottom: calc(100% + 4px); z-index: 3; inset-inline: 0; padding: 5px; display: grid; background: white; border: 1px solid var(--chat-line); border-radius: 10px; box-shadow: 0 8px 26px #23392719; }
-.manage nav a { padding: 5px 9px; border-radius: 5px; color: var(--chat-ink); font-size: 13px; }
-.manage nav a:hover { background: var(--chat-accent-soft); color: var(--chat-accent); }
 .account { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 6px 4px 1px; }
 .avatar { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: #dfeae2; color: var(--chat-accent); font-size: 13px; font-weight: 650; }
 .account-name { flex: 1; font-size: 13px; font-weight: 560; }

@@ -49,6 +49,7 @@ export function useKnowledgeDocuments(
   library: Readonly<Ref<Library | undefined>>,
 ) {
   const documents = ref<DocumentItem[]>([]);
+  const documentLoadFailed = ref(false);
   interface DocumentTask { document_id: string; kind: string; state: string }
   const documentTasks = ref<DocumentTask[]>([]);
   // 优先展示结果待核实，再展示正在执行与排队状态，避免把失联显示成普通失败。
@@ -122,12 +123,22 @@ export function useKnowledgeDocuments(
         request<DocumentItem[]>(`/v1/admin/knowledge/${encodeURIComponent(code)}/documents`),
         request<DocumentTask[]>(`/v1/admin/knowledge/${encodeURIComponent(code)}/documents/tasks`),
       ]);
-      if (code===selectedLibrary.value) { documents.value=result; documentTasks.value=tasks; }
-    } catch(e) { message.value=e instanceof Error ? e.message : "读取资料失败"; }
+      if (code===selectedLibrary.value) {
+        documents.value=result;
+        documentTasks.value=tasks;
+        documentLoadFailed.value=false;
+      }
+    } catch(e) {
+      if (code===selectedLibrary.value) {
+        documentLoadFailed.value=true;
+        message.value=e instanceof Error ? e.message : "读取资料失败";
+      }
+    }
   }
 
   function resetDocuments() {
     documents.value = [];
+    documentLoadFailed.value = false;
     documentTasks.value = [];
     selectedFiles.value = [];
     detailId.value = null;
@@ -199,7 +210,7 @@ export function useKnowledgeDocuments(
     } catch(e) { message.value=e instanceof Error ? e.message : "重试失败"; }
   }
   async function uploadDocument() {
-    if (!selectedFiles.value.length || !selectedLibrary.value) return;
+    if (busy.value || !selectedFiles.value.length || !selectedLibrary.value) return;
     const code=selectedLibrary.value; const files=selectedFiles.value; let uploaded=0;
     busy.value=true; message.value="";
     try {
@@ -219,7 +230,7 @@ export function useKnowledgeDocuments(
   }
 
   return {
-    documentQuery, documentFilter, detailId, deletingId, processingId, replacementFile,
+    documentQuery, documentFilter, documentLoadFailed, detailId, deletingId, processingId, replacementFile,
     selectedDocument, visibleDocuments, selectedFiles, fileInput,
     taskLabel, groupBusy, parseLabel, indexLabel, supportsIndex, documentNote,
     refreshDocuments, resetDocuments, downloadDocument, deleteDocument, replaceDocument,

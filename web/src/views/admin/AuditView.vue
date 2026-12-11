@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import {
   auditConfig,
   auditDataAccess,
@@ -9,7 +9,7 @@ import {
   auditTrace
 } from "@/api/admin";
 import { ApiError } from "@/api/http";
-import { defaultWindow, MAX_SPAN_DAYS, spanDays, utc, validateWindow, type AuditWindow } from "@/lib/time";
+import { defaultWindow, display, MAX_LIMIT, MAX_SPAN_DAYS, normalizeLocal, validateWindow, type AuditWindow } from "@/lib/time";
 
 /**
  * M6 审计 / 回放 / 监控（§18.4.6 M6 / §20.4 / §20.5）。
@@ -26,22 +26,46 @@ const tabs: { key: Tab; label: string }[] = [
   { key: "data-access", label: "数据访问" },
   { key: "permission", label: "权限判定" },
   { key: "config", label: "配置变更" },
-  { key: "reads", label: "审计读记录" },
+  { key: "reads", label: "审计查询" },
   { key: "trace", label: "链路回放" }
 ];
 
 const tab = ref<Tab>("overview");
 /** 输入框用本地时间（datetime-local），发出去一律转 UTC */
-const fromLocal = ref(localInput(defaultWindow().from));
-const toLocal = ref(localInput(defaultWindow().to));
-const limit = ref(200);
+const initialWindow = defaultWindow();
+const fromLocal = ref(localInput(initialWindow.from));
+const toLocal = ref(localInput(initialWindow.to));
+const limit = ref(initialWindow.limit);
 const filter = ref("");
+const filterKey = ref("");
+const userId = { key: "userId", label: "用户编号" };
+const actor = { key: "who", label: "操作人" };
+const requestId = { key: "requestId", label: "请求编号" };
+const traceId = { key: "traceId", label: "链路编号" };
+const fields = {
+  overview: [],
+  "data-access": [userId, requestId, { key: "httpPath", label: "接口路径" }, { key: "outcome", label: "访问结果" }],
+  permission: [userId, traceId, { key: "decision", label: "判定结果" }],
+  config: [actor, { key: "target", label: "变更对象" }],
+  reads: [actor],
+  trace: [requestId, traceId]
+};
 
 const rows = ref<Record<string, any>[]>([]);
 const overview = ref<Record<string, any> | null>(null);
 const trace = ref<Record<string, any> | null>(null);
 const error = ref<string | null>(null);
 const loading = ref(false);
+const rowsColumns = computed(() => {
+  const keys = [...new Set(rows.value.flatMap(Object.keys))];
+  return keys.includes("createdAt") ? ["createdAt", ...keys.filter(key => key !== "createdAt")] : keys;
+});
+const labels: Record<string, string> = {
+  id: "编号", createdAt: "时间", userId: "用户", requestId: "请求编号", traceId: "链路编号",
+  who: "操作人", target: "对象", httpPath: "接口路径", outcome: "访问结果", decision: "判定结果",
+  action: "操作", reason: "原因", latencyMs: "用时（ms）", effectiveScope: "数据范围",
+  before: "变更前", after: "变更后", source: "来源", service: "业务服务", endpointCode: "接口编码"
+};
 
 function localInput(iso: string): string {
   const date = new Date(iso);
@@ -49,30 +73,40 @@ function localInput(iso: string): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-function window(): AuditWindow {
+function queryWindow(): AuditWindow {
   return {
-    from: utc(new Date(fromLocal.value)),
-    to: utc(new Date(toLocal.value)),
-    limit: limit.value
+    from: normalizeLocal(fromLocal.value),
+    to: normalizeLocal(toLocal.value),
+    limit: tab.value === "overview" ? initialWindow.limit : limit.value
   };
 }
 
-function filterParams(): Record<string, string | undefined> {
-  const [key, ...rest] = filter.value.split("=");
-  return key && rest.length ? { [key.trim()]: rest.join("=").trim() } : {};
+function selectTab(next: Tab): void {
+  if (tab.value === next || loading.value) return;
+  tab.value = next;
+  filterKey.value = fields[next][0]?.key ?? "";
+  filter.value = "";
+  rows.value = [];
+  overview.value = trace.value = null;
+  error.value = null;
+  if (next !== "trace") void run();
 }
 
 async function run(): Promise<void> {
+  if (loading.value) return;
   error.value = null;
-  const current = window();
+  const current = queryWindow();
   const invalid = validateWindow(current);
   if (invalid) {
-    error.value = invalid;
+    error.value = `请填写有效的开始和结束时间，查询范围最长 ${MAX_SPAN_DAYS} 天。`;
     return;
   }
-  const days = spanDays(current.from, current.to);
-  if (days > MAX_SPAN_DAYS) {
-    error.value = `单次查询时间范围不得超过 ${MAX_SPAN_DAYS} 天（§20.5）`;
+  if (tab.value === "trace" && !filter.value.trim()) {
+    error.value = "请输入请求编号或链路编号。";
+    return;
+  }
+  if (!Number.isInteger(current.limit) || current.limit < 1 || current.limit > MAX_LIMIT) {
+    error.value = `记录数必须在 1 到 ${MAX_LIMIT} 之间。`;
     return;
   }
   loading.value = true;
@@ -80,7 +114,7 @@ async function run(): Promise<void> {
   overview.value = null;
   trace.value = null;
   try {
-    const params = filterParams();
+    const params = filterKey.value ? { [filterKey.value]: filter.value.trim() } : {};
     switch (tab.value) {
       case "overview":
         overview.value = await auditOverview(current);
@@ -108,49 +142,44 @@ async function run(): Promise<void> {
   }
 }
 
-function columns(items: Record<string, any>[]): string[] {
-  return items.length ? Object.keys(items[0]) : [];
-}
-
-function cell(value: unknown): string {
-  if (value === null || value === undefined) {
-    return "-";
-  }
-  return typeof value === "object" ? JSON.stringify(value) : String(value);
+function cell(key: string, value: unknown): string {
+  if (value === null || value === undefined) return "—";
+  return key === "createdAt" ? display(String(value)) : String(value);
 }
 
 onMounted(run);
 </script>
 
 <template>
-  <div>
-    <h1>审计与监控（M6）</h1>
-    <p class="muted">
-      查询必须带时间范围（UTC、左闭右开、单次 ≤{{ MAX_SPAN_DAYS }} 天）。审计读本身也留痕（§20.4）。
-    </p>
+  <div class="admin-page">
+    <header class="admin-page-head"><div><h1>审计与监控</h1><p>按时间查看运行情况、访问记录和配置变更。</p></div></header>
 
-    <div class="panel section">
-      <div class="row">
-        <label class="grow"><span class="muted">起（本地时间）</span><input v-model="fromLocal" type="datetime-local" /></label>
-        <label class="grow"><span class="muted">止（本地时间，不含）</span><input v-model="toLocal" type="datetime-local" /></label>
-        <label><span class="muted">条数上限</span><input v-model.number="limit" type="number" min="1" :max="500" /></label>
-        <label class="grow"><span class="muted">过滤（如 userId=alice）</span><input v-model="filter" /></label>
-        <button class="primary" :disabled="loading" @click="run">{{ loading ? "查询中…" : "查询" }}</button>
-      </div>
-      <div class="row">
-        <span class="muted mono">{{ window().from }} → {{ window().to }}</span>
-      </div>
-      <div class="row tabs">
-        <button v-for="item in tabs" :key="item.key" :class="{ primary: tab === item.key }" @click="tab = item.key; run()">
-          {{ item.label }}
-        </button>
-      </div>
-      <p v-if="error" class="banner error">{{ error }}</p>
+    <div class="admin-tabs" role="group" aria-label="审计类型">
+      <button v-for="item in tabs" :key="item.key" type="button" :aria-pressed="tab === item.key" :disabled="loading" @click="selectTab(item.key)">{{ item.label }}</button>
     </div>
 
-    <div v-if="overview" class="panel section">
-      <h2>总览</h2>
-      <pre class="mono">{{ JSON.stringify(overview, null, 2) }}</pre>
+    <form class="panel admin-form" @submit.prevent="run">
+      <div class="admin-toolbar audit-toolbar">
+        <label class="grow">开始时间 <input v-model="fromLocal" type="datetime-local" required /></label>
+        <label class="grow">结束时间（不含）<input v-model="toLocal" type="datetime-local" required /></label>
+        <label v-if="tab !== 'overview'">最多显示 <input v-model.number="limit" type="number" min="1" :max="MAX_LIMIT" required /></label>
+      </div>
+      <div v-if="fields[tab].length" class="admin-toolbar audit-toolbar">
+        <label>筛选字段 <select v-model="filterKey"><option v-for="field in fields[tab]" :key="field.key" :value="field.key">{{ field.label }}</option></select></label>
+        <label class="grow">筛选值 <input v-model="filter" :required="tab === 'trace'" /></label>
+      </div>
+      <div class="admin-panel-title audit-toolbar"><span class="muted">使用本地时间，单次最多 {{ MAX_SPAN_DAYS }} 天</span><button class="primary" :disabled="loading">{{ loading ? '查询中…' : '查询' }}</button></div>
+      <p v-if="error" class="banner error" role="alert">{{ error }}</p>
+    </form>
+
+    <div v-if="overview" class="admin-page" aria-label="运行总览">
+      <div class="audit-metrics">
+        <div class="panel"><span>数据访问</span><strong>{{ overview.dataAccess?.total ?? '—' }}</strong><small>失败 {{ overview.dataAccess?.errors ?? '—' }} · 截断 {{ overview.dataAccess?.truncated ?? '—' }}</small></div>
+        <div class="panel"><span>权限判定</span><strong>{{ overview.permission?.total ?? '—' }}</strong><small>权限及访问拦截 {{ overview.blocked ?? '—' }}</small></div>
+        <div class="panel"><span>模型调用</span><strong>{{ overview.llm?.calls ?? '—' }}</strong><small>失败 {{ overview.llm?.failed ?? '—' }} · P95 延迟 {{ overview.llm?.latencyP95Ms ?? '—' }} ms</small></div>
+        <div class="panel"><span>工具调用</span><strong>{{ overview.toolCalls?.calls ?? '—' }}</strong><small>接口调用 {{ overview.toolCalls?.ifaceCalls ?? '—' }} · 失败 {{ overview.toolCalls?.failed ?? '—' }}</small></div>
+      </div>
+      <details class="panel"><summary>完整统计数据</summary><pre class="mono">{{ JSON.stringify(overview, null, 2) }}</pre></details>
     </div>
 
     <div v-if="trace" class="panel section">
@@ -163,33 +192,32 @@ onMounted(run);
       <div class="scroll-x">
         <table>
           <thead>
-            <tr><th v-for="name in columns(rows)" :key="name">{{ name }}</th></tr>
+            <tr><th v-for="name in rowsColumns" :key="name">{{ labels[name] ?? name }}</th></tr>
           </thead>
           <tbody>
             <tr v-for="(row, index) in rows" :key="index">
-              <td v-for="name in columns(rows)" :key="name" class="mono">{{ cell(row[name]) }}</td>
+              <td v-for="name in rowsColumns" :key="name" class="mono">
+                <details v-if="row[name] && typeof row[name] === 'object'"><summary>详情</summary><pre>{{ JSON.stringify(row[name], null, 2) }}</pre></details>
+                <template v-else>{{ cell(name, row[name]) }}</template>
+              </td>
             </tr>
           </tbody>
         </table>
       </div>
     </div>
 
-    <p v-else-if="!loading && !overview && !trace && !error" class="muted">该时间窗内没有记录。</p>
+    <p v-else-if="!loading && !overview && !trace && !error && tab !== 'trace'" class="panel admin-empty">该时间范围内没有记录</p>
   </div>
 </template>
 
 <style scoped>
-.tabs {
-  margin-top: 8px;
-}
-
-.scroll-x {
-  overflow-x: auto;
-}
-
-pre {
-  margin: 0;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
+.audit-toolbar { margin: 0; }
+.audit-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: 12px; }
+.audit-metrics .panel { display: grid; gap: 5px; }
+.audit-metrics strong { font-size: 28px; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.audit-metrics :is(span, small) { color: var(--muted); }
+.audit-metrics span { font-weight: 650; }
+summary { cursor: pointer; }
+.scroll-x td { min-width: 110px; }
+.scroll-x pre { min-width: 230px; }
 </style>

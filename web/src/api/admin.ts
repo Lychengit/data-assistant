@@ -63,12 +63,6 @@ export interface MetricDefinition {
   enabled?: boolean;
 }
 
-export interface UnitConversion {
-  fromUnit: string;
-  toUnit: string;
-  factor: number;
-}
-
 export interface SkillSummary {
   skillCode: string;
   name: string;
@@ -154,14 +148,6 @@ export function setMetricEnabled(metricKey: string, enabled: boolean): Promise<R
 
 export function deleteMetric(metricKey: string): Promise<{ deleted: boolean }> {
   return request(`/v1/admin/metric/${encodeURIComponent(metricKey)}`, { method: "DELETE" });
-}
-
-export function listUnitConversions(): Promise<UnitConversion[]> {
-  return request("/v1/admin/metric/unit-convert");
-}
-
-export function upsertUnitConversion(conversion: UnitConversion): Promise<UnitConversion> {
-  return request("/v1/admin/metric/unit-convert", { method: "PUT", body: conversion });
 }
 
 // ---------- M3 技能包 ----------

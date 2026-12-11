@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref, watch } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
+import { Plus } from "lucide-vue-next";
 import {
   deleteLlmProvider,
   listLlmAdapters,
@@ -10,6 +11,7 @@ import {
   type LlmProvider
 } from "@/api/admin";
 import { ApiError } from "@/api/http";
+import AdminDialog from "./AdminDialog.vue";
 
 /**
  * 模型供应商配置（ADR-14 / §20.1.6 / §20.7）。
@@ -25,6 +27,10 @@ const adapters = ref<LlmAdapterInfo[]>([]);
 const error = ref<string | null>(null);
 const message = ref<string | null>(null);
 const editing = ref(false);
+const editorOpen = ref(false);
+const busy = ref(false);
+const loading = ref(true);
+const activeProvider = computed(() => providers.value.find(provider => provider.enabled));
 
 const form = reactive({
   providerId: "",
@@ -70,6 +76,8 @@ function applyAdapterDefaults(): void {
 watch(() => form.adapter, applyAdapterDefaults);
 
 async function save(): Promise<void> {
+  if (busy.value) return;
+  busy.value = true;
   message.value = null;
   error.value = null;
   try {
@@ -82,30 +90,34 @@ async function save(): Promise<void> {
       apiKey: form.apiKey.trim() || null,
       enabled: form.enabled
     });
-    message.value = `已保存：${saved.providerId}（同一次变更写一条 config_audit，§20.7）`;
+    message.value = `已保存 ${saved.providerId}`;
     form.apiKey = "";
-    editing.value = false;
+    editorOpen.value = false;
     await load();
   } catch (e) {
     error.value = text(e);
-  }
+  } finally { busy.value = false; }
 }
 
 async function toggle(provider: LlmProvider): Promise<void> {
+  if (busy.value) return;
+  busy.value = true;
   error.value = null;
   message.value = null;
   try {
     await setLlmProviderEnabled(provider.providerId, !provider.enabled);
     message.value = provider.enabled
       ? `${provider.providerId} 已停用`
-      : `${provider.providerId} 已启用（同时会关掉其它供应商，同一时刻只有一个生效）`;
+      : `已切换到 ${provider.providerId}`;
     await load();
   } catch (e) {
     error.value = text(e);
-  }
+  } finally { busy.value = false; }
 }
 
 async function remove(provider: LlmProvider): Promise<void> {
+  if (busy.value || !window.confirm(`删除模型供应商「${provider.providerId}」？`)) return;
+  busy.value = true;
   error.value = null;
   message.value = null;
   try {
@@ -113,7 +125,7 @@ async function remove(provider: LlmProvider): Promise<void> {
     await load();
   } catch (e) {
     error.value = text(e);
-  }
+  } finally { busy.value = false; }
 }
 
 function edit(provider: LlmProvider): void {
@@ -124,6 +136,8 @@ function edit(provider: LlmProvider): void {
   form.model = provider.model;
   form.apiKey = "";
   form.enabled = provider.enabled;
+  error.value = null;
+  editorOpen.value = true;
 }
 
 function reset(): void {
@@ -137,81 +151,90 @@ function reset(): void {
   applyAdapterDefaults();
 }
 
+function create(): void {
+  reset();
+  error.value = null;
+  editorOpen.value = true;
+}
+
+function closeEditor(): void {
+  editorOpen.value = false;
+  form.apiKey = "";
+  error.value = null;
+}
+
 function text(error: unknown): string {
   return error instanceof ApiError ? error.message : String(error);
 }
 
 onMounted(async () => {
-  await loadAdapters();
   await load();
+  await loadAdapters();
+  loading.value = false;
 });
 </script>
 
 <template>
-  <div>
-    <h1>模型供应商（ADR-14）</h1>
-    <p class="muted">
-      当前接入的是<strong>大模型服务</strong>：OpenAI 兼容协议，默认 DeepSeek。Key 以密文入库，页面只回显尾部
-      4 位，任何响应都不含明文（§20.1.6）。同一时刻<strong>至多一个生效</strong>，启用新的会自动关掉旧的。
-    </p>
+  <div class="admin-page">
+    <header class="admin-page-head">
+      <div><h1>模型供应商</h1><p>配置 OpenAI 兼容模型。启用新供应商时会切换当前生效配置。</p></div>
+      <button class="primary admin-actions" :disabled="loading || busy" @click="create"><Plus :size="17" /> 新增供应商</button>
+    </header>
+    <p v-if="message" class="banner" role="status">{{ message }}</p>
+    <p v-if="error && !editorOpen" class="banner error" role="alert">{{ error }}</p>
+    <div v-if="!loading && providers.length" class="panel">
+      <div class="admin-actions"><strong>当前生效</strong><span class="tag" :class="activeProvider ? 'ok' : 'warn'">{{ activeProvider?.providerId ?? '无生效供应商' }}</span>
+        <span v-if="activeProvider" class="mono muted">{{ activeProvider.model }}</span>
+      </div>
+    </div>
 
-    <div class="panel section">
-      <h2>{{ editing ? `编辑 ${form.providerId}` : "新增 / 更新供应商" }}</h2>
-      <div class="row">
-        <label class="grow"><span class="muted">供应商标识</span><input v-model="form.providerId" placeholder="deepseek" /></label>
-        <label class="grow">
-          <span class="muted">适配器</span>
+    <AdminDialog :open="editorOpen" :title="editing ? '编辑模型供应商' : '新增模型供应商'" :busy="busy" @close="closeEditor">
+      <form class="admin-form" @submit.prevent="save">
+      <div class="admin-field-grid">
+        <label class="admin-field">供应商标识<input v-model="form.providerId" placeholder="deepseek" :disabled="editing" required /></label>
+        <label class="admin-field">
+          适配器
           <select v-model="form.adapter">
             <option v-for="adapter in adapters" :key="adapter.id" :value="adapter.id">{{ adapter.id }}</option>
           </select>
         </label>
-        <label class="grow"><span class="muted">模型名</span><input v-model="form.model" placeholder="deepseek-flash" /></label>
       </div>
-      <div class="row">
-        <label class="grow"><span class="muted">接口地址（OpenAI 兼容）</span><input v-model="form.baseUrl" placeholder="https://api.deepseek.com" /></label>
-        <label class="grow">
-          <span class="muted">API Key{{ editing ? "（留空表示不修改）" : "" }}</span>
-          <input v-model="form.apiKey" type="password" autocomplete="off" :placeholder="editing ? '留空则保持原 Key' : 'sk-...'" />
+        <label class="admin-field">模型名<input v-model="form.model" placeholder="deepseek-flash" required /></label>
+        <label class="admin-field">接口地址<input v-model="form.baseUrl" placeholder="https://api.deepseek.com" required /></label>
+        <label class="admin-field">
+          API Key
+          <input v-model="form.apiKey" type="password" autocomplete="new-password" :required="!editing" :placeholder="editing ? '留空则保留现有密钥' : '输入 API Key'" />
         </label>
-        <label class="row"><input type="checkbox" v-model="form.enabled" style="width: auto" /><span>启用</span></label>
-      </div>
-      <div class="row">
-        <button class="primary" @click="save">保存</button>
-        <button v-if="editing" @click="reset">取消编辑</button>
-      </div>
-      <p class="muted">Key 只在保存时提交一次，之后任何接口都不会再回传明文；编辑其它字段时留空即可保留原 Key。</p>
-      <p v-if="message" class="banner">{{ message }}</p>
-      <p v-if="error" class="banner error">{{ error }}</p>
-    </div>
+        <label class="admin-check"><input type="checkbox" v-model="form.enabled" />保存后启用</label>
+        <p v-if="error" class="banner error" role="alert">{{ error }}</p>
+        <div class="admin-actions"><button class="primary" :disabled="busy">保存</button><button type="button" :disabled="busy" @click="closeEditor">取消</button></div>
+      </form>
+    </AdminDialog>
 
     <div class="panel">
-      <h2>已配置供应商</h2>
-      <table>
+      <h2>供应商列表</h2>
+      <p v-if="loading" class="admin-empty" role="status">正在读取供应商…</p>
+      <p v-else-if="!providers.length" class="admin-empty">尚未配置模型供应商</p>
+      <div v-else class="admin-table-wrap" tabindex="0" aria-label="供应商列表"><table>
         <thead>
           <tr>
-            <th>标识</th><th>适配器</th><th>模型</th><th>接口地址</th><th>Key</th><th>状态</th><th></th>
+            <th>供应商</th><th>模型与接口</th><th>密钥</th><th>状态</th><th>操作</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="provider in providers" :key="provider.providerId">
-            <td class="mono">{{ provider.providerId }}</td>
-            <td><span class="tag">{{ provider.adapter }}</span></td>
-            <td class="mono">{{ provider.model }}</td>
-            <td class="mono muted">{{ provider.baseUrl }}</td>
+            <td><span class="admin-cell-main">{{ provider.providerId }}</span><span class="admin-cell-sub">{{ provider.adapter }}</span></td>
+            <td><span class="mono admin-cell-main">{{ provider.model }}</span><span class="admin-cell-sub">{{ provider.baseUrl }}</span></td>
             <td class="mono muted">{{ provider.keyHint }}</td>
             <td><span class="tag" :class="provider.enabled ? 'ok' : 'danger'">{{ provider.enabled ? "生效中" : "停用" }}</span></td>
             <td class="row">
-              <button @click="edit(provider)">编辑</button>
-              <button @click="toggle(provider)">{{ provider.enabled ? "停用" : "启用" }}</button>
-              <button class="danger" @click="remove(provider)">删除</button>
+              <button :disabled="busy" @click="edit(provider)">编辑</button>
+              <button :disabled="busy" @click="toggle(provider)">{{ provider.enabled ? "停用" : "启用" }}</button>
+              <button class="danger" :disabled="busy" @click="remove(provider)">删除</button>
             </td>
           </tr>
-          <tr v-if="!providers.length"><td colspan="7" class="muted">尚未配置任何模型供应商。</td></tr>
         </tbody>
-      </table>
-      <p v-if="providers.length && !providers.some((p) => p.enabled)" class="banner error">
-        当前没有生效中的供应商：对话落到需要模型的运行时时会明确报错，而不是悄悄用一个旧配置。
-      </p>
+      </table></div>
     </div>
   </div>
 </template>

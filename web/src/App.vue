@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { useRoute, useRouter } from "vue-router";
-import { adminLinks } from "@/lib/adminNavigation";
 import { auth, isAdmin, isLoggedIn, logout } from "@/stores/auth";
 
 const route = useRoute();
@@ -13,14 +12,12 @@ async function signOut(): Promise<void> {
 </script>
 
 <template>
-  <header v-if="isLoggedIn && route.name !== 'chat'" class="topbar">
+  <header v-if="isLoggedIn && route.name !== 'chat' && !route.meta.admin" class="topbar">
     <div class="row">
       <strong>数据助手</strong>
       <nav class="row">
         <RouterLink to="/">对话</RouterLink>
-        <template v-if="isAdmin">
-          <RouterLink v-for="link in adminLinks" :key="link.to" :to="link.to">{{ link.label }}</RouterLink>
-        </template>
+        <RouterLink v-if="isAdmin" to="/admin">管理后台</RouterLink>
       </nav>
     </div>
     <div class="row">
@@ -28,7 +25,8 @@ async function signOut(): Promise<void> {
       <button @click="signOut">登出</button>
     </div>
   </header>
-  <main :class="route.name === 'chat' ? 'chat-page' : route.meta.public ? '' : 'page'">
+  <RouterView v-if="route.meta.admin" />
+  <main v-else :class="route.name === 'chat' ? 'chat-page' : route.meta.public ? '' : 'page'">
     <RouterView />
   </main>
 </template>

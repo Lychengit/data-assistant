@@ -1,29 +1,36 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref } from "vue";
+import { Plus } from "lucide-vue-next";
 import {
   deleteMetric,
   listMetrics,
-  listUnitConversions,
   setMetricEnabled,
   upsertMetric,
-  upsertUnitConversion,
-  type MetricDefinition,
-  type UnitConversion
+  type MetricDefinition
 } from "@/api/admin";
 import { ApiError } from "@/api/http";
+import AdminDialog from "./AdminDialog.vue";
 
 /**
  * M5 口径字典（§6.1 / §18.4.6 M5）。
  *
- * 为什么这些字段要填全：数字复算靠的就是它们——精度（`scale` / `rounding`）、单位换算、
+ * 为什么这些字段要填全：数字复算靠的就是它们——精度（`scale` / `rounding`）和
  * 派生算子的来源。少一个字段，口径就复现不出来，答案就不可争议（§6.3）。
  */
 const metrics = ref<MetricDefinition[]>([]);
-const conversions = ref<UnitConversion[]>([]);
 const error = ref<string | null>(null);
 const message = ref<string | null>(null);
+const editing = ref(false);
+const editorOpen = ref(false);
+const loading = ref(true);
+const busy = ref(false);
+const query = ref("");
+const visibleMetrics = computed(() => {
+  const term = query.value.trim().toLowerCase();
+  return metrics.value.filter(metric => `${metric.metricKey} ${metric.name ?? ''} ${metric.domain ?? ''}`.toLowerCase().includes(term));
+});
 
-const form = reactive({
+const defaults = {
   metricKey: "",
   domain: "",
   name: "",
@@ -36,22 +43,23 @@ const form = reactive({
   rounding: "2",
   derivedOf: "",
   timezone: "Asia/Shanghai",
-  basis: ""
-});
-
-const conversion = reactive({ fromUnit: "", toUnit: "", factor: "" as string });
+  basis: "",
+  enabled: true
+};
+const form = reactive({ ...defaults });
 
 async function load(): Promise<void> {
   error.value = null;
   try {
     metrics.value = await listMetrics();
-    conversions.value = await listUnitConversions();
   } catch (e) {
     error.value = text(e);
-  }
+  } finally { loading.value = false; }
 }
 
 async function save(): Promise<void> {
+  if (busy.value) return;
+  busy.value = true;
   message.value = null;
   error.value = null;
   try {
@@ -68,49 +76,41 @@ async function save(): Promise<void> {
       rounding: form.rounding ? Number(form.rounding) : null,
       derivedOf: form.derivedOf ? JSON.parse(form.derivedOf) : null,
       timezone: form.timezone.trim() || null,
-      basis: form.basis.trim() || null
+      basis: form.basis.trim() || null,
+      enabled: form.enabled
     });
-    message.value = "已保存（同一次变更写一条 config_audit，§20.7）";
+    message.value = "口径已保存";
+    editorOpen.value = false;
     await load();
   } catch (e) {
     error.value = e instanceof SyntaxError ? "派生算子不是合法 JSON" : text(e);
-  }
-}
-
-async function saveConversion(): Promise<void> {
-  message.value = null;
-  error.value = null;
-  try {
-    await upsertUnitConversion({
-      fromUnit: conversion.fromUnit.trim(),
-      toUnit: conversion.toUnit.trim(),
-      factor: Number(conversion.factor)
-    });
-    message.value = "单位换算已保存";
-    await load();
-  } catch (e) {
-    error.value = text(e);
-  }
+  } finally { busy.value = false; }
 }
 
 async function toggle(metric: MetricDefinition): Promise<void> {
+  if (busy.value) return;
+  busy.value = true;
+  message.value = null;
   error.value = null;
   try {
     await setMetricEnabled(metric.metricKey, metric.enabled === false);
     await load();
   } catch (e) {
     error.value = text(e);
-  }
+  } finally { busy.value = false; }
 }
 
 async function remove(metric: MetricDefinition): Promise<void> {
+  if (busy.value || !window.confirm(`删除口径「${metric.name || metric.metricKey}」？`)) return;
+  busy.value = true;
+  message.value = null;
   error.value = null;
   try {
     await deleteMetric(metric.metricKey);
     await load();
   } catch (e) {
     error.value = text(e);
-  }
+  } finally { busy.value = false; }
 }
 
 function edit(metric: MetricDefinition): void {
@@ -127,6 +127,22 @@ function edit(metric: MetricDefinition): void {
   form.derivedOf = metric.derivedOf ? JSON.stringify(metric.derivedOf) : "";
   form.timezone = metric.timezone ?? "";
   form.basis = metric.basis ?? "";
+  form.enabled = metric.enabled !== false;
+  editing.value = true;
+  error.value = null;
+  editorOpen.value = true;
+}
+
+function create(): void {
+  Object.assign(form, defaults);
+  editing.value = false;
+  error.value = null;
+  editorOpen.value = true;
+}
+
+function closeEditor(): void {
+  editorOpen.value = false;
+  error.value = null;
 }
 
 function text(error: unknown): string {
@@ -137,81 +153,67 @@ onMounted(load);
 </script>
 
 <template>
-  <div>
-    <h1>口径字典（M5）</h1>
-    <p class="muted">精度、单位换算、派生算子必须进库前就合法，否则数字复算不出来（§6.3）。</p>
+  <div class="admin-page">
+    <header class="admin-page-head">
+      <div><h1>口径字典</h1><p>维护业务指标的名称、单位、计算精度和口径依据。</p></div>
+      <button class="primary admin-actions" :disabled="loading || busy" @click="create"><Plus :size="17" /> 新增口径</button>
+    </header>
 
-    <p v-if="message" class="banner">{{ message }}</p>
-    <p v-if="error" class="banner error">{{ error }}</p>
+    <p v-if="message" class="banner" role="status">{{ message }}</p>
+    <p v-if="error && !editorOpen" class="banner error" role="alert">{{ error }}</p>
+
+    <AdminDialog :open="editorOpen" :title="editing ? '编辑口径' : '新增口径'" :busy="busy" wide @close="closeEditor">
+      <form class="admin-form" @submit.prevent="save">
+        <div class="admin-field-grid">
+          <label class="admin-field">名称 <input v-model="form.name" required /></label>
+          <label class="admin-field">口径编码 <input v-model="form.metricKey" :disabled="editing" required /></label>
+          <label class="admin-field">业务域 <input v-model="form.domain" placeholder="doctor_performance" /></label>
+          <label class="admin-field">单位 <input v-model="form.unit" /></label>
+          <label class="admin-field">四舍五入位数 <input v-model="form.rounding" inputmode="numeric" /></label>
+          <label class="admin-field">口径依据 <input v-model="form.basis" /></label>
+        </div>
+        <details><summary>定义与高级配置</summary>
+          <div class="admin-field-grid metric-advanced">
+            <label class="admin-field">定义 <input v-model="form.definition" /></label>
+            <label class="admin-field">公式 <input v-model="form.formula" /></label>
+            <label class="admin-field">别名（逗号分隔）<input v-model="form.aliases" /></label>
+            <label class="admin-field">时间基准 <input v-model="form.timeBasis" /></label>
+            <label class="admin-field">精度 <input v-model="form.scale" inputmode="numeric" /></label>
+            <label class="admin-field">时区 <input v-model="form.timezone" /></label>
+          </div>
+          <label class="admin-field metric-advanced">派生算子（JSON）<textarea v-model="form.derivedOf" rows="3" class="mono" /></label>
+        </details>
+        <p v-if="error" class="banner error" role="alert">{{ error }}</p>
+        <div class="admin-actions"><button class="primary" :disabled="busy">保存</button><button type="button" :disabled="busy" @click="closeEditor">取消</button></div>
+      </form>
+    </AdminDialog>
 
     <div class="panel section">
-      <h2>新增 / 更新口径</h2>
-      <div class="row">
-        <label class="grow"><span class="muted">口径键</span><input v-model="form.metricKey" /></label>
-        <label class="grow"><span class="muted">域</span><input v-model="form.domain" placeholder="doctor_performance" /></label>
-        <label class="grow"><span class="muted">名称</span><input v-model="form.name" /></label>
-        <label class="grow"><span class="muted">别名（逗号分隔）</span><input v-model="form.aliases" /></label>
-      </div>
-      <div class="row">
-        <label class="grow"><span class="muted">时间基准</span><input v-model="form.timeBasis" /></label>
-        <label class="grow"><span class="muted">单位</span><input v-model="form.unit" /></label>
-        <label class="grow"><span class="muted">精度 scale</span><input v-model="form.scale" /></label>
-        <label class="grow"><span class="muted">四舍五入位数</span><input v-model="form.rounding" /></label>
-        <label class="grow"><span class="muted">时区</span><input v-model="form.timezone" /></label>
-      </div>
-      <div class="row">
-        <label class="grow"><span class="muted">定义</span><input v-model="form.definition" /></label>
-        <label class="grow"><span class="muted">公式</span><input v-model="form.formula" /></label>
-        <label class="grow"><span class="muted">口径依据</span><input v-model="form.basis" /></label>
-      </div>
-      <label>
-        <span class="muted">派生算子（JSON，如 {"sources":["gmv","cost"],"operator":"diff"}）</span>
-        <textarea v-model="form.derivedOf" rows="3" class="mono"></textarea>
-      </label>
-      <div class="row"><button class="primary" @click="save">保存</button></div>
-    </div>
-
-    <div class="panel section">
-      <h2>口径列表</h2>
-      <table>
-        <thead><tr><th>口径键</th><th>名称</th><th>单位</th><th>精度</th><th>派生</th><th></th></tr></thead>
+      <div class="admin-toolbar"><label class="grow">搜索口径 <input v-model="query" type="search" placeholder="名称、编码或业务域" /></label></div>
+      <p v-if="loading" class="admin-empty" role="status">正在读取口径…</p>
+      <p v-else-if="!visibleMetrics.length" class="admin-empty">{{ metrics.length ? '没有匹配的口径' : '暂无口径' }}</p>
+      <div v-else class="admin-table-wrap" tabindex="0" aria-label="口径列表"><table>
+        <thead><tr><th>口径</th><th>业务域</th><th>单位</th><th>小数位数</th><th>状态</th><th>操作</th></tr></thead>
         <tbody>
-          <tr v-for="metric in metrics" :key="metric.metricKey">
-            <td class="mono">{{ metric.metricKey }}</td>
-            <td>{{ metric.name }}</td>
+          <tr v-for="metric in visibleMetrics" :key="metric.metricKey">
+            <td><span class="admin-cell-main">{{ metric.name || metric.metricKey }}</span><span class="admin-cell-sub mono">{{ metric.metricKey }}</span></td>
+            <td class="muted">{{ metric.domain || '—' }}</td>
             <td>{{ metric.unit ?? "-" }}</td>
-            <td>{{ metric.scale ?? "-" }} / {{ metric.rounding ?? "-" }}</td>
-            <td class="mono muted">{{ metric.derivedOf ? JSON.stringify(metric.derivedOf) : "-" }}</td>
+            <td>{{ metric.rounding ?? '—' }}</td>
+            <td><span class="tag" :class="metric.enabled === false ? 'warn' : 'ok'">{{ metric.enabled === false ? '已停用' : '已启用' }}</span></td>
             <td class="row">
-              <button @click="edit(metric)">编辑</button>
-              <button @click="toggle(metric)">{{ metric.enabled === false ? "启用" : "停用" }}</button>
-              <button class="danger" @click="remove(metric)">删除</button>
+              <button :disabled="busy" @click="edit(metric)">编辑</button>
+              <button :disabled="busy" @click="toggle(metric)">{{ metric.enabled === false ? "启用" : "停用" }}</button>
+              <button class="danger" :disabled="busy" @click="remove(metric)">删除</button>
             </td>
           </tr>
-          <tr v-if="!metrics.length"><td colspan="6" class="muted">口径字典为空。</td></tr>
         </tbody>
-      </table>
-    </div>
-
-    <div class="panel">
-      <h2>单位换算</h2>
-      <div class="row">
-        <label class="grow"><span class="muted">源单位</span><input v-model="conversion.fromUnit" placeholder="万" /></label>
-        <label class="grow"><span class="muted">目标单位</span><input v-model="conversion.toUnit" placeholder="元" /></label>
-        <label class="grow"><span class="muted">换算系数</span><input v-model="conversion.factor" placeholder="10000" /></label>
-        <button class="primary" @click="saveConversion">保存</button>
-      </div>
-      <table>
-        <thead><tr><th>源</th><th>目标</th><th>系数</th></tr></thead>
-        <tbody>
-          <tr v-for="item in conversions" :key="item.fromUnit + '->' + item.toUnit">
-            <td>{{ item.fromUnit }}</td>
-            <td>{{ item.toUnit }}</td>
-            <td class="mono">{{ item.factor }}</td>
-          </tr>
-          <tr v-if="!conversions.length"><td colspan="3" class="muted">尚未配置换算。</td></tr>
-        </tbody>
-      </table>
+      </table></div>
     </div>
   </div>
 </template>
+
+<style scoped>
+.metric-advanced { margin-top: 10px; }
+.admin-table-wrap table { min-width: 560px; }
+</style>
