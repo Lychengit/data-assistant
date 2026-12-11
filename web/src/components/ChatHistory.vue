@@ -75,8 +75,8 @@ async function signOut(): Promise<void> {
                 :title="item.title" :disabled="navigationLocked" @click="emit('open', item.sessionId)">
                 <MessageSquare :size="15" /><span>{{ item.title || "未命名对话" }}</span>
               </button>
-              <button type="button" class="icon-button archive-action" title="恢复对话" :aria-label="`恢复：${item.title}`"
-                :disabled="archiving !== null" @click="emit('archive', item)"><ArchiveRestore :size="15" /></button>
+              <button type="button" class="icon-button archive-action" title="恢复对话" :aria-label="`恢复：${item.title || '未命名对话'}`"
+                :disabled="archiving !== null" @click="emit('archive', item)"><ArchiveRestore :size="15" aria-hidden="true" /></button>
             </li>
           </ul>
         </details>
@@ -84,11 +84,11 @@ async function signOut(): Promise<void> {
           <li v-for="item in group.items" :key="item.sessionId" class="history-row" :class="{ selected: selected === item.sessionId }">
             <button type="button" class="session" :aria-current="selected === item.sessionId ? 'true' : undefined"
               :title="item.title" :disabled="navigationLocked" @click="emit('open', item.sessionId)">
-              <MessageSquare :size="15" /><span>{{ item.title || "未命名对话" }}</span>
+              <MessageSquare :size="15" aria-hidden="true" /><span>{{ item.title || "未命名对话" }}</span>
             </button>
             <span v-if="item.lastActiveMs" class="session-date">{{ dateLabel.format(item.lastActiveMs) }}</span>
-            <button type="button" class="icon-button archive-action" title="归档对话" :aria-label="`归档：${item.title}`"
-              :disabled="archiving !== null" @click="emit('archive', item)"><Archive :size="15" /></button>
+            <button type="button" class="icon-button archive-action" title="归档对话" :aria-label="`归档：${item.title || '未命名对话'}`"
+              :disabled="archiving !== null" @click="emit('archive', item)"><Archive :size="15" aria-hidden="true" /></button>
           </li>
         </ul>
       </template>
@@ -123,7 +123,7 @@ async function signOut(): Promise<void> {
 .history-list h2 { display: flex; align-items: center; gap: 7px; margin: 0 6px 9px; color: var(--chat-muted); font-size: 12px; font-weight: 650; }
 .history-hint { margin: 7px 7px 12px; font-size: 12px; color: var(--chat-muted); }
 .history-hint button { padding: 0 2px; color: var(--chat-accent); border: 0; background: none; text-decoration: underline; }
-.history-list ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.history-list ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
 .history-row { position: relative; display: flex; align-items: center; border-radius: 8px; min-height: 40px; }
 .history-row:hover { background: #e9edea; }
 .history-row.selected { background: var(--chat-accent-soft); color: var(--chat-accent); }
@@ -134,8 +134,8 @@ async function signOut(): Promise<void> {
 .session-date { position: absolute; right: 8px; font-size: 10px; color: var(--chat-muted); pointer-events: none; }
 .icon-button { border: 0; padding: 0; background: transparent; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 7px; color: var(--chat-muted); }
 .icon-button:hover:not(:disabled) { background: #dfe7e2; color: var(--chat-ink); }
-.archive-action { position: absolute; right: 4px; opacity: 0; }
-.history-row:hover .archive-action, .history-row:focus-within .archive-action { opacity: 1; }
+.archive-action { position: absolute; right: 4px; opacity: 0; pointer-events: none; }
+.history-row:hover .archive-action, .history-row:focus-within .archive-action { opacity: 1; pointer-events: auto; }
 .history-row:hover .session-date, .history-row:focus-within .session-date { visibility: hidden; }
 .archive-list { border-top: 1px solid var(--chat-line); margin-top: 15px; padding-top: 8px; }
 .archive-list summary, .manage { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 8px; cursor: pointer; border-radius: 7px; color: var(--chat-muted); font-size: 12px; list-style: none; }
@@ -147,5 +147,5 @@ summary::-webkit-details-marker { display: none; }
 .account { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 6px 4px 1px; }
 .avatar { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: #dfeae2; color: var(--chat-accent); font-size: 13px; font-weight: 650; }
 .account-name { flex: 1; font-size: 13px; font-weight: 560; }
-@media (hover: none) { .archive-action { opacity: 1; } .session-date { display: none; } }
+@media (hover: none) { .archive-action { opacity: 1; pointer-events: auto; } .session-date { display: none; } }
 </style>
