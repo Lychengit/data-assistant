@@ -1,19 +1,10 @@
 <script setup lang="ts">
 import { useRoute, useRouter } from "vue-router";
+import { adminLinks } from "@/lib/adminNavigation";
 import { auth, isAdmin, isLoggedIn, logout } from "@/stores/auth";
 
 const route = useRoute();
 const router = useRouter();
-
-const adminLinks = [
-  { to: "/admin/knowledge", label: "知识库" },
-  { to: "/admin/role-grant", label: "角色授权（技能/接口）" },
-  { to: "/admin/skill", label: "技能包 M3" },
-  { to: "/admin/api", label: "接口启停" },
-  { to: "/admin/metric", label: "口径字典 M5" },
-  { to: "/admin/llm", label: "模型供应商" },
-  { to: "/admin/audit", label: "审计 M6" }
-];
 
 async function signOut(): Promise<void> {
   await logout();
@@ -22,7 +13,7 @@ async function signOut(): Promise<void> {
 </script>
 
 <template>
-  <header v-if="isLoggedIn" class="topbar">
+  <header v-if="isLoggedIn && route.name !== 'chat'" class="topbar">
     <div class="row">
       <strong>数据助手</strong>
       <nav class="row">
@@ -37,12 +28,16 @@ async function signOut(): Promise<void> {
       <button @click="signOut">登出</button>
     </div>
   </header>
-  <main :class="route.meta.public ? '' : 'page'">
+  <main :class="route.name === 'chat' ? 'chat-page' : route.meta.public ? '' : 'page'">
     <RouterView />
   </main>
 </template>
 
 <style scoped>
+.chat-page {
+  height: 100%;
+}
+
 .topbar {
   display: flex;
   justify-content: space-between;

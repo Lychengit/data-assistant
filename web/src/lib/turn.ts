@@ -206,6 +206,10 @@ export function applyEvent(turn: Turn, event: StreamEvent): void {
         turn.error = null;
         return;
       }
+      if (turn.confirm) {
+        turn.status = "awaiting";
+        return;
+      }
       turn.status = turn.error ? "error" : "done";
       return;
     default:

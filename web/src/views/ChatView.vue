@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { ArrowDown, ArrowRight, ArrowUp, ChartNoAxesCombined, ChevronRight, CircleAlert, Clock3, Database, LibraryBig, Menu, SlidersHorizontal, Square } from "lucide-vue-next";
 import * as agent from "@/api/agent";
 import { ApiError } from "@/api/http";
+import ChatHistory from "@/components/ChatHistory.vue";
 import TurnBlock from "@/components/TurnBlock.vue";
 import { ChatStream, type StreamEvent, type StreamStatus } from "@/lib/sse";
 import { applyEvent, newTurn, settleWithoutDone, type Turn } from "@/lib/turn";
-import { ensureFreshToken } from "@/stores/auth";
+import { auth, ensureFreshToken } from "@/stores/auth";
 
 /**
  * 对话页（§12.1 / §12.2 / §19.4）：Codex 风格流式展示「意图 → 权限 → 工具 → 思考 → 答案」，
@@ -25,6 +27,15 @@ const streamStatus = ref<StreamStatus | "idle">("idle");
 const streamDetail = ref<string | null>(null);
 const showReasoning = ref(false);
 const scroller = ref<HTMLElement | null>(null);
+const composerInput = ref<HTMLTextAreaElement | null>(null);
+const historyDrawer = ref<HTMLDialogElement | null>(null);
+const followLatest = ref(true);
+const confirming = ref(false);
+const stopping = ref(false);
+const historyFailed = ref(false);
+const needsReconnect = ref(false);
+let historyRequest = 0;
+let disposed = false;
 /** 已收到的最后一条事件 seq：重连时带回去当起点，服务端只补后面那段（§19.4） */
 const lastSeq = ref<number | null>(null);
 /** 我的历史会话（服务端按最后活动倒序） */
@@ -36,8 +47,17 @@ const sessionsLoaded = ref(false);
 const sessionsFailed = ref(false);
 /** 正在归档 / 取消归档的会话号：期间禁掉那个按钮，免得连点两下发两次相反的请求 */
 const archiving = ref<string | null>(null);
-/** 「已归档」分区是否展开：默认收起，主列表只放还在用的会话 */
-const showArchived = ref(false);
+const navigationLocked = computed(() => busy.value || confirming.value || stopping.value);
+const currentTitle = computed(() =>
+  sessions.value.find((item) => item.sessionId === sessionId.value)?.title
+  || turns.value.find((turn) => !turn.scheduledLabel)?.question
+  || (sessionId.value ? "当前对话" : "新对话")
+);
+const suggestions = [
+  { icon: LibraryBig, tone: "sage", name: "查知识库", prompt: "我可以访问哪些知识库？列出它们支持的检索方式。" },
+  { icon: Database, tone: "blue", name: "分析业务数据", prompt: "我可以查询哪些业务数据？给出一个适合我的分析示例。" },
+  { icon: Clock3, tone: "sand", name: "查看定时任务", prompt: "查看我有哪些定时任务，并列出各任务的下次执行时间。" }
+];
 
 /**
  * 正在生成的那一轮（没有就是 null）：发送键就在这时变成停止键。
@@ -46,8 +66,6 @@ const showArchived = ref(false);
  * 按钮就会「点不动」或者「停不下来」。
  */
 const runningTurn = computed(() => turns.value.find((turn) => turn.status === "running") ?? null);
-/** 停止请求在途：期间禁掉按钮，免得连点两下发两次 */
-const stopping = ref(false);
 /** 停下之后状态行上的那句话：接口响应和收流事件两处都会用到，抽出来免得同一件事两种说法 */
 const STOPPED_HINT = "已停止这一轮，可以接着问下一轮";
 
@@ -57,7 +75,7 @@ let pendingTicket: string | null = null;
 let active: Turn | null = null;
 
 /** 会话快照：刷新页面后靠它把会话与光标接回来（§19.4 刷新不丢答案）。 */
-const STORAGE_KEY = "doctor-assistant.chat";
+const storageKey = `doctor-assistant.chat.${encodeURIComponent(auth.userId ?? "")}`;
 
 interface ChatSnapshot {
   sessionId: string;
@@ -66,27 +84,29 @@ interface ChatSnapshot {
 }
 
 function persist(): void {
-  if (!sessionId.value) {
-    sessionStorage.removeItem(STORAGE_KEY);
-    return;
+  if (!auth.userId) return;
+  try {
+    if (!sessionId.value) {
+      sessionStorage.removeItem(storageKey);
+      return;
+    }
+    const snapshot: ChatSnapshot = { sessionId: sessionId.value, lastSeq: lastSeq.value, turns: turns.value };
+    sessionStorage.setItem(storageKey, JSON.stringify(snapshot));
+  } catch {
+    // 完整历史仍在服务端。浏览器缓存空间耗尽时不影响继续接收回复。
   }
-  const snapshot: ChatSnapshot = {
-    sessionId: sessionId.value,
-    lastSeq: lastSeq.value,
-    turns: turns.value
-  };
-  sessionStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
 }
 
 function restoreChat(): void {
-  const raw = sessionStorage.getItem(STORAGE_KEY);
+  sessionStorage.removeItem("doctor-assistant.chat");
+  const raw = sessionStorage.getItem(storageKey);
   if (!raw) {
     return;
   }
   try {
     const saved = JSON.parse(raw) as ChatSnapshot;
     if (!saved.sessionId || !Array.isArray(saved.turns) || !saved.turns.length) {
-      sessionStorage.removeItem(STORAGE_KEY);
+      sessionStorage.removeItem(storageKey);
       return;
     }
     sessionId.value = saved.sessionId;
@@ -101,7 +121,7 @@ function restoreChat(): void {
       streamDetail.value = "已接回上次的会话，点「重新连接」从上次的位置接着看";
     }
   } catch {
-    sessionStorage.removeItem(STORAGE_KEY);
+    sessionStorage.removeItem(storageKey);
   }
 }
 
@@ -122,24 +142,6 @@ async function loadSessions(): Promise<void> {
     sessionsLoaded.value = true;
   }
 }
-
-/**
- * 左侧列表的一句话状态。
- *
- * 空列表必须说清是「还没读出来」还是「真的没有」：两者在界面上一模一样，
- * 而用户看到「还没有历史会话」的第一反应是历史被清空了。
- */
-const sessionListHint = computed(() => {
-  // 读失败优先说失败：它比「正在载入…」更需要用户动手（刷新）
-  if (sessionsFailed.value) {
-    return "历史会话读取失败，刷新页面重试";
-  }
-  return historyLoading.value || !sessionsLoaded.value ? "正在载入…" : "";
-});
-
-/** 主列表只放未归档的：归档是「从列表里收起来」，不是删（§8.3 / §20.5）。 */
-const activeSessions = computed(() => sessions.value.filter((item) => !item.archived));
-const archivedSessions = computed(() => sessions.value.filter((item) => item.archived));
 
 /**
  * 归档 / 取消归档（逻辑标记，不是删除）。
@@ -167,23 +169,28 @@ async function toggleArchive(item: agent.SessionSummary): Promise<void> {
 
 /** 切换历史会话：先摘掉旧连接，再用回放事件重建整个对话。 */
 async function openSession(id: string, refresh = false): Promise<void> {
-  if (!refresh && id === sessionId.value) {
-    return;
-  }
+  if (navigationLocked.value || disposed) return;
+  historyDrawer.value?.close();
+  if (!refresh && id === sessionId.value) return;
+  const request = ++historyRequest;
   // 先摘引用再 close：close() 会同步回调 closed，留着引用会把「主动切走」记成「连接失败」
   detachStream();
   sessionId.value = id;
   if (!refresh) {
+    question.value = "";
+    followLatest.value = true;
     turns.value = [];
     active = null;
   }
   lastSeq.value = null;
   streamStatus.value = "idle";
   streamDetail.value = null;
+  needsReconnect.value = false;
+  historyFailed.value = false;
   historyLoading.value = true;
   try {
     const history = await agent.sessionHistory(id);
-    if (sessionId.value !== id) return;
+    if (disposed || request !== historyRequest) return;
     turns.value = [];
     let maxSeq: number | null = null;
     for (const slice of history) {
@@ -211,9 +218,12 @@ async function openSession(id: string, refresh = false): Promise<void> {
       attach();
     }
   } catch (error) {
-    if (sessionId.value === id) reportError(error);
+    if (!disposed && request === historyRequest) {
+      historyFailed.value = true;
+      reportError(error);
+    }
   } finally {
-    if (sessionId.value === id) {
+    if (!disposed && request === historyRequest) {
       historyLoading.value = false;
       persist();
       await scrollToEnd();
@@ -229,11 +239,11 @@ let scheduleSession: string | null = null;
 // 当前聊天空闲时，比较后台执行修订号。只有发生变化才重新请求完整聊天历史。
 async function checkScheduledReplies(): Promise<void> {
   const id = sessionId.value;
-  if (!id || checkingSchedule || document.hidden || historyLoading.value || busy.value || runningTurn.value) return;
+  if (!id || disposed || checkingSchedule || document.hidden || historyLoading.value || navigationLocked.value || runningTurn.value || needsReconnect.value) return;
   checkingSchedule = true;
   try {
     const revision = await agent.scheduledRevision(id);
-    if (sessionId.value !== id || historyLoading.value || busy.value || runningTurn.value) return;
+    if (disposed || sessionId.value !== id || historyLoading.value || navigationLocked.value || runningTurn.value || needsReconnect.value) return;
     if (scheduleSession !== id) {
       scheduleSession = id;
       scheduleRevision = "none";
@@ -253,20 +263,24 @@ async function send(): Promise<void> {
   const text = question.value.trim();
   // 生成中不发新一轮：服务端的轮次闸门本来也会拒（「上一轮还在处理中」），
   // 但让界面自己先说清楚更好——这段时间发送键已经变成停止键了。
-  if (!text || busy.value || historyLoading.value || runningTurn.value || !(await ensureFreshToken())) {
+  if (!text || navigationLocked.value || historyLoading.value || historyFailed.value || runningTurn.value) {
     return;
   }
   busy.value = true;
   streamDetail.value = null;
   try {
+    if (!(await ensureFreshToken()) || disposed) return;
     if (!sessionId.value) {
       sessionId.value = await agent.createSession();
+      if (disposed) return;
     }
     // 先向已登录接口提交文字拿到入场券，再用券订阅 SSE，登录令牌留在正常 API 请求头。
     const ticket = await agent.startTurn(sessionId.value, text);
-    question.value = "";
+    if (disposed) return;
+    if (question.value.trim() === text) question.value = "";
     // 游标**不清零**：同一会话的下一轮从上一轮结束的 seq 往后接，否则服务端会把整段重播回来
     active = pushTurn(newTurn(ticket.turnId, text));
+    followLatest.value = true;
     pendingTicket = ticket.ticket;
     persist();
     attach();
@@ -282,22 +296,29 @@ async function send(): Promise<void> {
 
 /** HITL 确认（§19.9）：服务端续跑并给一张新券，我们换券继续看同一轮。 */
 async function answerConfirm(turn: Turn, confirmId: string, approved: boolean): Promise<void> {
-  if (!sessionId.value) {
+  if (!sessionId.value || navigationLocked.value) {
     return;
   }
+  confirming.value = true;
   try {
     const ticket = await agent.confirm(sessionId.value, confirmId, approved);
+    if (disposed) return;
     turn.confirm = null;
+    turn.error = null;
     turn.status = "running";
     active = turn;
+    followLatest.value = true;
     pendingTicket = ticket.ticket;
     attach();
   } catch (error) {
     reportError(error, turn);
+  } finally {
+    confirming.value = false;
   }
 }
 
 function attach(): void {
+  needsReconnect.value = false;
   // 先摘引用、再关旧连接：close() 会**同步**回调 closed，此刻 stream 仍指着旧实例，
   // 守卫 stream !== self 拦不住它，就把「上一轮正常关闭」记到了刚开始的这一轮头上。
   const previous = stream;
@@ -348,7 +369,10 @@ function attach(): void {
       streamDetail.value = detail ?? null;
       if ((status === "failed" || status === "closed") && active && active.status === "running") {
         // 连接没了但这一轮还没跑完：如实告诉用户「没看完」，而不是假装回答结束了
-        settleWithoutDone(active, detail ?? "连接已断开，可点「重新连接」接着看");
+        const reason = detail ?? "连接已断开，可以重新连接接着看";
+        needsReconnect.value = true;
+        streamDetail.value = reason;
+        settleWithoutDone(active, reason);
       }
       persist();
     }
@@ -368,13 +392,8 @@ function detachStream(): void {
 
 /** 手动续看：换券重连，从上次收到的位置继续（§19.4 断线续传）。 */
 async function reconnect(): Promise<void> {
-  if (!sessionId.value) {
-    return;
-  }
+  if (!sessionId.value || !active || !needsReconnect.value || navigationLocked.value) return;
   streamDetail.value = null;
-  if (!active) {
-    active = pushTurn(newTurn(`resume-${Date.now()}`, "（接着看上一轮）"));
-  }
   active.status = "running";
   active.error = null;
   persist();
@@ -382,9 +401,12 @@ async function reconnect(): Promise<void> {
 }
 
 function stopReceiving(): void {
-  // 只停「接收」：答案仍在服务端继续生成，随时可以重连回来看（§19.4）
-  stream?.close();
+  if (!active || active.status !== "running") return;
+  // 主动暂停只关掉浏览器的连接，保留已收的内容和游标。
+  detachStream();
   streamStatus.value = "closed";
+  streamDetail.value = "已暂停接收，回复仍可继续生成。";
+  needsReconnect.value = true;
 }
 
 /**
@@ -409,6 +431,7 @@ async function stopGenerating(): Promise<void> {
     const result = await agent.stopTurn(sessionId.value);
     if (result.stopped && turn.status === "running") {
       turn.status = "stopped";
+      needsReconnect.value = false;
     }
     streamDetail.value = result.stopped ? STOPPED_HINT : "这一轮已经跑完了，没有可停的";
     persist();
@@ -425,14 +448,23 @@ async function stopGenerating(): Promise<void> {
  * 这正是这次的要点——以前「新会话」把整个页面清成空白，历史会话就再也找不回来了。
  */
 function newSession(): void {
+  if (navigationLocked.value) return;
+  historyDrawer.value?.close();
+  historyRequest++;
   detachStream();
   sessionId.value = null;
   turns.value = [];
   active = null;
+  question.value = "";
+  historyLoading.value = false;
+  historyFailed.value = false;
+  followLatest.value = true;
   lastSeq.value = null;
   streamStatus.value = "idle";
   streamDetail.value = null;
+  needsReconnect.value = false;
   persist();
+  void nextTick(() => composerInput.value?.focus({ preventScroll: true }));
 }
 
 /**
@@ -461,30 +493,24 @@ function reportError(error: unknown, turn?: Turn): void {
   }
 }
 
-function relativeTime(ms: number): string {
-  if (!ms) {
-    return "";
-  }
-  const delta = Date.now() - ms;
-  if (delta < 60_000) {
-    return "刚刚";
-  }
-  if (delta < 3_600_000) {
-    return `${Math.floor(delta / 60_000)} 分钟前`;
-  }
-  if (delta < 86_400_000) {
-    return `${Math.floor(delta / 3_600_000)} 小时前`;
-  }
-  const at = new Date(ms);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return at.getFullYear() === new Date().getFullYear()
-    ? `${at.getMonth() + 1} 月 ${at.getDate()} 日`
-    : `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+function suggest(prompt: string): void {
+  question.value = prompt;
+  composerInput.value?.focus({ preventScroll: true });
+}
+
+function updateScroll(): void {
+  const pane = scroller.value;
+  if (pane) followLatest.value = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 80;
+}
+
+function jumpToLatest(): void {
+  followLatest.value = true;
+  void scrollToEnd();
 }
 
 async function scrollToEnd(): Promise<void> {
   await nextTick();
-  if (scroller.value) {
+  if (scroller.value && followLatest.value) {
     scroller.value.scrollTop = scroller.value.scrollHeight;
   }
 }
@@ -501,326 +527,225 @@ function pushTurn(turn: Turn): Turn {
 }
 
 onMounted(async () => {
+  const firstRead = historyRequest;
   await loadSessions();
-  restoreChat();
-  // 新开的标签页没有会话快照，但历史在服务端：直接接上最近聊过的那个（Codex 的做法）
-  if (!sessionId.value && sessions.value.length) {
-    await openSession(sessions.value[0].sessionId);
-  } else if (sessionId.value) {
-    await openSession(sessionId.value, true);
+  if (disposed) return;
+  if (firstRead === historyRequest && !busy.value && !sessionId.value && !question.value) {
+    restoreChat();
+    // 新标签页优先接回最近未归档的对话。
+    const previous = sessionId.value ?? sessions.value.find((item) => !item.archived)?.sessionId;
+    if (previous) await openSession(previous, sessionId.value === previous);
   }
+  if (disposed) return;
   void checkScheduledReplies();
   schedulePoll = window.setInterval(checkScheduledReplies, 5000);
   document.addEventListener("visibilitychange", checkScheduledReplies);
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
   window.clearInterval(schedulePoll);
   document.removeEventListener("visibilitychange", checkScheduledReplies);
   persist();
-  stream?.close();
+  detachStream();
+});
+
+watch(question, async () => {
+  await nextTick();
+  const input = composerInput.value;
+  if (!input) return;
+  input.style.height = "auto";
+  input.style.height = `${Math.min(input.scrollHeight, 170)}px`;
 });
 </script>
 
 <template>
   <div class="chat-layout">
-    <aside class="side panel">
-      <button class="primary new" @click="newSession">＋ 新会话</button>
-      <p v-if="sessionListHint" class="muted side-hint">{{ sessionListHint }}</p>
-      <p v-else-if="!activeSessions.length && !archivedSessions.length" class="muted side-hint">还没有历史会话</p>
-      <ul class="session-list">
-        <li v-for="item in activeSessions" :key="item.sessionId" class="side-row">
-          <button
-            class="session"
-            :class="{ active: item.sessionId === sessionId }"
-            :title="item.title"
-            @click="openSession(item.sessionId)"
-          >
-            <span class="title">{{ item.title }}</span>
-            <span class="muted meta">{{ item.questions }} 问 · {{ relativeTime(item.lastActiveMs) }}</span>
-          </button>
-          <button
-            class="icon"
-            :disabled="archiving === item.sessionId"
-            title="归档：只是从列表里收起来，不会删除，随时可以取消归档"
-            @click.stop="toggleArchive(item)"
-          >
-            归档
-          </button>
-        </li>
-      </ul>
+    <div class="desktop-history">
+      <ChatHistory :sessions="sessions" :selected="sessionId" :loaded="sessionsLoaded" :failed="sessionsFailed"
+        :archiving="archiving" :navigation-locked="navigationLocked"
+        @new="newSession" @open="openSession" @archive="toggleArchive" @retry="loadSessions" />
+    </div>
+    <dialog ref="historyDrawer" class="history-drawer" aria-label="历史对话" @click.self="historyDrawer?.close()">
+      <ChatHistory drawer :sessions="sessions" :selected="sessionId" :loaded="sessionsLoaded" :failed="sessionsFailed"
+        :archiving="archiving" :navigation-locked="navigationLocked"
+        @new="newSession" @open="openSession" @archive="toggleArchive" @retry="loadSessions" @close="historyDrawer?.close()" />
+    </dialog>
 
-      <div v-if="archivedSessions.length" class="archived">
-        <button class="muted toggle" @click="showArchived = !showArchived">
-          {{ showArchived ? "▾" : "▸" }} 已归档（{{ archivedSessions.length }}）
+    <section class="chat-workspace" aria-label="聊天窗口">
+      <header class="workspace-header">
+        <div class="header-title">
+          <button type="button" class="toolbar-button mobile-menu" title="历史对话" aria-label="打开历史对话"
+            @click="historyDrawer?.showModal()"><Menu :size="20" /></button>
+          <span class="workspace-label">对话</span><ChevronRight class="breadcrumb-separator" :size="14" />
+          <h1 :title="currentTitle">{{ currentTitle }}</h1>
+        </div>
+        <div class="header-actions">
+          <span v-if="runningTurn && !streamDetail" class="live-state"><i></i>{{ streamStatus === "connecting" ? "正在连接" : "正在处理" }}</span>
+          <details class="chat-settings">
+            <summary class="toolbar-button" title="对话设置" aria-label="对话设置"><SlidersHorizontal :size="18" /></summary>
+            <div class="settings-menu">
+              <label><input v-model="showReasoning" type="checkbox" /> 显示推理原文</label>
+              <button v-if="streamStatus === 'open' && runningTurn" type="button" @click="stopReceiving">暂停接收回复</button>
+              <button v-else-if="needsReconnect" type="button" @click="reconnect">继续接收回复</button>
+            </div>
+          </details>
+        </div>
+      </header>
+
+      <div v-if="streamDetail" class="chat-notice" role="status">
+        <CircleAlert :size="16" /><span>{{ streamDetail }}</span>
+        <button v-if="historyFailed && sessionId" type="button" @click="openSession(sessionId, true)">重新加载</button>
+        <button v-else-if="needsReconnect" type="button" @click="reconnect">继续接收</button>
+      </div>
+      <div class="transcript-pane">
+        <div ref="scroller" class="transcript-scroll" @scroll.passive="updateScroll">
+          <div v-if="historyLoading && !turns.length" class="loading-state" role="status">正在加载对话…</div>
+          <div v-else-if="!turns.length && !historyFailed" class="welcome">
+            <div class="welcome-mark"><ChartNoAxesCombined :size="29" :stroke-width="1.8" /></div>
+            <h2>今天想了解什么？</h2>
+            <p>查找资料、分析数据，或安排稍后执行的任务。</p>
+            <div class="suggestions">
+              <button v-for="item in suggestions" :key="item.name" type="button" @click="suggest(item.prompt)">
+                <span class="suggestion-icon" :class="item.tone"><component :is="item.icon" :size="18" :stroke-width="1.8" /></span>
+                <span>{{ item.name }}</span>
+                <ArrowRight :size="15" class="suggestion-arrow" />
+              </button>
+            </div>
+          </div>
+          <div v-else-if="turns.length" class="transcript">
+            <TurnBlock v-for="turn in turns" :key="turn.id" :turn="turn" :show-reasoning="showReasoning"
+              :confirm-pending="confirming" @confirm="(id, approved) => answerConfirm(turn, id, approved)"
+              @use-candidate="suggest" />
+          </div>
+        </div>
+        <button v-if="turns.length && !followLatest" type="button" class="jump-button" @click="jumpToLatest">
+          <ArrowDown :size="15" /> 回到最新
         </button>
-        <ul v-if="showArchived" class="session-list">
-          <li v-for="item in archivedSessions" :key="item.sessionId" class="side-row">
-            <button
-              class="session"
-              :class="{ active: item.sessionId === sessionId }"
-              :title="item.title"
-              @click="openSession(item.sessionId)"
-            >
-              <span class="title">{{ item.title }}</span>
-              <span class="muted meta">{{ item.questions }} 问 · 已归档</span>
+      </div>
+
+      <footer class="composer-area">
+        <form class="composer" @submit.prevent="send">
+          <textarea ref="composerInput" v-model="question" rows="1" placeholder="输入你的问题…"
+            aria-label="给数据助手发消息" :disabled="historyFailed" @keydown.enter="onComposerEnter"></textarea>
+          <div class="composer-toolbar">
+            <span class="keyboard-hint"><kbd>Enter</kbd> 发送<span class="shortcut-divider"></span><kbd>Shift + Enter</kbd> 换行</span>
+            <button v-if="runningTurn" type="button" class="send-button stop-button" aria-label="停止生成" title="停止生成"
+              :disabled="stopping" @click="stopGenerating"><Square :size="15" fill="currentColor" /> <span>停止</span></button>
+            <button v-else class="send-button" type="submit" :disabled="navigationLocked || historyLoading || historyFailed || !question.trim()">
+              <ArrowUp :size="17" :stroke-width="2.4" /> <span>{{ busy ? "发送中" : "发送" }}</span>
             </button>
-            <button
-              class="icon"
-              :disabled="archiving === item.sessionId"
-              title="取消归档：会话一直都在，归档只是收起来"
-              @click.stop="toggleArchive(item)"
-            >
-              恢复
-            </button>
-          </li>
-        </ul>
-      </div>
-    </aside>
-
-    <section class="chat">
-      <div class="row head">
-        <h1>对话</h1>
-        <span class="tag">{{ sessionId ? `会话 ${sessionId.slice(0, 8)}…` : "尚未建立会话" }}</span>
-        <span class="grow"></span>
-        <label class="row switch">
-          <input v-model="showReasoning" type="checkbox" />
-          <span class="muted">显示推理原文（默认只看步骤卡，§20.6）</span>
-        </label>
-        <button v-if="streamStatus !== 'open'" :disabled="!sessionId" @click="reconnect">重新连接</button>
-        <button v-else @click="stopReceiving">停止接收</button>
-      </div>
-
-      <div v-if="streamStatus !== 'idle'" class="row status">
-        <span class="tag" :class="{ ok: streamStatus === 'open', warn: streamStatus === 'reconnecting', danger: streamStatus === 'failed' }">
-          {{ streamStatus }}
-        </span>
-        <span v-if="streamDetail" class="muted">{{ streamDetail }}</span>
-      </div>
-
-      <div ref="scroller" class="scroll">
-        <p v-if="!turns.length" class="muted empty">
-          问点什么吧。每一步都会显示出来：意图、权限判定、工具调用、步骤卡，最后是带数据来源的答案。
-        </p>
-        <TurnBlock
-          v-for="turn in turns"
-          :key="turn.id"
-          :turn="turn"
-          :show-reasoning="showReasoning"
-          @confirm="(confirmId, approved) => answerConfirm(turn, confirmId, approved)"
-        />
-      </div>
-
-      <form class="composer" @submit.prevent="send">
-        <textarea
-          v-model="question"
-          rows="3"
-          placeholder="例如：上个月心内科各医生的门诊量排名（Enter 发送，Shift+Enter 换行）"
-          @keydown.enter="onComposerEnter"
-        ></textarea>
-        <!-- 生成中就把「发送」换成停止键（Codex 的做法）：它停的是服务端这一轮，不是「不看了」 -->
-        <button
-          v-if="runningTurn"
-          type="button"
-          class="danger stop"
-          :disabled="stopping"
-          title="停止生成：取消这一轮（已产出的内容保留），停完可以马上接着问"
-          aria-label="停止生成"
-          @click="stopGenerating"
-        >
-          <svg class="stop-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5" /></svg>
-        </button>
-        <button v-else class="primary" type="submit" :disabled="busy || !question.trim()">
-          {{ busy ? "发送中…" : "发送" }}
-        </button>
-      </form>
+          </div>
+        </form>
+      </footer>
     </section>
   </div>
 </template>
 
 <style scoped>
 .chat-layout {
-  display: flex;
-  gap: 12px;
-  height: calc(100vh - 120px);
-}
-
-.side {
-  flex: 0 0 240px;
-  width: 240px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px;
-  overflow-y: auto;
-}
-
-.side .new {
-  width: 100%;
-}
-
-.side-hint {
-  margin: 0;
-  font-size: 12px;
-}
-
-.session-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.session {
-  width: 100%;
-  text-align: left;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px 8px;
-  border-color: transparent;
-  background: transparent;
-}
-
-.session:hover {
-  background: #fafbfc;
-}
-
-.session.active {
-  background: var(--brand-soft);
-  border-color: #c7d7fb;
-  color: var(--brand);
-}
-
-.session .title {
-  max-width: 100%;
+  --chat-side: #f3f5f2;
+  --chat-paper: #fdfdfb;
+  --chat-ink: #17241e;
+  --chat-muted: #52635a;
+  --chat-line: #dce4de;
+  --chat-accent: #226047;
+  --chat-accent-hover: #194e39;
+  --chat-accent-soft: #e1eee5;
+  --chat-width: 800px;
+  display: grid;
+  grid-template-columns: minmax(234px, 265px) minmax(0, 1fr);
+  height: 100%;
+  height: 100dvh;
+  min-height: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 13px;
+  background: var(--chat-paper);
+  color: var(--chat-ink);
+  font-family: "Inter", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
 }
-
-.session .meta {
-  font-size: 11px;
+.chat-layout :deep(:focus-visible) { outline: 2px solid var(--chat-accent); outline-offset: 3px; }
+.desktop-history { overflow: hidden; border-right: 1px solid var(--chat-line); }
+.chat-workspace { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.workspace-header { min-height: 66px; padding: 0 25px; border-bottom: 1px solid var(--chat-line); display: flex; align-items: center; justify-content: space-between; gap: 10px; background: #fff; z-index: 2; }
+.header-title, .header-actions { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.header-actions { flex: none; }
+.header-title h1 { margin: 0; min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: 15px; font-weight: 660; }
+.workspace-label, .breadcrumb-separator { color: var(--chat-muted); flex: none; font-size: 13px; }
+.toolbar-button { display: grid; place-items: center; width: 37px; height: 37px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--chat-muted); cursor: pointer; padding: 0; }
+.toolbar-button:hover, .chat-settings[open] summary { background: var(--chat-side); color: var(--chat-ink); border-color: var(--chat-line); }
+.mobile-menu { display: none; }
+.chat-settings { position: relative; }
+.chat-settings summary { list-style: none; }
+.chat-settings summary::-webkit-details-marker { display: none; }
+.settings-menu { position: absolute; inset-inline-end: 0; top: calc(100% + 8px); min-width: 170px; border-radius: 10px; border: 1px solid var(--chat-line); padding: 7px; background: #fff; box-shadow: 0 10px 26px #1a3c2620; }
+.settings-menu label, .settings-menu button { display: flex; align-items: center; gap: 9px; min-height: 37px; text-align: left; white-space: nowrap; width: 100%; padding: 4px 9px; border: 0; border-radius: 7px; cursor: pointer; font-size: 13px; }
+.settings-menu label:hover, .settings-menu button:hover { background: var(--chat-side); }
+.settings-menu input { width: auto; accent-color: var(--chat-accent); }
+.live-state { display: flex; align-items: center; gap: 6px; color: var(--chat-muted); font-size: 12px; }
+.live-state i { display: block; width: 7px; height: 7px; border-radius: 50%; background: #3f8e63; }
+.chat-notice { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: #f7f4e9; border: 1px solid #e9e1cc; color: #69572e; border-radius: 8px; margin: 9px auto 0; width: min(var(--chat-width), calc(100% - 42px)); font-size: 13px; }
+.chat-notice svg { flex: none; }
+.chat-notice span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.chat-notice button { white-space: nowrap; flex: none; border: 0; padding: 3px 6px; background: transparent; color: inherit; text-decoration: underline; }
+.transcript-pane { position: relative; flex: 1 1 auto; min-height: 0; }
+.transcript-scroll { height: 100%; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.transcript { width: min(var(--chat-width), calc(100% - 56px)); margin: 0 auto; padding: 29px 0 30px; }
+.loading-state { margin: 42px auto 0; text-align: center; color: var(--chat-muted); }
+.welcome { width: min(var(--chat-width), calc(100% - 56px)); min-height: 100%; margin: 0 auto; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; padding: 32px 0 42px; }
+.welcome-mark { display: grid; place-items: center; width: 57px; height: 57px; border: 1px solid #d2e4d8; border-radius: 15px; margin-bottom: 18px; background: linear-gradient(150deg, #edf5ed, #deebe1); color: var(--chat-accent); }
+.welcome h2 { margin: 0; color: var(--chat-ink); font-size: clamp(26px, 3.3vw, 39px); line-height: 1.35; letter-spacing: -.045em; font-weight: 730; }
+.welcome p { color: var(--chat-muted); margin: 9px 0 25px; font-size: 14px; }
+.suggestions { width: 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.suggestions button { min-width: 0; min-height: 57px; display: flex; align-items: center; gap: 10px; padding: 9px 11px; text-align: left; font-weight: 600; font-size: 13px; color: var(--chat-ink); background: #fff; border: 1px solid var(--chat-line); border-radius: 11px; box-shadow: 0 2px 3px #16241c06; }
+.suggestions button:hover { border-color: #91b49f; background: #f6faf6; }
+.suggestion-icon { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 7px; flex: none; }
+.sage { background: #e5f1e7; color: #28664c; }
+.blue { background: #ebf0f7; color: #425f84; }
+.sand { background: #f4ede1; color: #785d2c; }
+.suggestion-arrow { margin-left: auto; color: var(--chat-muted); flex: none; }
+.jump-button { display: flex; align-items: center; gap: 6px; position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%); padding: 6px 11px; border: 1px solid var(--chat-line); border-radius: 999px; background: #fff; color: var(--chat-accent); box-shadow: 0 3px 12px #233b271c; font-size: 12px; }
+.jump-button:hover { background: var(--chat-accent-soft); }
+.composer-area { flex: none; padding: 10px 28px max(18px, env(safe-area-inset-bottom)); background: var(--chat-paper); }
+.composer { width: min(var(--chat-width), 100%); margin: 0 auto; border-radius: 15px; border: 1px solid #cedbd2; background: #fff; box-shadow: 0 5px 20px #1833220e; padding: 12px 12px 9px; transition: border-color .15s, box-shadow .15s; }
+.composer:focus-within { border-color: #88ae97; box-shadow: 0 0 0 3px #dceee2a6, 0 5px 20px #1833220e; }
+.composer textarea { display: block; min-height: 43px; max-height: 170px; border: 0; border-radius: 0; background: transparent; padding: 4px 6px; resize: none; outline: none !important; font: inherit; font-size: 15px; line-height: 1.6; }
+.composer textarea::placeholder { color: #65746c; }
+.composer-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.keyboard-hint { display: flex; align-items: center; gap: 5px; color: var(--chat-muted); font-size: 11px; padding-left: 5px; }
+kbd { font: inherit; background: var(--chat-side); padding: 0 5px; border: 1px solid var(--chat-line); border-radius: 4px; }
+.shortcut-divider { width: 1px; height: 12px; margin: 0 3px; background: var(--chat-line); }
+.send-button { margin-left: auto; min-height: 36px; padding: 0 11px; display: flex; justify-content: center; align-items: center; gap: 5px; border: 1px solid var(--chat-accent); background: var(--chat-accent); color: white; border-radius: 8px; font-size: 13px; font-weight: 650; }
+.send-button:hover:not(:disabled) { background: var(--chat-accent-hover); }
+.send-button:disabled { background: #e2ebe4; border-color: #e2ebe4; color: #4e6657; opacity: 1; }
+.stop-button { background: #edf3ef; color: var(--chat-accent); border-color: #cedbd2; }
+.stop-button:hover:not(:disabled) { background: var(--chat-accent-soft); }
+.history-drawer { position: fixed; inset: 0 auto 0 0; width: min(330px, calc(100% - 36px)); height: 100%; height: 100dvh; max-height: none; margin: 0; padding: 0; border: 0; background: var(--chat-side); }
+.history-drawer::backdrop { background: #17251eb0; }
+@media (max-width: 760px) {
+  .chat-layout { grid-template-columns: minmax(0, 1fr); }
+  .desktop-history { display: none; }
+  .workspace-header { min-height: 56px; padding: 0 10px; }
+  .header-title, .header-actions { gap: 5px; }
+  .mobile-menu { display: grid; flex: none; }
+  .workspace-label, .breadcrumb-separator { display: none; }
+  .live-state { font-size: 11px; white-space: nowrap; }
+  .welcome, .transcript { width: calc(100% - 28px); }
+  .transcript { padding-top: 21px; }
+  .welcome { padding: 24px 0 28px; }
+  .welcome-mark { width: 48px; height: 48px; margin-bottom: 13px; }
+  .welcome p { margin-bottom: 17px; }
+  .suggestions { grid-template-columns: 1fr; gap: 7px; }
+  .suggestions button { min-height: 43px; padding: 5px 9px; }
+  .suggestion-icon { width: 30px; height: 30px; }
+  .composer-area { padding: 6px 12px max(12px, env(safe-area-inset-bottom)); }
+  .composer { padding: 8px; }
+  .composer textarea { font-size: 16px; min-height: 35px; }
+  .keyboard-hint { display: none; }
+  .composer-toolbar { justify-content: flex-end; }
+  .chat-notice { width: calc(100% - 24px); }
 }
-
-.chat {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+@media (max-height: 440px) {
+  .welcome { justify-content: flex-start; }
 }
-
-.head {
-  margin-bottom: 0;
-}
-
-.switch input {
-  width: auto;
-}
-
-.scroll {
-  flex: 1;
-  overflow-y: auto;
-  padding: 4px 2px;
-}
-
-.empty {
-  margin-top: 40px;
-  text-align: center;
-}
-
-.composer {
-  display: flex;
-  gap: 10px;
-  align-items: flex-end;
-}
-
-.composer textarea {
-  resize: vertical;
-}
-
-.composer button {
-  height: 40px;
-  min-width: 88px;
-}
-
-/* 停止键：方形图标按钮，和发送键同一个位置、同一个高度（生成时它顶掉发送键） */
-.composer button.stop {
-  min-width: 44px;
-  width: 44px;
-  padding: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.composer button.stop .stop-icon {
-  width: 14px;
-  height: 14px;
-  fill: currentColor;
-}
-
-.side-row {
-  display: flex;
-  align-items: stretch;
-  gap: 2px;
-}
-
-.side-row .session {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-/* 归档按钮平时不抢眼：它是辅助动作，不该和「打开会话」争视觉重心 */
-.icon {
-  flex: 0 0 auto;
-  padding: 0 6px;
-  font-size: 11px;
-  color: var(--muted);
-  border-color: transparent;
-  background: transparent;
-}
-
-.icon:hover:not(:disabled) {
-  border-color: var(--line);
-  color: var(--text);
-}
-
-.archived {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-top: 4px;
-  padding-top: 6px;
-  border-top: 1px dashed var(--line);
-}
-
-.toggle {
-  padding: 2px 4px;
-  font-size: 12px;
-  text-align: left;
-  border-color: transparent;
-  background: transparent;
-}
-
-@media (max-width: 720px) {
-  .chat-layout {
-    flex-direction: column;
-    height: auto;
-  }
-
-  .side {
-    flex: 0 0 auto;
-    width: auto;
-    max-height: 30vh;
-  }
-
-  .chat {
-    height: calc(100vh - 120px);
-  }
-}
+@media (prefers-reduced-motion: reduce) { .composer { transition: none; } }
 </style>

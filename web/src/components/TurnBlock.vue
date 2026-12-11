@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import { Activity, ChartNoAxesCombined, Check, ChevronDown, CircleHelp, Clock3, Copy, Download, ExternalLink, FileText, LibraryBig, ShieldAlert, TriangleAlert } from "lucide-vue-next";
 import { downloadScheduledReport } from "@/api/agent";
-import type { Turn } from "@/lib/turn";
+import { renderChatMarkdown, webLink } from "@/lib/chatMarkdown";
+import type { Card, Turn } from "@/lib/turn";
 
 /**
  * 一轮对话的渲染（§12.2 事件表 → 界面）：
@@ -10,12 +12,12 @@ import type { Turn } from "@/lib/turn";
  * 「需要用户做选择」按 §12.1 的硬要求画在**对话气泡内**，不用弹窗。
  * 弹窗会藏掉上下文，用户在不知道前因的情况下点确认才是真的危险。
  */
-const props = defineProps<{ turn: Turn; showReasoning: boolean }>();
-const emit = defineEmits<{ (e: "confirm", confirmId: string, approved: boolean): void }>();
+const props = defineProps<{ turn: Turn; showReasoning: boolean; confirmPending: boolean }>();
+const emit = defineEmits<{ confirm: [confirmId: string, approved: boolean]; useCandidate: [text: string] }>();
 
-const feedback = ref<"up" | "down" | null>(null);
 const downloading = ref(false);
 const downloadError = ref("");
+const copyState = ref<"idle" | "copied" | "failed">("idle");
 
 async function downloadReport(): Promise<void> {
   const report = props.turn.scheduledReport;
@@ -31,12 +33,16 @@ async function downloadReport(): Promise<void> {
   }
 }
 
-const sources = computed<string[]>(() => {
+const sources = computed(() => {
   const raw = props.turn.final?.["sources"] ?? props.turn.final?.["sourcesLabel"];
   if (!raw) {
     return [];
   }
-  return Array.isArray(raw) ? raw.map((item) => (typeof item === "string" ? item : JSON.stringify(item))) : [String(raw)];
+  return (Array.isArray(raw) ? raw : [raw]).map((item) => {
+    if (typeof item === "string") return { label: item, url: webLink(item) };
+    const url = webLink(item?.sourceUrl ?? item?.url ?? item?.link);
+    return { label: String(item?.fileName ?? item?.name ?? item?.title ?? (url || JSON.stringify(item))), url };
+  });
 });
 
 const expressions = computed<string[]>(() => {
@@ -53,7 +59,7 @@ const figures = computed<{ name: string; url: string }[]>(() => {
     return [];
   }
   return raw
-    .map((item: any) => ({ name: String(item?.name ?? "图表"), url: String(item?.url ?? item?.link ?? "") }))
+    .map((item: any) => ({ name: String(item?.name ?? "图表"), url: webLink(item?.url ?? item?.link) }))
     .filter((item) => item.url !== "");
 });
 
@@ -61,187 +67,234 @@ const answerText = computed<string>(() => {
   const finalAnswer = props.turn.final?.["answer"];
   return finalAnswer ? String(finalAnswer) : props.turn.answer;
 });
+// 等回复稳定后再排版 Markdown，流式正文不会因半截表格或代码块不断重排。
+const answerHtml = computed(() => props.turn.status === "running" ? "" : renderChatMarkdown(answerText.value));
+const steps = computed(() => props.turn.cards.filter((card) => card.title !== "文件" || !artifactLink(card)));
+const attachments = computed(() => props.turn.cards.filter((card) => card.title === "文件" && artifactLink(card)));
+
+function artifactLink(card: Card): string {
+  return webLink(card.payload.link ?? card.payload.url ?? card.payload.downloadUrl);
+}
+
+async function copyAnswer(): Promise<void> {
+  try {
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(answerText.value);
+    } else {
+      const field = document.createElement("textarea");
+      field.value = answerText.value;
+      field.style.cssText = "position:fixed;inset:0;opacity:0;pointer-events:none";
+      const focused = document.activeElement as HTMLElement | null;
+      document.body.append(field);
+      field.select();
+      try {
+        if (!document.execCommand("copy")) throw new Error("复制失败");
+      } finally {
+        field.remove();
+        focused?.focus();
+      }
+    }
+    copyState.value = "copied";
+  } catch {
+    copyState.value = "failed";
+  }
+}
 </script>
 
 <template>
-  <div class="turn">
-    <div v-if="!turn.scheduledLabel" class="bubble user">{{ turn.question }}</div>
+  <article class="turn">
+    <div v-if="!turn.scheduledLabel && turn.question" class="question">
+      <span class="sr-only">你</span><div>{{ turn.question }}</div>
+    </div>
 
-    <div class="bubble assistant">
-      <p v-if="turn.scheduledLabel" class="muted hint">定时执行 · {{ turn.scheduledLabel }}</p>
-      <p v-if="turn.statusHint" class="muted hint">{{ turn.statusHint }}</p>
+    <div class="reply">
+      <div class="reply-avatar" aria-hidden="true"><ChartNoAxesCombined :size="17" :stroke-width="2" /></div>
+      <div class="reply-content">
+        <div class="reply-title"><strong>数据助手</strong>
+          <span v-if="turn.scheduledLabel" class="scheduled"><Clock3 :size="13" /> {{ turn.scheduledLabel }}</span>
+        </div>
 
-      <details v-if="showReasoning && turn.reasoning.length" class="reasoning">
-        <summary>推理原文（{{ turn.reasoning.length }} 段）</summary>
-        <pre>{{ turn.reasoning.join("\n") }}</pre>
-      </details>
+        <div v-if="turn.status === 'running' && !answerText && !turn.confirm" class="working" role="status">
+          <span class="pulse"></span>{{ turn.statusHint || "正在准备回复…" }}
+        </div>
 
-      <ol v-if="turn.cards.length" class="cards">
-        <li v-for="card in turn.cards" :key="card.key" class="card">
-          <div class="row">
-            <span class="tag">{{ card.title }}</span>
-            <span class="muted mono">#{{ card.seq ?? "-" }}</span>
+        <div v-if="answerText && turn.status === 'running'" class="answer streaming">{{ answerText }}</div>
+        <div v-else-if="answerText" class="answer markdown" v-html="answerHtml"></div>
+
+        <div v-if="turn.clarify" class="decision">
+          <div class="decision-title"><CircleHelp :size="16" /><strong>请补充信息</strong></div>
+          <div v-if="turn.clarify.missingSlots?.length">{{ turn.clarify.missingSlots.join("、") }}</div>
+          <ul v-if="turn.clarify.candidates?.length" class="candidates">
+            <li v-for="(candidate, index) in turn.clarify.candidates" :key="index">
+              <button v-if="typeof candidate === 'string'" type="button" @click="emit('useCandidate', candidate)">{{ candidate }}</button>
+              <code v-else>{{ JSON.stringify(candidate) }}</code>
+            </li>
+          </ul>
+        </div>
+
+        <div v-if="turn.confirm" class="decision">
+          <div class="decision-title"><ShieldAlert :size="17" /><strong>操作需要确认</strong></div>
+          <div>{{ turn.confirm.summary || turn.confirm.action || "该操作将在你确认后执行。" }}</div>
+          <div class="decision-actions">
+            <button type="button" class="approve" :disabled="confirmPending || !turn.confirm.confirmId"
+              @click="emit('confirm', turn.confirm.confirmId, true)">{{ confirmPending ? "正在提交…" : "确认执行" }}</button>
+            <button type="button" :disabled="confirmPending || !turn.confirm.confirmId"
+              @click="emit('confirm', turn.confirm.confirmId, false)">取消</button>
           </div>
-          <div v-if="card.detail" class="detail">{{ card.detail }}</div>
-          <pre v-if="card.payload && Object.keys(card.payload).length" class="mono">{{ JSON.stringify(card.payload, null, 2) }}</pre>
-        </li>
-      </ol>
-
-      <div v-if="turn.clarify" class="banner warn">
-        <div>需要您补充信息：{{ (turn.clarify.missingSlots ?? []).join("、") || "（见候选）" }}</div>
-        <ul v-if="turn.clarify.candidates && turn.clarify.candidates.length" class="candidates">
-          <li v-for="(candidate, index) in turn.clarify.candidates" :key="index" class="mono">
-            {{ typeof candidate === "string" ? candidate : JSON.stringify(candidate) }}
-          </li>
-        </ul>
-      </div>
-
-      <div v-if="turn.confirm" class="banner warn">
-        <div><strong>需要确认：</strong>{{ turn.confirm.summary || turn.confirm.action || "该操作需要您确认后才会执行" }}</div>
-        <div class="row">
-          <button class="primary" @click="emit('confirm', turn.confirm.confirmId, true)">确认执行</button>
-          <button class="danger" @click="emit('confirm', turn.confirm.confirmId, false)">取消</button>
         </div>
-      </div>
 
-      <div v-if="answerText" class="answer" :class="{ streaming: turn.status === 'running' }">{{ answerText }}</div>
-      <button v-if="turn.scheduledReport" type="button" :disabled="downloading" @click="downloadReport">
-        下载 {{ turn.scheduledReport.filename }}
-      </button>
-      <p v-if="downloadError" class="muted">{{ downloadError }}</p>
-
-      <div v-if="turn.knowledgeSources?.length" class="meta">
-        <span class="muted">检索到的原文件：</span>
-        <router-link v-for="source in turn.knowledgeSources" :key="source.url" class="tag" :to="source.url">{{ source.name }}</router-link>
-      </div>
-
-      <div v-if="sources.length || expressions.length" class="meta">
-        <div v-if="expressions.length">
-          <span class="muted">计算过程：</span>
-          <span v-for="(expression, index) in expressions" :key="index" class="mono expr">{{ expression }}</span>
+        <div v-if="turn.scheduledReport || attachments.length" class="files">
+          <button v-if="turn.scheduledReport" type="button" class="file" :disabled="downloading"
+            :aria-label="`下载 ${turn.scheduledReport.filename}`" @click="downloadReport">
+            <FileText :size="19" /><span>{{ turn.scheduledReport.filename }}</span><Download :size="16" />
+          </button>
+          <a v-for="card in attachments" :key="card.key" class="file" :href="artifactLink(card)" target="_blank" rel="noopener noreferrer">
+            <FileText :size="19" /><span>{{ card.payload.name || "打开文件" }}</span><ExternalLink :size="15" />
+          </a>
+          <p v-if="downloadError" class="hint error-text" role="alert">{{ downloadError }}</p>
         </div>
-        <div v-if="sources.length">
-          <span class="muted">数据来源：</span>
-          <span v-for="(source, index) in sources" :key="index" class="tag">{{ source }}</span>
+
+        <div v-if="turn.knowledgeSources?.length || sources.length" class="references">
+          <div class="section-label"><LibraryBig :size="14" /> {{ turn.knowledgeSources?.length ? "检索来源" : "数据来源" }}</div>
+          <div class="reference-list">
+            <RouterLink v-for="source in turn.knowledgeSources ?? []" :key="source.url" class="reference" :to="source.url">
+              <FileText :size="14" /><span>{{ source.name }}</span><ExternalLink :size="12" />
+            </RouterLink>
+            <template v-for="(source, index) in sources" :key="index">
+              <a v-if="source.url" class="reference" :href="source.url" target="_blank" rel="noopener noreferrer"><span>{{ source.label }}</span><ExternalLink :size="12" /></a>
+              <span v-else class="reference source-label"><span>{{ source.label }}</span></span>
+            </template>
+          </div>
         </div>
-      </div>
 
-      <div v-for="figure in figures" :key="figure.url" class="figure">
-        <div class="muted">{{ figure.name }}</div>
-        <img :src="figure.url" :alt="figure.name" />
-      </div>
+        <details v-if="expressions.length" class="trace">
+          <summary>计算过程 <ChevronDown :size="14" /></summary>
+          <div class="trace-body"><code v-for="(item, index) in expressions" :key="index" class="formula">{{ item }}</code></div>
+        </details>
+        <figure v-for="figure in figures" :key="figure.url" class="figure">
+          <img :src="figure.url" :alt="figure.name" loading="lazy" referrerpolicy="no-referrer" /><figcaption>{{ figure.name }}</figcaption>
+        </figure>
 
-      <!-- 停止要如实说：这一轮是被用户取消的，不是跑完的，也不是出错 -->
-      <div v-if="turn.status === 'stopped'" class="muted hint">已停止生成：这一轮被取消，上面已经产出的内容保留。</div>
+        <details v-if="steps.length || (showReasoning && turn.reasoning.length)" class="trace">
+          <summary><Activity :size="14" /> 执行详情 <span v-if="steps.length" class="step-count">{{ steps.length }} 项</span><ChevronDown :size="14" /></summary>
+          <div class="trace-body">
+            <ol v-if="steps.length" class="steps">
+              <li v-for="card in steps" :key="card.key">
+                <span class="step-title">{{ card.title }}</span>
+                <span v-if="card.detail" class="step-detail">{{ card.detail }}</span>
+                <details v-if="card.payload && Object.keys(card.payload).length" class="step-data">
+                  <summary>查看原始数据</summary>
+                  <pre>{{ JSON.stringify(card.payload, null, 2) }}</pre>
+                </details>
+              </li>
+            </ol>
+            <details v-if="showReasoning && turn.reasoning.length" class="step-data">
+              <summary>推理原文</summary><pre>{{ turn.reasoning.join("\n") }}</pre>
+            </details>
+          </div>
+        </details>
 
-      <div v-if="turn.error" class="banner error">
-        {{ turn.error.message }}<span v-if="turn.error.code" class="mono">（{{ turn.error.code }}）</span>
-      </div>
+        <p v-if="turn.statusHint && turn.status !== 'running' && (!answerText || turn.status === 'blocked' || turn.scheduledLabel)"
+          class="hint">{{ turn.statusHint }}</p>
+        <p v-if="turn.status === 'stopped'" class="hint">已停止生成，已收到的内容保留。</p>
+        <div v-if="turn.error" class="turn-error" role="alert">
+          <TriangleAlert :size="16" /><span>{{ turn.error.message }}<small v-if="turn.error.code">{{ turn.error.code }}</small></span>
+        </div>
 
-      <div v-if="turn.final" class="row feedback">
-        <button :class="{ primary: feedback === 'up' }" title="反馈仅本地记录：反馈接口尚未接入" @click="feedback = 'up'">👍</button>
-        <button :class="{ primary: feedback === 'down' }" title="反馈仅本地记录：反馈接口尚未接入" @click="feedback = 'down'">👎</button>
-        <span v-if="feedback" class="muted">已记录（本地）</span>
+        <div v-if="answerText && turn.status !== 'running'" class="reply-actions">
+          <button type="button" class="copy-action" @click="copyAnswer">
+            <Check v-if="copyState === 'copied'" :size="15" /><Copy v-else :size="15" />
+            {{ copyState === "copied" ? "已复制" : "复制回复" }}
+          </button>
+          <span v-if="copyState === 'failed'" class="hint" role="status">无法复制，请手动选取文字。</span>
+        </div>
       </div>
     </div>
-  </div>
+  </article>
 </template>
 
 <style scoped>
-.turn {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-bottom: 18px;
+.turn { display: grid; gap: 21px; margin: 0 0 34px; }
+.turn:last-child { margin-bottom: 0; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.question { justify-self: end; max-width: min(82%, 620px); min-width: 0; border: 1px solid #dce9de; border-radius: 14px 14px 3px 14px; padding: 10px 14px; background: #e8f1e9; color: var(--chat-ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.reply { display: grid; grid-template-columns: 31px minmax(0, 1fr); gap: 10px; }
+.reply-avatar { display: grid; place-items: center; width: 31px; height: 31px; border-radius: 9px; background: var(--chat-accent); color: #fff; }
+.reply-content { min-width: 0; display: grid; gap: 10px; }
+.reply-title { min-height: 30px; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 9px; }
+.reply-title strong { font-size: 14px; font-weight: 685; }
+.scheduled { max-width: 100%; display: inline-flex; align-items: center; gap: 5px; border-radius: 6px; background: #e8eef5; color: #3e5576; font-size: 11px; padding: 2px 7px; overflow-wrap: anywhere; }
+.scheduled svg, .working .pulse, .decision-title svg, .turn-error svg { flex: none; }
+.working { color: var(--chat-muted); font-size: 13px; display: flex; align-items: center; gap: 7px; }
+.pulse { width: 7px; height: 7px; background: #509073; border-radius: 50%; animation: working 1.6s ease-in-out infinite; }
+@keyframes working { 50% { opacity: .35; } }
+.answer { font-size: 15px; line-height: 1.75; min-width: 0; overflow-wrap: anywhere; }
+.streaming { white-space: pre-wrap; }
+.streaming::after { content: ""; display: inline-block; width: 7px; height: 12px; margin-left: 4px; vertical-align: baseline; background: #7aad90; border-radius: 2px; }
+.markdown { display: flow-root; }
+.markdown :deep(p), .markdown :deep(ul), .markdown :deep(ol), .markdown :deep(pre), .markdown :deep(blockquote) { margin: 0 0 .8em; }
+.markdown :deep(p:last-child), .markdown :deep(ul:last-child), .markdown :deep(ol:last-child), .markdown :deep(pre:last-child) { margin-bottom: 0; }
+.markdown :deep(h1), .markdown :deep(h2), .markdown :deep(h3), .markdown :deep(h4) { font-size: 1.12em; line-height: 1.5; font-weight: 690; margin: .85em 0 .4em; }
+.markdown :deep(h1:first-child), .markdown :deep(h2:first-child), .markdown :deep(h3:first-child) { margin-top: 0; }
+.markdown :deep(ul), .markdown :deep(ol) { padding-left: 1.55em; }
+.markdown :deep(li + li) { margin-top: .25em; }
+.markdown :deep(a) { color: var(--chat-accent); text-decoration: underline; text-underline-offset: 3px; }
+.markdown :deep(blockquote) { border-left: 3px solid #8cb09b; padding: 5px 11px; color: var(--chat-muted); background: #f2f7f2; }
+.markdown :deep(code), .formula { background: #eef2ef; border-radius: 5px; padding: .14em .36em; font-size: .88em; }
+.markdown :deep(pre), .step-data pre { background: #f0f3ef; border: 1px solid var(--chat-line); border-radius: 8px; padding: 10px 12px; overflow: auto; white-space: pre; color: #293d32; font-size: 12px; }
+.markdown :deep(pre code) { padding: 0; background: transparent; font-size: inherit; }
+.markdown :deep(table) { display: block; width: max-content; max-width: 100%; overflow-x: auto; margin: .7em 0; font-size: 13px; }
+.markdown :deep(th), .markdown :deep(td) { border-bottom: 1px solid var(--chat-line); padding: 7px 9px; }
+.markdown :deep(th) { background: #ecf3ed; color: var(--chat-ink); }
+.decision { display: grid; gap: 8px; background: #fbf7eb; color: #5b4825; border: 1px solid #ece0c5; border-radius: 10px; padding: 12px; overflow-wrap: anywhere; }
+.decision-title { display: flex; align-items: center; gap: 7px; }
+.decision-actions, .candidates { display: flex; flex-wrap: wrap; gap: 7px; }
+.decision button { border: 1px solid #ddd2be; background: #fff; color: inherit; padding: 4px 10px; border-radius: 7px; }
+.decision button:hover:not(:disabled) { border-color: #a78656; }
+.decision .approve { border-color: #785829; background: #785829; color: #fff; }
+.candidates { list-style: none; margin: 0; padding: 0; }
+.files { display: grid; justify-items: start; gap: 6px; }
+.file { display: flex; align-items: center; gap: 8px; max-width: 100%; border: 1px solid var(--chat-line); background: #fff; color: var(--chat-accent); border-radius: 8px; padding: 7px 9px; font-size: 13px; }
+.file:hover { background: var(--chat-accent-soft); }
+.file svg { flex: none; }
+.file span, .reference span { min-width: 0; overflow-wrap: anywhere; }
+.section-label { font-size: 12px; display: flex; align-items: center; gap: 6px; color: var(--chat-muted); margin: 0 0 6px; }
+.reference-list { display: flex; gap: 6px; flex-wrap: wrap; }
+.reference { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; background: #eff5ef; border: 1px solid #dde9df; color: var(--chat-accent); font-size: 12px; padding: 3px 7px; border-radius: 6px; }
+.reference svg { flex: none; }
+a.reference:hover { background: var(--chat-accent-soft); text-decoration: underline; }
+.source-label { border-color: var(--chat-line); background: transparent; color: var(--chat-muted); }
+.trace { align-self: start; justify-self: start; width: fit-content; max-width: 100%; min-width: 0; border-radius: 8px; background: #f3f6f2; border: 1px solid var(--chat-line); color: var(--chat-muted); font-size: 12px; }
+.trace[open] { width: 100%; }
+.trace > summary { display: flex; align-items: center; gap: 6px; padding: 5px 8px; list-style: none; font-weight: 600; cursor: pointer; }
+.trace > summary::-webkit-details-marker { display: none; }
+.trace[open] > summary > svg:last-child { transform: rotate(180deg); }
+.step-count { color: var(--chat-muted); font-weight: 400; }
+.trace-body { padding: 8px 9px; border-top: 1px solid var(--chat-line); min-width: 0; }
+.steps { margin: 0; padding-left: 18px; }
+.steps li { padding: 3px 0; overflow-wrap: anywhere; }
+.step-title { color: var(--chat-ink); font-weight: 600; margin-right: 6px; }
+.step-data summary { cursor: pointer; }
+.step-data pre { margin: 4px 0 7px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.formula { display: block; width: fit-content; max-width: 100%; margin-bottom: 3px; overflow-wrap: anywhere; }
+.figure { margin: 0; }
+.figure img { max-width: 100%; border: 1px solid var(--chat-line); border-radius: 8px; }
+.figure figcaption, .hint { margin: 0; color: var(--chat-muted); font-size: 12px; }
+.turn-error { display: flex; align-items: flex-start; gap: 6px; border-radius: 7px; background: #fdf0ed; color: #8b342e; padding: 8px; font-size: 13px; overflow-wrap: anywhere; }
+.turn-error svg { margin-top: 2px; }
+.turn-error small { display: block; font: 11px/1.6 Consolas, monospace; }
+.error-text { color: #8b342e; }
+.reply-actions { display: flex; align-items: center; gap: 8px; }
+.copy-action { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 28px; padding: 2px 4px; background: transparent; border: 0; color: var(--chat-muted); font-size: 12px; }
+.copy-action:hover { color: var(--chat-accent); background: var(--chat-accent-soft); }
+@media (max-width: 760px) {
+  .turn { gap: 15px; margin-bottom: 23px; }
+  .question { max-width: 90%; }
+  .reply { grid-template-columns: 24px minmax(0, 1fr); gap: 7px; }
+  .reply-avatar { width: 24px; height: 24px; border-radius: 6px; }
+  .reply-avatar svg { width: 14px; }
+  .reply-title { min-height: 24px; }
+  .answer { font-size: 14px; }
 }
-
-.bubble {
-  border-radius: var(--radius);
-  padding: 10px 12px;
-}
-
-.bubble.user {
-  align-self: flex-end;
-  max-width: 80%;
-  background: var(--brand);
-  color: #fff;
-  white-space: pre-wrap;
-}
-
-.bubble.assistant {
-  background: var(--panel);
-  border: 1px solid var(--line);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.hint {
-  margin: 0;
-  font-size: 13px;
-}
-
-.cards {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.card {
-  border: 1px dashed var(--line);
-  border-radius: 8px;
-  padding: 8px 10px;
-  background: #fcfdff;
-}
-
-.detail {
-  margin-top: 4px;
-}
-
-pre {
-  margin: 6px 0 0;
-  white-space: pre-wrap;
-  word-break: break-all;
-  color: var(--muted);
-}
-
-.answer {
-  white-space: pre-wrap;
-}
-
-.answer.streaming::after {
-  content: "▌";
-  color: var(--brand);
-}
-
-.meta {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  border-top: 1px dashed var(--line);
-  padding-top: 8px;
-}
-
-.expr {
-  display: inline-block;
-  margin-right: 8px;
-}
-
-.figure img {
-  max-width: 100%;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-}
-
-.candidates {
-  margin: 6px 0 0;
-  padding-left: 18px;
-}
-
-.feedback button {
-  padding: 2px 10px;
-}
+@media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }
 </style>
