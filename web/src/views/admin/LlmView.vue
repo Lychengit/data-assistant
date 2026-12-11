@@ -11,6 +11,7 @@ import {
   type LlmProvider
 } from "@/api/admin";
 import { ApiError } from "@/api/http";
+import { testModel, testUnsavedModel } from "@/api/workbench";
 import AdminDialog from "./AdminDialog.vue";
 
 /**
@@ -31,6 +32,31 @@ const editorOpen = ref(false);
 const busy = ref(false);
 const loading = ref(true);
 const activeProvider = computed(() => providers.value.find(provider => provider.enabled));
+const testing = ref("");
+const editorMessage = ref("");
+
+async function probe(provider: LlmProvider): Promise<void> {
+  if (testing.value || busy.value) return;
+  testing.value = provider.providerId;
+  error.value = message.value = null;
+  try {
+    const result = await testModel(provider.providerId);
+    message.value = `「${provider.providerId}」连接成功，耗时 ${result.latencyMs} 毫秒。请求编号 ${result.requestId}`;
+  } catch (e) { error.value = text(e); }
+  finally { testing.value = ""; }
+}
+
+async function probeDraft(): Promise<void> {
+  if (testing.value || busy.value) return;
+  testing.value = "draft";
+  error.value = null;
+  editorMessage.value = "";
+  try {
+    const result = await testUnsavedModel({ adapter: form.adapter, baseUrl: form.baseUrl.trim(), model: form.model.trim(), apiKey: form.apiKey.trim() });
+    editorMessage.value = `连接成功，耗时 ${result.latencyMs} 毫秒。请求编号 ${result.requestId}`;
+  } catch (e) { error.value = text(e); }
+  finally { testing.value = ""; }
+}
 
 const form = reactive({
   providerId: "",
@@ -76,7 +102,8 @@ function applyAdapterDefaults(): void {
 watch(() => form.adapter, applyAdapterDefaults);
 
 async function save(): Promise<void> {
-  if (busy.value) return;
+  if (busy.value || testing.value) return;
+  if (form.enabled && !confirmSwitch(form.providerId)) return;
   busy.value = true;
   message.value = null;
   error.value = null;
@@ -100,7 +127,8 @@ async function save(): Promise<void> {
 }
 
 async function toggle(provider: LlmProvider): Promise<void> {
-  if (busy.value) return;
+  if (busy.value || testing.value) return;
+  if (!provider.enabled && !confirmSwitch(provider.providerId)) return;
   busy.value = true;
   error.value = null;
   message.value = null;
@@ -115,10 +143,16 @@ async function toggle(provider: LlmProvider): Promise<void> {
   } finally { busy.value = false; }
 }
 
+function confirmSwitch(providerId: string): boolean {
+  return !activeProvider.value || activeProvider.value.providerId === providerId
+    || window.confirm(`切换到「${providerId}」？新的聊天、技能生成和使用当前模型的索引请求将采用新配置。`);
+}
+
 async function remove(provider: LlmProvider): Promise<void> {
   if (busy.value || !window.confirm(`删除模型供应商「${provider.providerId}」？`)) return;
   busy.value = true;
   error.value = null;
+  editorMessage.value = "";
   message.value = null;
   try {
     await deleteLlmProvider(provider.providerId);
@@ -137,6 +171,7 @@ function edit(provider: LlmProvider): void {
   form.apiKey = "";
   form.enabled = provider.enabled;
   error.value = null;
+  editorMessage.value = "";
   editorOpen.value = true;
 }
 
@@ -188,7 +223,7 @@ onMounted(async () => {
       </div>
     </div>
 
-    <AdminDialog :open="editorOpen" :title="editing ? '编辑模型供应商' : '新增模型供应商'" :busy="busy" @close="closeEditor">
+    <AdminDialog :open="editorOpen" :title="editing ? '编辑模型供应商' : '新增模型供应商'" :busy="busy || testing === 'draft'" @close="closeEditor">
       <form class="admin-form" @submit.prevent="save">
       <div class="admin-field-grid">
         <label class="admin-field">供应商标识<input v-model="form.providerId" placeholder="deepseek" :disabled="editing" required /></label>
@@ -207,7 +242,8 @@ onMounted(async () => {
         </label>
         <label class="admin-check"><input type="checkbox" v-model="form.enabled" />保存后启用</label>
         <p v-if="error" class="banner error" role="alert">{{ error }}</p>
-        <div class="admin-actions"><button class="primary" :disabled="busy">保存</button><button type="button" :disabled="busy" @click="closeEditor">取消</button></div>
+        <p v-if="editorMessage" class="banner" role="status">{{ editorMessage }}</p>
+        <div class="admin-actions"><button class="primary" :disabled="busy || !!testing">保存</button><button type="button" :disabled="busy || !!testing || !form.baseUrl.trim() || !form.model.trim() || !form.apiKey.trim()" @click="probeDraft">{{ testing === 'draft' ? '测试中…' : '测试当前输入' }}</button><button type="button" :disabled="busy || testing === 'draft'" @click="closeEditor">取消</button></div>
       </form>
     </AdminDialog>
 
@@ -228,6 +264,7 @@ onMounted(async () => {
             <td class="mono muted">{{ provider.keyHint }}</td>
             <td><span class="tag" :class="provider.enabled ? 'ok' : 'danger'">{{ provider.enabled ? "生效中" : "停用" }}</span></td>
             <td class="row">
+              <button :disabled="busy || !!testing" @click="probe(provider)">{{ testing === provider.providerId ? '测试中…' : '测试连接' }}</button>
               <button :disabled="busy" @click="edit(provider)">编辑</button>
               <button :disabled="busy" @click="toggle(provider)">{{ provider.enabled ? "停用" : "启用" }}</button>
               <button class="danger" :disabled="busy" @click="remove(provider)">删除</button>

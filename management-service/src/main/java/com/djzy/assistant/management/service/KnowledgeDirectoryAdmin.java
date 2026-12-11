@@ -8,27 +8,51 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class KnowledgeDirectoryAdmin {
     private final KnowledgeDirectoryMapper sources;
     public KnowledgeDirectoryAdmin(KnowledgeDirectoryMapper sources) { this.sources=sources; }
     public record Input(String name,String rootPath,boolean enabled) {}
-    public List<Map<String,Object>> list(String library) {
+    public List<Map<String,Object>> list(String library, boolean includeRemoved) {
         if(sources.libraryCount(library)!=1) throw new IllegalArgumentException("知识库不存在");
-        return sources.list(library);
+        return sources.list(library, includeRemoved);
     }
+    @Transactional
     public UUID create(String library,Input input,String user) {
         validate(input);
-        if(sources.libraryCount(library)!=1) throw new IllegalArgumentException("知识库不存在");
+        checkWritable(library);
         UUID id=UUID.randomUUID();
         sources.insert(id,library,input.name().trim(),input.rootPath().trim(),input.enabled(),user);
+        sources.updateLibraryRevision(library);
         return id;
     }
+    @Transactional
     public void update(String library,UUID id,Input input) {
         validate(input);
+        checkWritable(library);
         if(sources.update(id,library,input.name().trim(),input.rootPath().trim(),input.enabled())!=1)
             throw new IllegalArgumentException("资料来源不存在");
+        sources.updateLibraryRevision(library);
+    }
+    @Transactional
+    public void remove(String library, UUID id, long revision) {
+        checkWritable(library);
+        if (sources.remove(library, id, revision) != 1)
+            throw new KnowledgeBusyException("来源配置已变化，请刷新后重试");
+        sources.updateLibraryRevision(library);
+    }
+
+    @Transactional
+    public void restore(String library, UUID id, long revision) {
+        checkWritable(library);
+        if (sources.restore(library, id, revision) != 1)
+            throw new KnowledgeBusyException("来源配置已变化，请刷新后重试");
+        sources.updateLibraryRevision(library);
+    }
+    private void checkWritable(String library) {
+        if (!"active".equals(sources.lockLibrary(library))) throw new KnowledgeBusyException("知识库当前不可修改");
     }
     public record Entry(String relativePath,long sizeBytes,long modifiedMillis,boolean supported,String state,String documentId) {}
     public List<Entry> compare(String library,UUID id,long revision,JsonNode scanned) {

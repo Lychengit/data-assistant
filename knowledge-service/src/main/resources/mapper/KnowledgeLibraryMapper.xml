@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.knowledge.KnowledgeLibraryMapper">
+  <select id="lock" resultType="string">SELECT lifecycle FROM knowledge_library WHERE code=#{library} FOR UPDATE</select>
+  <update id="requestDeletion">
+    UPDATE knowledge_library SET lifecycle='deleting', enabled=FALSE, deletion_requested_by=#{user},
+      revision=revision+1, updated_at=now() WHERE code=#{library} AND revision=#{revision}
+  </update>
+  <!-- 每库的推进动作短事务串行化，多节点可以领取不同知识库。 -->
+  <select id="next" resultType="com.djzy.assistant.knowledge.KnowledgeLibraryMapper$Pending">
+    SELECT code,deletion_requested_by AS "user" FROM knowledge_library WHERE lifecycle='deleting'
+    ORDER BY updated_at,code LIMIT 1 FOR UPDATE SKIP LOCKED
+  </select>
+  <select id="hasDocuments" resultType="boolean">
+    SELECT EXISTS(SELECT 1 FROM knowledge_document WHERE library_code=#{library} AND deletion_state&lt;&gt;'deleted')
+  </select>
+  <select id="hasFailedDeletion" resultType="boolean">
+    SELECT EXISTS(SELECT 1 FROM knowledge_document d WHERE d.library_code=#{library} AND d.deletion_state='failed'
+      AND NOT EXISTS (SELECT 1 FROM knowledge_document member WHERE member.library_code=d.library_code
+        AND member.document_group_id=d.document_group_id AND member.deletion_state='deleting'))
+  </select>
+  <select id="readyDocument" resultType="string">
+    SELECT CAST(d.id AS text) FROM knowledge_document d
+    WHERE d.library_code=#{library} AND d.deletion_state IN ('active','failed')
+      AND NOT EXISTS (
+        SELECT 1 FROM knowledge_document member WHERE member.document_group_id=d.document_group_id
+          AND member.library_code=d.library_code AND member.deletion_state&lt;&gt;'deleted'
+          AND (member.reprocess_state='preparing' OR member.deletion_state='deleting' OR EXISTS (
+            SELECT 1 FROM knowledge_document_task t WHERE t.document_id=member.id AND t.state IN ('queued','running','reconcile')))
+      )
+    ORDER BY CASE WHEN d.deletion_state='failed' THEN 0 ELSE 1 END,d.created_at,d.id LIMIT 1
+  </select>
+  <update id="defer">UPDATE knowledge_library SET updated_at=now() WHERE code=#{library}</update>
+  <update id="recordNewVersion">UPDATE knowledge_library SET revision=revision+1,updated_at=now() WHERE code=#{library}</update>
+  <!-- 排队中的索引尚未调用外部组件。已领取与待核实的任务继续由现有恢复流程处理。 -->
+  <update id="cancelWaitingIndexes">
+    WITH waiting AS (
+      SELECT t.id FROM knowledge_document_task t JOIN knowledge_document d ON d.id=t.document_id
+      WHERE d.library_code=#{library} AND t.state='queued' AND t.kind IN ('parse','document_index','relation_index')
+      FOR UPDATE OF t SKIP LOCKED
+    )
+    UPDATE knowledge_document_task t SET state='cancelled',error_message='知识库正在清理',updated_at=now()
+    FROM waiting WHERE t.id=waiting.id
+  </update>
+  <update id="markFailed">UPDATE knowledge_library SET lifecycle='delete_failed',revision=revision+1,updated_at=now() WHERE code=#{library}</update>
+  <update id="markDeleted">UPDATE knowledge_library SET lifecycle='deleted',revision=revision+1,updated_at=now() WHERE code=#{library}</update>
+  <delete id="removeRoles">DELETE FROM knowledge_library_role WHERE library_code=#{library}</delete>
+  <update id="disableDirectories">UPDATE knowledge_directory_source SET enabled=FALSE,removed=TRUE,revision=revision+1 WHERE library_code=#{library}</update>
+</mapper>

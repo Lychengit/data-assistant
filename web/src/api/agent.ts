@@ -29,13 +29,22 @@ export async function scheduledRevision(sessionId: string): Promise<string> {
 }
 
 export async function downloadScheduledReport(id: string, filename: string): Promise<void> {
-  const blob = await requestBlob(`/v1/agent/scheduled-reports/${encodeURIComponent(id)}`);
+  const blob = await scheduledReport(id);
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function scheduledReport(id: string): Promise<Blob> {
+  return requestBlob(`/v1/agent/scheduled-reports/${encodeURIComponent(id)}`);
+}
+
+export async function renameSession(sessionId: string, title: string): Promise<SessionSummary> {
+  const result = await request<{ session: SessionSummary }>(`/v1/agent/sessions/${encodeURIComponent(sessionId)}/title`, { method: "PUT", body: { title } });
+  return result.session;
 }
 
 export function startTurn(sessionId: string, text: string): Promise<TicketBody> {

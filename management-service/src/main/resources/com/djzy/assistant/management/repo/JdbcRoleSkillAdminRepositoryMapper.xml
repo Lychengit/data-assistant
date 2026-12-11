@@ -22,6 +22,9 @@
     <select id="roleId" resultType="long">
         SELECT id FROM sys_role WHERE role_code = #{code}
     </select>
+    <select id="grantableSkillId" resultType="long">
+        SELECT id FROM sys_skill WHERE skill_code=#{code} AND status NOT IN ('archived','deleted') FOR UPDATE
+    </select>
     <select id="skillId" resultType="long">
         SELECT id FROM sys_skill WHERE skill_code = #{code}
     </select>

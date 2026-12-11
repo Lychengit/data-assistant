@@ -93,6 +93,28 @@ public final class EndpointDetailsController {
 
     public record Request(String endpointCode) {}
 
+    public record MetadataRequest(List<String> codes) {}
+
+    @PostMapping("/v1/permission/admin/endpoint-metadata")
+    public ResponseEntity<Object> administrativeMetadata(@CurrentUser UserContext user, @RequestBody MetadataRequest request) {
+        if (request == null || request.codes() == null || request.codes().size() > 100
+                || request.codes().stream().anyMatch(code -> code == null || !code.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")))
+            return ResponseEntity.badRequest().body(Map.of("error", "接口清单无效"));
+        var metadata = catalogs.administrativeMetadata(user, request.codes());
+        if (metadata == null) return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("error", UnifiedErrors.FORBIDDEN));
+        return ResponseEntity.ok(metadata.values().stream().map(item -> {
+            Map<String,Object> row = new LinkedHashMap<>();
+            row.put("endpointCode", item.code());
+            row.put("name", item.name());
+            row.put("summary", item.summary());
+            row.put("write", item.write());
+            row.put("confirmation", item.confirmation().name());
+            row.put("paramSchema", item.paramSchema());
+            addRequiredSkill(row, item.code());
+            return row;
+        }).toList());
+    }
+
     private static void addRequiredSkill(Map<String, Object> entry, String endpointCode) {
         if (ScheduledTaskCapability.isManagementEndpoint(endpointCode)) {
             entry.put("requiredSkillCode", ScheduledTaskCapability.SKILL_CODE);

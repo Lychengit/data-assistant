@@ -31,6 +31,7 @@ CREATE TABLE sys_skill (
     read_only    BOOLEAN      NOT NULL DEFAULT TRUE,
     param_schema VARCHAR(4000),
     status       VARCHAR(16)  NOT NULL DEFAULT 'draft',
+    lifecycle_revision BIGINT NOT NULL DEFAULT 1,
     created_at   TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at   TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
 );

@@ -174,8 +174,8 @@ onMounted(load);
         </div>
         <details><summary>定义与高级配置</summary>
           <div class="admin-field-grid metric-advanced">
-            <label class="admin-field">定义 <input v-model="form.definition" /></label>
-            <label class="admin-field">公式 <input v-model="form.formula" /></label>
+            <label class="admin-field">定义 <textarea v-model="form.definition" rows="2" /></label>
+            <label class="admin-field">公式 <textarea v-model="form.formula" rows="2" /></label>
             <label class="admin-field">别名（逗号分隔）<input v-model="form.aliases" /></label>
             <label class="admin-field">时间基准 <input v-model="form.timeBasis" /></label>
             <label class="admin-field">精度 <input v-model="form.scale" inputmode="numeric" /></label>
@@ -183,6 +183,7 @@ onMounted(load);
           </div>
           <label class="admin-field metric-advanced">派生算子（JSON）<textarea v-model="form.derivedOf" rows="3" class="mono" /></label>
         </details>
+        <p class="muted">医生绩效查询按指标编码读取启用的口径，使用名称、单位、四舍五入位数和口径依据。公式和派生算子保存在字典中，当前医生绩效接口直接读取业务库已有结果。</p>
         <p v-if="error" class="banner error" role="alert">{{ error }}</p>
         <div class="admin-actions"><button class="primary" :disabled="busy">保存</button><button type="button" :disabled="busy" @click="closeEditor">取消</button></div>
       </form>
@@ -193,13 +194,14 @@ onMounted(load);
       <p v-if="loading" class="admin-empty" role="status">正在读取口径…</p>
       <p v-else-if="!visibleMetrics.length" class="admin-empty">{{ metrics.length ? '没有匹配的口径' : '暂无口径' }}</p>
       <div v-else class="admin-table-wrap" tabindex="0" aria-label="口径列表"><table>
-        <thead><tr><th>口径</th><th>业务域</th><th>单位</th><th>小数位数</th><th>状态</th><th>操作</th></tr></thead>
+        <thead><tr><th>口径</th><th>业务域</th><th>单位</th><th>小数位数</th><th>口径依据</th><th>状态</th><th>操作</th></tr></thead>
         <tbody>
           <tr v-for="metric in visibleMetrics" :key="metric.metricKey">
             <td><span class="admin-cell-main">{{ metric.name || metric.metricKey }}</span><span class="admin-cell-sub mono">{{ metric.metricKey }}</span></td>
             <td class="muted">{{ metric.domain || '—' }}</td>
             <td>{{ metric.unit ?? "-" }}</td>
             <td>{{ metric.rounding ?? '—' }}</td>
+            <td>{{ metric.basis || '—' }}</td>
             <td><span class="tag" :class="metric.enabled === false ? 'warn' : 'ok'">{{ metric.enabled === false ? '已停用' : '已启用' }}</span></td>
             <td class="row">
               <button :disabled="busy" @click="edit(metric)">编辑</button>

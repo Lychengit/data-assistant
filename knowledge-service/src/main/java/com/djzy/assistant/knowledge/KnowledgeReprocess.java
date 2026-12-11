@@ -10,11 +10,14 @@ public class KnowledgeReprocess {
     private final KnowledgeReprocessMapper documents;
     private final KnowledgeDocumentMapper documentRows;
     private final KnowledgeTaskMapper tasks;
+    private final KnowledgeLibraryLifecycle libraries;
 
-    public KnowledgeReprocess(KnowledgeReprocessMapper documents, KnowledgeDocumentMapper documentRows, KnowledgeTaskMapper tasks) {
+    public KnowledgeReprocess(KnowledgeReprocessMapper documents, KnowledgeDocumentMapper documentRows, KnowledgeTaskMapper tasks,
+            KnowledgeLibraryLifecycle libraries) {
         this.documents = documents;
         this.documentRows = documentRows;
         this.tasks = tasks;
+        this.libraries = libraries;
     }
 
     @Transactional
@@ -22,6 +25,7 @@ public class KnowledgeReprocess {
         if (library == null || library.isBlank() || id == null || kind == null || !Set.of("full", "relation", "document").contains(kind)
                 || userId == null || userId.isBlank() || userId.length() > 128)
             throw new IllegalArgumentException("重新处理参数无效");
+        libraries.requireWritable(library);
         if (documentRows.lockDocument(library, id) == null) throw new IllegalArgumentException("资料不存在或不可操作");
         if (tasks.hasUnfinished(id)) throw busy();
         var doc = documents.get(library, id);

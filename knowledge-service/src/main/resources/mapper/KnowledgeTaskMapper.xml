@@ -18,9 +18,11 @@
   <select id="next" resultType="map">
     SELECT t.id, t.document_id, t.kind, t.detail::text AS detail
       FROM knowledge_document_task t JOIN knowledge_document d ON d.id=t.document_id
+      JOIN knowledge_library k ON k.code=d.library_code
      WHERE t.kind IN <foreach collection="kinds" item="kind" open="(" separator="," close=")">#{kind}</foreach>
        AND (t.state='queued' OR (t.kind='pageindex_duplicate_cleanup' AND t.state='failed'
                                 AND t.updated_at &lt; CURRENT_TIMESTAMP - INTERVAL '1 minute'))
+       AND (t.kind NOT IN ('parse','document_index','relation_index') OR k.lifecycle='active')
        AND NOT EXISTS (SELECT 1 FROM knowledge_document_task active
                         WHERE active.document_id=t.document_id AND active.state IN ('running','reconcile'))
        AND NOT EXISTS (SELECT 1 FROM knowledge_document_task earlier
@@ -59,7 +61,7 @@
         JOIN knowledge_library k ON k.code=d.library_code
        WHERE t.kind='relation_index' AND t.state='reconcile'
          AND d.deletion_state='active' AND d.reprocess_state='idle' AND d.version_state IN ('active','staged')
-         AND k.enabled=true AND k.relation_enabled=true
+         AND ((k.enabled=true AND k.relation_enabled=true) OR k.lifecycle IN ('deleting','delete_failed','archived'))
        ORDER BY COALESCE((t.detail-&gt;&gt;'relationRecoveryCheckedAt')::timestamptz,t.created_at),t.id
        LIMIT 1 FOR UPDATE OF t SKIP LOCKED
     )
@@ -213,6 +215,13 @@
     UPDATE knowledge_document_task
        SET state='queued',execution_id=NULL,worker_id=NULL,started_at=NULL,updated_at=CURRENT_TIMESTAMP,error_message=NULL
      WHERE id=#{id} AND execution_id=#{reconciliationId} AND state='reconcile' AND kind='pageindex_duplicate_cleanup'
+  </update>
+  <update id="cancelMissingPageIndexForDeletion">
+    UPDATE knowledge_document_task t SET state='cancelled',updated_at=now(),error_message='已确认无索引，继续清理资料'
+      FROM knowledge_document d JOIN knowledge_library k ON k.code=d.library_code
+     WHERE t.document_id=d.id AND t.id=#{id} AND t.execution_id=#{reconciliationId}
+       AND t.kind='document_index' AND t.state='reconcile' AND d.pageindex_id IS NULL
+       AND k.lifecycle IN ('deleting','delete_failed')
   </update>
   <sql id="pageCleanupColumns">
     d.library_code,d.pageindex_id,d.document_index_status,d.deletion_state,d.reprocess_state,

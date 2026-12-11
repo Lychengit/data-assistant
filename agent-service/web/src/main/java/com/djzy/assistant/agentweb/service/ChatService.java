@@ -307,6 +307,11 @@ public final class ChatService {
         return catalog.archive(userId, sessionId, archived);
     }
 
+    public SessionSummary rename(String userId, String sessionId, String title) {
+        requireSession(userId, sessionId);
+        return catalog.rename(userId, sessionId, title.strip());
+    }
+
     /** 建会话：只占一个会话号；正文等用户开口才产生（列表里它会显示成「未命名会话」）。 */
     public String createSession(String userId) {
         return catalog.create(userId);

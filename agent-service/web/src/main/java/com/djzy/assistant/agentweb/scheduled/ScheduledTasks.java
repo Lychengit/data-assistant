@@ -84,6 +84,14 @@ public class ScheduledTasks {
         });
     }
 
+    Task preview(String owner, String id, PlanFields arguments) {
+        return transaction.execute(status -> {
+            Task old = owned(id, owner);
+            if (old.next() == null) throw new InvalidPlan("这次任务已经到期，请另建计划");
+            return configuration(id, owner, old.session(), arguments, old);
+        });
+    }
+
     void delete(String owner, String id) {
         transaction.executeWithoutResult(status -> {
             owned(id, owner);

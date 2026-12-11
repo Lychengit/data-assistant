@@ -16,11 +16,14 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.sql.DataSource;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** 技能草稿与已发布技能隔离；保存草稿不会产生授权。 */
 @Service
@@ -31,13 +34,18 @@ public class SkillDraftService {
     private final ObjectMapper mapper;
     private final SkillRepository skills;
     private final ObjectStorage storage;
+    private final TransactionTemplate transactions;
+    private final SkillAttachmentCleanup attachments;
 
-    public SkillDraftService(DataSource dataSource, ConfigAuditWriter audit, ObjectMapper mapper, SkillRepository skills, ObjectStorage storage) {
+    public SkillDraftService(DataSource dataSource, ConfigAuditWriter audit, ObjectMapper mapper, SkillRepository skills,
+            ObjectStorage storage, PlatformTransactionManager transactionManager, SkillAttachmentCleanup attachments) {
         this.sqlMapper = new SqlMapper(dataSource, SkillDraftService.class);
         this.audit = audit;
         this.mapper = mapper;
         this.skills = skills;
         this.storage = storage;
+        this.transactions = new TransactionTemplate(transactionManager);
+        this.attachments = attachments;
     }
 
     public record Input(String name, String description, String content, List<String> whenToUse,
@@ -135,6 +143,7 @@ public class SkillDraftService {
         if (code == null || !code.matches("skill_[a-f0-9]{32}")) throw new IllegalArgumentException("技能编码无效");
         Input valid = validate(code, input);
         if (valid.revision() == null || valid.revision() < 1) throw new IllegalArgumentException("缺少草稿版本");
+        requireEditable(code, valid.revision());
         Draft before = get(code);
         int changed = sqlMapper.write("updateDraft", params(
                         "name", valid.name(),
@@ -155,45 +164,67 @@ public class SkillDraftService {
     }
 
     /** 附件修改产生新的草稿版本；已经发布的版本仍引用原对象。 */
-    @Transactional
     public Draft attach(String code, long revision, String filename, byte[] bytes, String who) {
         if (revision < 1 || filename == null || filename.isBlank() || filename.length() > 255 || filename.contains("/")
                 || filename.contains("\\") || filename.chars().anyMatch(Character::isISOControl))
             throw new IllegalArgumentException("附件或草稿版本无效");
         new SkillScriptArchive().inspect(filename, bytes);
-        Draft before = get(code);
-        if (before.revision() != revision) throw new IllegalArgumentException("草稿已被修改，请刷新后重试");
+        if (get(code).revision() != revision) throw new IllegalArgumentException("草稿已被修改，请刷新后重试");
         String key = "skill-attachments/" + code + "/" + UUID.randomUUID();
+        // 先写对象，再开启短事务复核草稿版本。提交结果未知时保留对象供已生效记录读取。
         if (!storage.putIfAbsent(key, bytes)) throw new IllegalStateException("附件存储冲突");
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override public void afterCompletion(int status) {
-                if (status == STATUS_ROLLED_BACK) {
-                    try { storage.delete(key); }
-                    catch (RuntimeException e) { org.slf4j.LoggerFactory.getLogger(SkillDraftService.class).warn("清理未提交附件失败", e); }
-                }
-            }
-        });
-        int updated = sqlMapper.write("putAttachment", params(
+        AtomicBoolean rolledBack = new AtomicBoolean();
+        try {
+            return transactions.execute(tx -> {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override public void afterCompletion(int status) { rolledBack.set(status == STATUS_ROLLED_BACK); }
+                });
+                requireEditable(code, revision);
+                Draft before = get(code);
+                String oldKey = sqlMapper.one("findDraftAttachmentKey", params("code", code));
+                int updated = sqlMapper.write("putAttachment", params(
                         "key", key,
                         "filename", filename,
                         "who", who,
                         "updatedAt", java.sql.Timestamp.from(Instant.now()),
                         "code", code,
                         "revision", revision));
-        if (updated != 1) throw new IllegalArgumentException("草稿已被修改，请刷新后重试");
-        Draft after = get(code);
-        record(who, code, before, after);
-        return after;
+                if (updated != 1) throw new IllegalArgumentException("草稿已被修改，请刷新后重试");
+                Draft after = get(code);
+                record(who, code, before, after);
+                attachments.afterCommit(code, oldKey);
+                return after;
+            });
+        } finally {
+            if (rolledBack.get()) {
+                try { storage.delete(key); }
+                catch (RuntimeException failure) {
+                    org.slf4j.LoggerFactory.getLogger(SkillDraftService.class).warn("清理未提交附件失败，保留对象以便排查");
+                }
+            }
+        }
     }
 
     @Transactional
     public Draft detach(String code, long revision, String who) {
+        requireEditable(code, revision);
         Draft before = get(code);
+        String oldKey = sqlMapper.one("findDraftAttachmentKey", params("code", code));
         int changed = sqlMapper.write("removeAttachment", params("who", who, "updatedAt", java.sql.Timestamp.from(Instant.now()), "code", code, "revision", revision));
         if (changed != 1) throw new IllegalArgumentException("草稿已被修改，请刷新后重试");
         Draft after = get(code);
         record(who, code, before, after);
+        attachments.afterCommit(code, oldKey);
         return after;
+    }
+
+    private void requireEditable(String code, long expectedRevision) {
+        var locked = sqlMapper.<Long>list("lockRevision", params("code", code));
+        if (locked.isEmpty() || locked.getFirst() != expectedRevision)
+            throw new IllegalArgumentException("草稿已被修改或移除，请刷新后重试");
+        String status = sqlMapper.<String>list("findSkillStatus", params("code", code)).stream().findFirst().orElse(null);
+        if ("archived".equals(status) || "deleted".equals(status))
+            throw new IllegalArgumentException("请先恢复归档的技能再编辑草稿");
     }
 
     private Input validate(String skillCode, Input input) {

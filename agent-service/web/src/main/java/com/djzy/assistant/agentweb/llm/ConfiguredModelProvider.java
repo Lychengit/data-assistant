@@ -10,6 +10,7 @@ import com.djzy.assistant.spi.RuntimeMisconfiguredException;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.model.ModelCreationContext;
 import io.agentscope.core.model.ModelRegistry;
+import java.net.URI;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -42,6 +43,28 @@ public final class ConfiguredModelProvider implements ModelProvider {
     @Override
     public Model modelFor(AgentRunRequest request) {
         LlmProviderConfig config = store.findEnabled().orElseThrow(NoModelConfiguredException::new);
+        return build(config, true, wantsReasoning(request));
+    }
+
+    public Model previewModel(String providerId) {
+        var config = (providerId == null ? store.findEnabled() : store.findForConnectionTest(providerId))
+                .orElseThrow(NoModelConfiguredException::new);
+        return build(config, false, false);
+    }
+
+    public Model previewUnsavedModel(String adapter, String baseUrl, String model, String key) {
+        if (LlmAdapter.byId(adapter).isEmpty() || model == null || model.isBlank() || model.length() > 160
+                || model.contains(":") || key == null || key.isBlank() || key.length() > 4096
+                || baseUrl == null || baseUrl.length() > 512) throw new IllegalArgumentException("模型配置无效");
+        URI url = URI.create(baseUrl.strip());
+        if (!("http".equalsIgnoreCase(url.getScheme()) || "https".equalsIgnoreCase(url.getScheme()))
+                || url.getHost() == null || url.getUserInfo() != null || url.getFragment() != null || url.getQuery() != null)
+            throw new IllegalArgumentException("模型地址无效");
+        // 测试临时地址只使用本次输入的凭据，避免把库存密钥发往新地址。
+        return build(new LlmProviderConfig("preview", adapter, url.toString(), model.strip(), key.strip(), null, false), false, false);
+    }
+
+    private Model build(LlmProviderConfig config, boolean streaming, boolean thinking) {
         LlmAdapter adapter = LlmAdapter.byId(config.adapter())
                 .orElseThrow(() -> new IllegalStateException(
                         "生效的供应商 " + config.providerId() + " 使用了当前版本不认识的适配器：" + config.adapter()));
@@ -49,8 +72,8 @@ public final class ConfiguredModelProvider implements ModelProvider {
         ModelCreationContext context = ModelCreationContext.builder()
                 .apiKey(config.apiKey())
                 .baseUrl(config.baseUrl())
-                .stream(true)
-                .enableThinking(wantsReasoning(request))
+                .stream(streaming)
+                .enableThinking(thinking)
                 .build();
         return ModelRegistry.resolve(adapter.modelRef(config.model()), context);
     }

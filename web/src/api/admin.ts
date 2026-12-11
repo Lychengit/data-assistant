@@ -207,6 +207,29 @@ export function skillDetail(skillCode: string): Promise<{ boundEndpointCodes: st
   return request(`/v1/admin/skill/${encodeURIComponent(skillCode)}`);
 }
 
+export interface SkillWorkspace {
+  code: string;
+  status: string;
+  revision: number;
+  roles: string[];
+  endpoints: string[];
+  versions: { revision: number; name: string; attachment: string | null; publishedAt: string }[];
+  protectedSkill: boolean;
+  publishedText: Pick<SkillDraftInput, "name" | "description" | "content"> | null;
+}
+
+export function skillWorkspace(code: string): Promise<SkillWorkspace> {
+  return request(`/v1/admin/skill/${encodeURIComponent(code)}/workspace`);
+}
+
+export function changeSkillLifecycle(code: string, revision: number, action: "archive" | "restore" | "delete"): Promise<void> {
+  return request(`/v1/admin/skill/${encodeURIComponent(code)}/lifecycle`, { method: "PUT", body: { revision, action } });
+}
+
+export function discardSkillDraft(code: string, revision: number): Promise<void> {
+  return request(`/v1/admin/skill-drafts/${encodeURIComponent(code)}?revision=${revision}`, { method: "DELETE" });
+}
+
 export function setSkillEnabled(skillCode: string, enabled: boolean): Promise<Record<string, any>> {
   return request(`/v1/admin/skill/${encodeURIComponent(skillCode)}/enabled`, {
     method: "PUT",

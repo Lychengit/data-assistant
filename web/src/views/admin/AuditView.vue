@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useRoute } from "vue-router";
 import { computed, onMounted, ref } from "vue";
 import {
   auditConfig,
@@ -9,6 +10,7 @@ import {
   auditTrace
 } from "@/api/admin";
 import { ApiError } from "@/api/http";
+import AdminDialog from "./AdminDialog.vue";
 import { defaultWindow, display, MAX_LIMIT, MAX_SPAN_DAYS, normalizeLocal, validateWindow, type AuditWindow } from "@/lib/time";
 
 /**
@@ -56,8 +58,15 @@ const overview = ref<Record<string, any> | null>(null);
 const trace = ref<Record<string, any> | null>(null);
 const error = ref<string | null>(null);
 const loading = ref(false);
+const route = useRoute();
+const selectedChange = ref<Record<string, unknown>>();
+const page = ref(1);
+const pageSize = 25;
+const pageCount = computed(() => Math.max(1, Math.ceil(rows.value.length / pageSize)));
+const visibleRows = computed(() => rows.value.slice((page.value - 1) * pageSize, page.value * pageSize));
 const rowsColumns = computed(() => {
   const keys = [...new Set(rows.value.flatMap(Object.keys))];
+  if (tab.value === "config") return ["createdAt", "who", "kind", "target", "requestId"].filter(key => keys.includes(key));
   return keys.includes("createdAt") ? ["createdAt", ...keys.filter(key => key !== "createdAt")] : keys;
 });
 const labels: Record<string, string> = {
@@ -66,6 +75,21 @@ const labels: Record<string, string> = {
   action: "操作", reason: "原因", latencyMs: "用时（ms）", effectiveScope: "数据范围",
   before: "变更前", after: "变更后", source: "来源", service: "业务服务", endpointCode: "接口编码"
 };
+
+const changedFields = computed(() => {
+  const before: Record<string, unknown> = selectedChange.value?.before as Record<string, unknown> ?? {};
+  const after: Record<string, unknown> = selectedChange.value?.after as Record<string, unknown> ?? {};
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])].sort()
+    .filter(key => JSON.stringify(before[key]) !== JSON.stringify(after[key]))
+    .map(key => ({ key, before: before[key], after: after[key] }));
+});
+
+function traceRequest(id: string): void {
+  selectTab("trace");
+  filterKey.value = "requestId";
+  filter.value = id;
+  void run();
+}
 
 function localInput(iso: string): string {
   const date = new Date(iso);
@@ -87,6 +111,7 @@ function selectTab(next: Tab): void {
   filterKey.value = fields[next][0]?.key ?? "";
   filter.value = "";
   rows.value = [];
+  page.value = 1;
   overview.value = trace.value = null;
   error.value = null;
   if (next !== "trace") void run();
@@ -111,6 +136,7 @@ async function run(): Promise<void> {
   }
   loading.value = true;
   rows.value = [];
+  page.value = 1;
   overview.value = null;
   trace.value = null;
   try {
@@ -147,7 +173,10 @@ function cell(key: string, value: unknown): string {
   return key === "createdAt" ? display(String(value)) : String(value);
 }
 
-onMounted(run);
+onMounted(() => {
+  if (route.query.tab === "config") selectTab("config");
+  else void run();
+});
 </script>
 
 <template>
@@ -188,25 +217,36 @@ onMounted(run);
     </div>
 
     <div v-if="rows.length" class="panel">
-      <h2>{{ rows.length }} 条记录</h2>
+      <div class="admin-panel-title"><h2>{{ rows.length }} 条记录</h2><span v-if="rows.length === limit" class="muted">已达到本次查询上限，可缩小时间范围。</span></div>
       <div class="scroll-x">
         <table>
           <thead>
-            <tr><th v-for="name in rowsColumns" :key="name">{{ labels[name] ?? name }}</th></tr>
+            <tr><th v-for="name in rowsColumns" :key="name">{{ labels[name] ?? name }}</th><th v-if="tab === 'config'">变更详情</th></tr>
           </thead>
           <tbody>
-            <tr v-for="(row, index) in rows" :key="index">
+            <tr v-for="(row, index) in visibleRows" :key="row.id ?? index">
               <td v-for="name in rowsColumns" :key="name" class="mono">
-                <details v-if="row[name] && typeof row[name] === 'object'"><summary>详情</summary><pre>{{ JSON.stringify(row[name], null, 2) }}</pre></details>
+                <button v-if="name === 'requestId' && row[name] && tab !== 'config'" type="button" @click="traceRequest(String(row[name]))">{{ row[name] }}</button>
+                <details v-else-if="row[name] && typeof row[name] === 'object'"><summary>详情</summary><pre>{{ JSON.stringify(row[name], null, 2) }}</pre></details>
                 <template v-else>{{ cell(name, row[name]) }}</template>
               </td>
+              <td v-if="tab === 'config'"><button type="button" @click="selectedChange = row">对照变更</button></td>
             </tr>
           </tbody>
         </table>
       </div>
+      <nav v-if="pageCount > 1" class="admin-actions audit-pagination" aria-label="审计记录分页">
+        <button type="button" :disabled="page === 1" @click="page--">上一页</button><span role="status">第 {{ page }} / {{ pageCount }} 页</span><button type="button" :disabled="page === pageCount" @click="page++">下一页</button>
+      </nav>
     </div>
+    <AdminDialog :open="!!selectedChange" title="配置变更对照" wide @close="selectedChange = undefined">
+      <p v-if="!changedFields.length" class="muted">这条记录没有字段变化。</p>
+      <div v-else class="scroll-x"><table><thead><tr><th>字段</th><th>变更前</th><th>变更后</th></tr></thead>
+        <tbody><tr v-for="field in changedFields" :key="field.key"><th>{{ labels[field.key] ?? field.key }}</th><td><pre>{{ JSON.stringify(field.before, null, 2) ?? '—' }}</pre></td><td><pre>{{ JSON.stringify(field.after, null, 2) ?? '—' }}</pre></td></tr></tbody>
+      </table></div>
+    </AdminDialog>
 
-    <p v-else-if="!loading && !overview && !trace && !error && tab !== 'trace'" class="panel admin-empty">该时间范围内没有记录</p>
+    <p v-if="!rows.length && !loading && !overview && !trace && !error && tab !== 'trace'" class="panel admin-empty">该时间范围内没有记录</p>
   </div>
 </template>
 
@@ -220,4 +260,5 @@ onMounted(run);
 summary { cursor: pointer; }
 .scroll-x td { min-width: 110px; }
 .scroll-x pre { min-width: 230px; }
+.audit-pagination { margin-top: 12px; }
 </style>

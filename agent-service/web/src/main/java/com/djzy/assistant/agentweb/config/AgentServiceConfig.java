@@ -406,6 +406,11 @@ public class AgentServiceConfig {
         return new JdbcLlmProviderStore(dataSource, apiKeyCipher);
     }
 
+    @Bean
+    public ConfiguredModelProvider configuredModelProvider(JdbcLlmProviderStore store, AgentServiceProperties properties) {
+        return new ConfiguredModelProvider(store, () -> "raw_reasoning".equalsIgnoreCase(properties.getThinkingVisibility()));
+    }
+
     /**
      * 默认运行时实现（ADR-18 二次修订 / ADR-31 / ADR-32）。
      *
@@ -419,12 +424,10 @@ public class AgentServiceConfig {
     @Bean(destroyMethod = "closeAll")
     @DependsOnDatabaseInitialization
     public AgentRuntimePort agentscopeRuntime(
-            JdbcLlmProviderStore store,
+            ConfiguredModelProvider modelProvider,
             AgentServiceProperties properties,
             io.agentscope.core.state.AgentStateStore agentStateStore,
             DataSource dataSource) {
-        com.djzy.assistant.runtime.agentscope.ModelProvider modelProvider = new ConfiguredModelProvider(
-                store, () -> "raw_reasoning".equalsIgnoreCase(properties.getThinkingVisibility()));
         return new com.djzy.assistant.runtime.agentscope.AgentscopeRuntimeAdapter(
                 modelProvider,
                 agentStateStore,

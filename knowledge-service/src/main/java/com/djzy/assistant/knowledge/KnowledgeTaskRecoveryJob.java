@@ -49,8 +49,9 @@ public class KnowledgeTaskRecoveryJob {
                         var outcome=pageIndex.findCompletedDocument(library,document,taskId,(String)row.get("pageindex_id"));
                         var indexId=outcome.path("indexId");
                         if(indexId.isTextual()) tasks.confirmDocumentIndex(id,execution,indexId.asText());
-                        else if("missing".equals(outcome.path("status").asText()))
-                            tasks.retryMissingPageIndex(id,execution);
+                        else if ("missing".equals(outcome.path("status").asText())
+                                && mapper.cancelMissingPageIndexForDeletion(id, execution) == 0)
+                            tasks.retryMissingPageIndex(id, execution);
                     }
                     case KnowledgeTasks.PAGE_DUPLICATE_CLEANUP -> tasks.retryPageCleanup(id,execution);
                     case KnowledgeTasks.DELETE_DOCUMENT, KnowledgeTasks.REPROCESS_DOCUMENT ->

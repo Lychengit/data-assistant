@@ -17,6 +17,7 @@ export const router = createRouter({
       meta: { public: true, title: "登录" }
     },
     { path: "/", name: "chat", component: () => import("@/views/ChatView.vue"), meta: { title: "对话" } },
+    { path: "/my-plans", name: "my-plans", component: () => import("@/views/MyPlansView.vue"), meta: { title: "我的定时任务" } },
     { path: "/sources/:id", name: "knowledge-source", component: () => import("@/views/KnowledgeSourceView.vue"), meta: { title: "原文件" } },
     {
       path: "/admin",

@@ -4,6 +4,7 @@
     <select id="list" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
         SELECT s.skill_code, s.name, s.description, s.status, s.updated_at, MAX(p.revision) AS revision
           FROM sys_skill s JOIN skill_definition_published p ON p.skill_code=s.skill_code
+         WHERE s.status&lt;&gt;'deleted'
          GROUP BY s.skill_code, s.name, s.description, s.status, s.updated_at
          ORDER BY s.skill_code
     </select>
@@ -33,10 +34,12 @@
     </update>
 
     <update id="setStatus">
-        UPDATE sys_skill SET status=#{status}, updated_at=#{updatedAt} WHERE skill_code=#{code}
+        UPDATE sys_skill SET status=#{status}, lifecycle_revision=lifecycle_revision+1, updated_at=#{updatedAt}
+         WHERE skill_code=#{code} AND status IN ('active','disabled')
     </update>
     <update id="updateSkill">
-        UPDATE sys_skill SET name=#{name}, description=#{description}, param_schema=#{schema}<if test="jsonbCast">::jsonb</if>, status='active', updated_at=#{now} WHERE skill_code=#{code}
+        UPDATE sys_skill SET name=#{name}, description=#{description}, param_schema=#{schema}<if test="jsonbCast">::jsonb</if>,
+          lifecycle_revision=lifecycle_revision+1, updated_at=#{now} WHERE skill_code=#{code} AND status='active'
     </update>
     <update id="insertSkill">
         INSERT INTO sys_skill (skill_code,name,description,read_only,param_schema,status,created_at,updated_at) VALUES (#{code},#{name},#{description},TRUE,#{schema}<if test="jsonbCast">::jsonb</if>,'active',#{createdAt},#{updatedAt})

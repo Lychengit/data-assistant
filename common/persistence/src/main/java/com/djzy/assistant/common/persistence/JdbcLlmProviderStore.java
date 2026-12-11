@@ -51,13 +51,19 @@ public final class JdbcLlmProviderStore {
     }
 
     /**
-     * 生效中的那一行，**含明文 Key**——唯一出口，只给「构造模型客户端」用。
+     * 生效中的那一行，含明文 Key，只用于构造运行模型。
      *
      * <p>没有生效配置就返回空：调用方必须显式处理「没有模型可用」，
      * **不允许**在这里偷偷回退到「随便挑一行的 Key」，那等于把「没配」变成「配错了」。
      */
     public Optional<LlmProviderConfig> findEnabled() {
         return sqlMapper.rows("findEnabled", params(), rs -> decrypted(rs)).stream().findFirst();
+    }
+
+    /** 为已授权的模型连接测试构造客户端，支持测试仍处于停用状态的配置。 */
+    public Optional<LlmProviderConfig> findForConnectionTest(String providerId) {
+        if (providerId == null || providerId.isBlank()) return Optional.empty();
+        return sqlMapper.rows("find", params("providerId", providerId), this::decrypted).stream().findFirst();
     }
 
     /**

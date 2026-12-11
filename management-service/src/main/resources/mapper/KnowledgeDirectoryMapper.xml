@@ -3,8 +3,15 @@
 <mapper namespace="com.djzy.assistant.management.service.KnowledgeDirectoryMapper">
   <select id="libraryCount" resultType="int">SELECT COUNT(*) FROM knowledge_library WHERE code=#{library}</select>
   <insert id="insert">INSERT INTO knowledge_directory_source(id,library_code,name,root_path,enabled,created_by) VALUES(#{id},#{library},#{name},#{root},#{enabled},#{user})</insert>
-  <update id="update">UPDATE knowledge_directory_source SET name=#{name},root_path=#{root},enabled=#{enabled},revision=revision+1,updated_at=now() WHERE id=#{id} AND library_code=#{library}</update>
-  <select id="list" resultType="map">SELECT CAST(id AS text) AS id,name,root_path AS "rootPath",enabled,revision FROM knowledge_directory_source WHERE library_code=#{library} ORDER BY created_at,id</select>
+  <select id="lockLibrary" resultType="string">SELECT lifecycle FROM knowledge_library WHERE code=#{library} FOR UPDATE</select>
+  <update id="updateLibraryRevision">UPDATE knowledge_library SET revision=revision+1,updated_at=now() WHERE code=#{library}</update>
+  <update id="update">UPDATE knowledge_directory_source SET name=#{name},root_path=#{root},enabled=#{enabled},revision=revision+1,updated_at=now() WHERE id=#{id} AND library_code=#{library} AND removed=FALSE</update>
+  <update id="remove">UPDATE knowledge_directory_source SET enabled=FALSE,removed=TRUE,revision=revision+1,updated_at=now() WHERE id=#{id} AND library_code=#{library} AND revision=#{revision} AND removed=FALSE</update>
+  <update id="restore">UPDATE knowledge_directory_source SET removed=FALSE,revision=revision+1,updated_at=now() WHERE id=#{id} AND library_code=#{library} AND revision=#{revision} AND removed=TRUE</update>
+  <select id="list" resultType="map">
+    SELECT CAST(id AS text) AS id,name,root_path AS "rootPath",enabled,revision,removed FROM knowledge_directory_source
+    WHERE library_code=#{library} AND (#{includeRemoved} OR removed=FALSE) ORDER BY removed,created_at,id
+  </select>
   <select id="currentRevision" resultType="int">SELECT COUNT(*) FROM knowledge_directory_source WHERE library_code=#{library} AND id=#{id} AND revision=#{revision} AND enabled=TRUE</select>
   <select id="imported" resultType="map">
     SELECT DISTINCT ON (d.directory_relative_path) d.directory_relative_path AS "relativePath",d.size_bytes AS "sizeBytes",

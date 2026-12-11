@@ -24,11 +24,12 @@ public class KnowledgeDocumentMaintenance {
     private final ObjectStorage storage;
     private final SqlSessionFactory sessions;
     private final TransactionTemplate updates;
+    private final KnowledgeLibraryLifecycle libraries;
     private final String workerId = "document-maintenance-" + UUID.randomUUID();
 
     public KnowledgeDocumentMaintenance(KnowledgeTasks tasks, KnowledgeTaskMapper taskMapper, KnowledgeTaskHeartbeat heartbeat,
             KnowledgeDeletionMapper deletion, KnowledgeReprocessMapper reprocess, KnowledgeIndexCleanup indexes,
-            ObjectStorage storage, SqlSessionFactory sessions, PlatformTransactionManager transactionManager) {
+            ObjectStorage storage, SqlSessionFactory sessions, PlatformTransactionManager transactionManager, KnowledgeLibraryLifecycle libraries) {
         this.tasks = tasks;
         this.taskMapper = taskMapper;
         this.heartbeat = heartbeat;
@@ -38,11 +39,17 @@ public class KnowledgeDocumentMaintenance {
         this.storage = storage;
         this.sessions = sessions;
         this.updates = new TransactionTemplate(transactionManager);
+        this.libraries = libraries;
     }
 
     @XxlJob("knowledgeDocumentMaintenance")
     // 先领取待处理的维护任务，再从上一次记录的步骤继续，等外部操作结束后写回进度。
     public void processNext() {
+        try {
+            libraries.advance();
+        } catch (KnowledgeDocuments.Conflict e) {
+            log.debug("知识库删除等待资料任务释放");
+        }
         var task = tasks.claimMaintenance(workerId);
         if (task == null) return;
         try (var watch = heartbeat.watch(task); var session = sessions.openSession(true)) {

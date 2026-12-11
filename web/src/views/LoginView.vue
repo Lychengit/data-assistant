@@ -23,7 +23,9 @@ async function submit(): Promise<void> {
   busy.value = true;
   try {
     await login(username.value.trim(), password.value);
-    const next = typeof route.query.next === "string" ? route.query.next : "/";
+    password.value = "";
+    const requested = route.query.next;
+    const next = typeof requested === "string" && /^\/(?![\\/])/.test(requested) && !/^\/login(?:[?#/]|$)/.test(requested) ? requested : "/";
     await router.replace(next);
   } catch (error) {
     message.value =
@@ -38,7 +40,7 @@ async function submit(): Promise<void> {
   <div class="login">
     <form class="panel" @submit.prevent="submit">
       <h1>数据助手</h1>
-      <p class="muted">请使用院内账号登录。令牌只保存在本标签页，关闭即失效。</p>
+      <p class="muted">使用组织分配的账号登录。</p>
       <label>
         <span class="muted">账号</span>
         <input v-model="username" autocomplete="username" required />
@@ -47,7 +49,7 @@ async function submit(): Promise<void> {
         <span class="muted">口令</span>
         <input v-model="password" type="password" autocomplete="current-password" required />
       </label>
-      <p v-if="message" class="banner error">{{ message }}</p>
+      <p v-if="message" class="banner error" role="alert">{{ message }}</p>
       <button class="primary" type="submit" :disabled="busy">{{ busy ? "登录中…" : "登录" }}</button>
     </form>
   </div>
@@ -62,7 +64,7 @@ async function submit(): Promise<void> {
 }
 
 form {
-  width: 340px;
+  width: min(100%, 380px);
   display: flex;
   flex-direction: column;
   gap: 12px;

@@ -19,6 +19,7 @@ public interface ScheduledTaskMapper {
 
     OffsetDateTime now();
     List<Map<String, Object>> list(@Param("owner") String owner);
+    List<Map<String, Object>> planHistory(@Param("owner") String owner, @Param("id") String id);
     Task lockTask(@Param("id") String id, @Param("owner") String owner);
     Task due();
     int insertTask(Task task);

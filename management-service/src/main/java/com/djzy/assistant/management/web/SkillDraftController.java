@@ -2,6 +2,7 @@ package com.djzy.assistant.management.web;
 
 import com.djzy.assistant.management.service.CurrentUserService;
 import com.djzy.assistant.management.service.SkillDraftService;
+import com.djzy.assistant.management.service.SkillLifecycle;
 import com.djzy.assistant.common.skill.SkillScriptArchive;
 import java.io.IOException;
 import org.springframework.http.HttpHeaders;
@@ -15,7 +16,15 @@ import org.springframework.web.multipart.MultipartFile;
 public class SkillDraftController {
     private final SkillDraftService drafts;
     private final CurrentUserService users;
-    public SkillDraftController(SkillDraftService drafts, CurrentUserService users) { this.drafts = drafts; this.users = users; }
+    private final SkillLifecycle lifecycle;
+    public SkillDraftController(SkillDraftService drafts, CurrentUserService users, SkillLifecycle lifecycle) {
+        this.drafts = drafts; this.users = users; this.lifecycle = lifecycle;
+    }
+    @DeleteMapping("/{code}")
+    public void discard(@PathVariable String code, @RequestParam long revision,
+            @RequestHeader(value=HttpHeaders.AUTHORIZATION,required=false) String auth) {
+        lifecycle.discardDraft(code, revision, users.requireAdmin(auth).userId());
+    }
     @GetMapping
     public java.util.List<SkillDraftService.DraftSummary> list(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String auth) {
         users.requireAdmin(auth);

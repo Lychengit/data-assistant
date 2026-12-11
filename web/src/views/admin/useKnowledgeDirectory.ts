@@ -2,7 +2,7 @@ import { computed, reactive, ref } from "vue";
 import { request } from "@/api/http";
 import type { DocumentItem, KnowledgePageState } from "./useKnowledgeDocuments";
 
-interface DirectorySource { id: string; name: string; rootPath: string; enabled: boolean; revision: number }
+interface DirectorySource { id: string; name: string; rootPath: string; enabled: boolean; revision: number; removed: boolean }
 interface DirectoryEntry { relativePath: string; sizeBytes: number; modifiedMillis: number; supported: boolean; state: string; documentId: string | null }
 
 export function useKnowledgeDirectory(
@@ -15,6 +15,7 @@ export function useKnowledgeDirectory(
   const directories=ref<DirectorySource[]>([]);
   const sourceId=ref("");
   const sourceForm=reactive({name:"",rootPath:"",enabled:true});
+  const sourceRemoved = computed(() => directories.value.find(item => item.id === sourceId.value)?.removed ?? false);
   const sourceDirty=computed(() => {
     const saved=directories.value.find(item=>item.id===sourceId.value);
     return !saved || saved.name!==sourceForm.name || saved.rootPath!==sourceForm.rootPath || saved.enabled!==sourceForm.enabled;
@@ -27,7 +28,7 @@ export function useKnowledgeDirectory(
     const code=selectedLibrary.value;
     if(!code) return;
     try {
-      const rows=await request<DirectorySource[]>(`/v1/admin/knowledge/${encodeURIComponent(code)}/sources`);
+      const rows=await request<DirectorySource[]>(`/v1/admin/knowledge/${encodeURIComponent(code)}/sources?includeRemoved=true`);
       if(code===selectedLibrary.value) directories.value=rows;
     } catch(e) { message.value=e instanceof Error ? e.message : "读取目录来源失败"; }
   }
@@ -38,7 +39,7 @@ export function useKnowledgeDirectory(
   }
   async function saveDirectory() {
     const code=selectedLibrary.value;
-    if(!code || busy.value) return;
+    if(!code || busy.value || sourceRemoved.value) return;
     busy.value=true; message.value="";
     try {
       if(sourceId.value) await request(`/v1/admin/knowledge/${encodeURIComponent(code)}/sources/${encodeURIComponent(sourceId.value)}`,{method:"PUT",body:{...sourceForm}});
@@ -52,7 +53,7 @@ export function useKnowledgeDirectory(
   }
   async function scanDirectory() {
     const source=directories.value.find(item=>item.id===sourceId.value);
-    if(!source || busy.value || sourceDirty.value) return;
+    if(!source || source.removed || busy.value || sourceDirty.value) return;
     busy.value=true; message.value=""; directoryEntries.value=[]; selectedPaths.value=[]; scanRevision.value=null;
     try {
       const result=await request<{entries:DirectoryEntry[]}>(`/v1/admin/knowledge/${encodeURIComponent(selectedLibrary.value)}/sources/${encodeURIComponent(sourceId.value)}/scan`,{method:"POST",body:{revision:source.revision}});
@@ -101,9 +102,36 @@ export function useKnowledgeDirectory(
     selectDirectory();
   }
 
+  async function removeDirectory() {
+    const source = directories.value.find(item => item.id === sourceId.value);
+    if (!source || busy.value || !window.confirm(`移除目录来源「${source.name}」？已入库资料和目录中的原文件会保留。`)) return;
+    busy.value = true;
+    try {
+      await request(`/v1/admin/knowledge/${encodeURIComponent(selectedLibrary.value)}/sources/${encodeURIComponent(source.id)}?revision=${source.revision}`, { method: "DELETE" });
+      sourceId.value = "";
+      selectDirectory();
+      await loadDirectories();
+      message.value = "目录来源已移除。";
+    } catch (e) { message.value = e instanceof Error ? e.message : "移除目录来源失败"; }
+    finally { busy.value = false; }
+  }
+
+  async function restoreDirectory() {
+    const source = directories.value.find(item => item.id === sourceId.value);
+    if (!source?.removed || busy.value) return;
+    busy.value = true;
+    try {
+      await request(`/v1/admin/knowledge/${encodeURIComponent(selectedLibrary.value)}/sources/${encodeURIComponent(source.id)}/restore`, { method: "POST", body: { revision: source.revision } });
+      await loadDirectories();
+      selectDirectory();
+      message.value = "目录来源已恢复。核对路径后可以启用。";
+    } catch (e) { message.value = e instanceof Error ? e.message : "恢复目录来源失败"; }
+    finally { busy.value = false; }
+  }
+
   return {
-    directories, sourceId, sourceForm, sourceDirty, directoryEntries, selectedPaths, scanRevision, importProgress,
+    directories, sourceId, sourceForm, sourceDirty, sourceRemoved, directoryEntries, selectedPaths, scanRevision, importProgress,
     loadDirectories, resetDirectories, selectDirectory, saveDirectory, scanDirectory, importDirectory,
-    directoryState, replaceDirectoryFile,
+    directoryState, replaceDirectoryFile, removeDirectory, restoreDirectory,
   };
 }

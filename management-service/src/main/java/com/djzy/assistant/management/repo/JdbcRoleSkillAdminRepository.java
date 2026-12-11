@@ -36,7 +36,7 @@ public final class JdbcRoleSkillAdminRepository implements RoleSkillAdminReposit
     @Override
     public void grant(String roleCode, String skillCode, boolean canView) {
         long roleId = requireId("roleId", roleCode, "角色不存在：" + roleCode);
-        long skillId = requireId("skillId", skillCode, "技能不存在：" + skillCode);
+        long skillId = requireId("grantableSkillId", skillCode, "技能不存在或已归档：" + skillCode);
         if (sqlMapper.write("update", params("canView", canView, "roleId", roleId, "skillId", skillId)) == 0) {
             sqlMapper.write("insert", params("roleId", roleId, "skillId", skillId, "canView", canView));
         }

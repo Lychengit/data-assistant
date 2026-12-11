@@ -84,6 +84,21 @@ public final class AuthorizedInterfaceCatalog {
         return new Catalog(Set.copyOf(bindings.keySet()), List.copyOf(entries), Map.copyOf(bindings), List.copyOf(unavailable));
     }
 
+    /** 管理界面可以查看登记接口的合同，不从这里授予调用权限。 */
+    public Map<String, InterfaceMetadata> administrativeMetadata(UserContext user, List<String> codes) {
+        if (!authorization.rolesOf(user.userId()).contains("admin")) return null;
+        Map<String, List<ApiDescriptor>> services = new LinkedHashMap<>();
+        codes.stream().distinct().forEach(code -> registry.findByCode(code).ifPresent(api ->
+                services.computeIfAbsent(api.service(), ignored -> new ArrayList<>()).add(api)));
+        Map<String, InterfaceMetadata> result = new LinkedHashMap<>();
+        var reads = services.values().stream().map(apis -> CompletableFuture.supplyAsync(() -> serviceMetadata(apis), readers)).toList();
+        for (var read : reads) {
+            var metadata = read.join();
+            if (metadata != null) metadata.values().forEach(item -> result.put(item.code(), item));
+        }
+        return result;
+    }
+
     /** 计划管理可以按部署关闭；只有目录中确有已发布的管理接口，才向模型提供这项技能。 */
     public boolean hasAvailableManagementEndpoint() {
         Set<Long> ids = authorization.runtimeApis(ScheduledTaskCapability.SKILL_CODE);

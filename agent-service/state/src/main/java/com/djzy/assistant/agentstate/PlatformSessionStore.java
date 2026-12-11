@@ -6,6 +6,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * 会话档案（建档 / 列表 / 归档）的读写口，落在框架状态库里（键 {@code platform_session}）。
@@ -59,11 +60,7 @@ public final class PlatformSessionStore {
      * 落后一轮，而把用户的提问挡在门外才是大事故。所以调用方拿到异常后只记日志。
      */
     public PlatformSessionState recordQuestion(String userId, String sessionId, String question, long nowMs) {
-        PlatformSessionState meta = load(userId, sessionId)
-                .orElseGet(() -> new PlatformSessionState(sessionId, nowMs));
-        meta.applyQuestion(question, nowMs);
-        store.save(userId, sessionId, KEY, meta);
-        return meta;
+        return update(userId, sessionId, nowMs, meta -> meta.applyQuestion(question, nowMs));
     }
 
     /**
@@ -73,12 +70,32 @@ public final class PlatformSessionStore {
      * 不该因为「这条会话是上一版建的」就失败。
      */
     public PlatformSessionState setArchived(String userId, String sessionId, boolean archived, long nowMs) {
-        PlatformSessionState meta = load(userId, sessionId)
-                .orElseGet(() -> new PlatformSessionState(sessionId, nowMs));
-        meta.setArchived(archived);
-        meta.setArchivedAtMs(archived ? nowMs : 0L);
-        store.save(userId, sessionId, KEY, meta);
-        return meta;
+        return update(userId, sessionId, nowMs, meta -> {
+            meta.setArchived(archived);
+            meta.setArchivedAtMs(archived ? nowMs : 0L);
+        });
+    }
+
+    public PlatformSessionState rename(String userId, String sessionId, String title, long nowMs) {
+        return update(userId, sessionId, nowMs, meta -> meta.setTitle(title));
+    }
+
+    // 用状态库的版本提交改名、归档和提问统计，避免不同节点的更新覆盖彼此。
+    private PlatformSessionState update(String userId, String sessionId, long nowMs, Consumer<PlatformSessionState> change) {
+        if (!store.supportsVersioning()) {
+            var meta = load(userId, sessionId).orElseGet(() -> new PlatformSessionState(sessionId, nowMs));
+            change.accept(meta);
+            store.save(userId, sessionId, KEY, meta);
+            return meta;
+        }
+        for (int attempt = 0; attempt < 5; attempt++) {
+            var current = store.getVersioned(userId, sessionId, KEY, PlatformSessionState.class);
+            var meta = current.isPresent() ? current.value() : new PlatformSessionState(sessionId, nowMs);
+            change.accept(meta);
+            long expected = current.isPresent() ? current.version() : 0L;
+            if (store.saveIfVersion(userId, sessionId, KEY, meta, expected) != AgentStateStore.UNVERSIONED) return meta;
+        }
+        throw new IllegalStateException("会话档案正在更新，请重试");
     }
 
     /** 该用户建过的全部会话号（顺序不保证，调用方自己排）。 */

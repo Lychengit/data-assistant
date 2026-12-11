@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useRoute } from "vue-router";
 import { ArrowDown, ArrowRight, ArrowUp, ChartNoAxesCombined, ChevronRight, CircleAlert, Clock3, Database, LibraryBig, Menu, SlidersHorizontal, Square } from "lucide-vue-next";
 import * as agent from "@/api/agent";
 import { ApiError } from "@/api/http";
+import { currentCapabilities, type EndpointMetadata } from "@/api/workbench";
 import ChatHistory from "@/components/ChatHistory.vue";
 import TurnBlock from "@/components/TurnBlock.vue";
+import AdminDialog from "./admin/AdminDialog.vue";
 import { ChatStream, type StreamEvent, type StreamStatus } from "@/lib/sse";
 import { applyEvent, newTurn, settleWithoutDone, type Turn } from "@/lib/turn";
 import { auth, ensureFreshToken } from "@/stores/auth";
@@ -20,6 +23,7 @@ import { auth, ensureFreshToken } from "@/stores/auth";
  * 所以「切回去」看到的那一轮和刚答完时长得一模一样（§19.4：回放与续传共用一个事实源）。
  */
 const turns = ref<Turn[]>([]);
+const route = useRoute();
 const sessionId = ref<string | null>(null);
 const question = ref("");
 const busy = ref(false);
@@ -53,11 +57,19 @@ const currentTitle = computed(() =>
   || turns.value.find((turn) => !turn.scheduledLabel)?.question
   || (sessionId.value ? "当前对话" : "新对话")
 );
-const suggestions = [
+const endpoints = ref<EndpointMetadata[]>([]);
+const plansAvailable = computed(() => endpoints.value.some(item => item.endpointCode === "scheduled-task.list"));
+const suggestions = computed(() => [
   { icon: LibraryBig, tone: "sage", name: "查知识库", prompt: "我可以访问哪些知识库？列出它们支持的检索方式。" },
   { icon: Database, tone: "blue", name: "分析业务数据", prompt: "我可以查询哪些业务数据？给出一个适合我的分析示例。" },
   { icon: Clock3, tone: "sand", name: "查看定时任务", prompt: "查看我有哪些定时任务，并列出各任务的下次执行时间。" }
-];
+].filter((_, index) => index === 0 ? endpoints.value.some(item => item.endpointCode.startsWith("knowledge."))
+  : index === 1 ? endpoints.value.some(item => !/^(knowledge\.|scheduled-task\.)/.test(item.endpointCode))
+  : plansAvailable.value));
+const renaming = ref(false);
+const renameBusy = ref(false);
+const renameTitle = ref("");
+const renameError = ref("");
 
 /**
  * 正在生成的那一轮（没有就是 null）：发送键就在这时变成停止键。
@@ -76,6 +88,33 @@ let active: Turn | null = null;
 
 /** 会话快照：刷新页面后靠它把会话与光标接回来（§19.4 刷新不丢答案）。 */
 const storageKey = `doctor-assistant.chat.${encodeURIComponent(auth.userId ?? "")}`;
+
+function draftKey(id: string | null): string { return `${storageKey}.draft.${id ?? "new"}`; }
+function readDraft(id: string | null): string {
+  try { return auth.userId ? sessionStorage.getItem(draftKey(id)) ?? "" : ""; }
+  catch { return ""; }
+}
+function writeDraft(id: string | null, text: string): void {
+  if (!auth.userId) return;
+  try {
+    if (text) sessionStorage.setItem(draftKey(id), text);
+    else sessionStorage.removeItem(draftKey(id));
+  } catch { /* 草稿仍保留在当前输入框。 */ }
+}
+
+async function saveTitle(): Promise<void> {
+  const id = sessionId.value;
+  if (!id || !renameTitle.value.trim() || renameBusy.value) return;
+  renameBusy.value = true;
+  renameError.value = "";
+  try {
+    const updated = await agent.renameSession(id, renameTitle.value.trim());
+    sessions.value = sessions.value.map(item => item.sessionId === id ? updated : item);
+    renaming.value = false;
+    void loadSessions();
+  } catch (e) { renameError.value = e instanceof Error ? e.message : "改名失败"; }
+  finally { renameBusy.value = false; }
+}
 
 interface ChatSnapshot {
   sessionId: string;
@@ -177,7 +216,7 @@ async function openSession(id: string, refresh = false): Promise<void> {
   detachStream();
   sessionId.value = id;
   if (!refresh) {
-    question.value = "";
+    question.value = readDraft(id);
     followLatest.value = true;
     turns.value = [];
     active = null;
@@ -226,7 +265,11 @@ async function openSession(id: string, refresh = false): Promise<void> {
     if (!disposed && request === historyRequest) {
       historyLoading.value = false;
       persist();
-      await scrollToEnd();
+      const turn = typeof route.query.turn === "string" && route.query.session === id ? route.query.turn : "";
+      await nextTick();
+      const target = turn ? document.getElementById(`turn-${turn}`) : null;
+      if (target) target.scrollIntoView({ block: "start" });
+      else await scrollToEnd();
     }
   }
 }
@@ -273,6 +316,8 @@ async function send(): Promise<void> {
     if (!sessionId.value) {
       sessionId.value = await agent.createSession();
       if (disposed) return;
+      writeDraft(sessionId.value, question.value);
+      writeDraft(null, "");
     }
     // 先向已登录接口提交文字拿到入场券，再用券订阅 SSE，登录令牌留在正常 API 请求头。
     const ticket = await agent.startTurn(sessionId.value, text);
@@ -455,7 +500,7 @@ function newSession(): void {
   sessionId.value = null;
   turns.value = [];
   active = null;
-  question.value = "";
+  question.value = readDraft(null);
   historyLoading.value = false;
   historyFailed.value = false;
   followLatest.value = true;
@@ -527,14 +572,19 @@ function pushTurn(turn: Turn): Turn {
 }
 
 onMounted(async () => {
+  void currentCapabilities().then(value => { endpoints.value = value.endpoints; }).catch(() => { endpoints.value = []; });
   const firstRead = historyRequest;
   await loadSessions();
   if (disposed) return;
   if (firstRead === historyRequest && !busy.value && !sessionId.value && !question.value) {
     restoreChat();
     // 新标签页优先接回最近未归档的对话。
-    const previous = sessionId.value ?? sessions.value.find((item) => !item.archived)?.sessionId;
-    if (previous) await openSession(previous, sessionId.value === previous);
+    const linked = typeof route.query.session === "string" ? route.query.session : null;
+    const previous = linked ?? sessionId.value ?? sessions.value.find((item) => !item.archived)?.sessionId;
+    if (previous) {
+      if (sessionId.value === previous) question.value = readDraft(previous);
+      await openSession(previous, sessionId.value === previous);
+    } else question.value = readDraft(null);
   }
   if (disposed) return;
   void checkScheduledReplies();
@@ -551,16 +601,27 @@ onBeforeUnmount(() => {
 });
 
 watch(question, async () => {
+  writeDraft(sessionId.value, question.value);
   await nextTick();
   const input = composerInput.value;
   if (!input) return;
   input.style.height = "auto";
   input.style.height = `${Math.min(input.scrollHeight, 170)}px`;
 });
+watch(() => [route.query.session, route.query.turn], () => {
+  if (typeof route.query.session === "string") void openSession(route.query.session, route.query.session === sessionId.value);
+});
 </script>
 
 <template>
   <div class="chat-layout">
+    <AdminDialog :open="renaming" title="修改聊天名称" :busy="renameBusy" @close="renaming = false">
+      <form @submit.prevent="saveTitle">
+        <label>聊天名称<input v-model="renameTitle" maxlength="120" required /></label>
+        <p v-if="renameError" role="alert">{{ renameError }}</p>
+        <button class="primary" :disabled="renameBusy">保存</button>
+      </form>
+    </AdminDialog>
     <div class="desktop-history">
       <ChatHistory :sessions="sessions" :selected="sessionId" :loaded="sessionsLoaded" :failed="sessionsFailed"
         :archiving="archiving" :navigation-locked="navigationLocked"
@@ -581,10 +642,12 @@ watch(question, async () => {
           <h1 :title="currentTitle">{{ currentTitle }}</h1>
         </div>
         <div class="header-actions">
+          <RouterLink v-if="plansAvailable" class="toolbar-button" :to="{ name: 'my-plans' }" title="我的定时任务" aria-label="我的定时任务"><Clock3 :size="18" /></RouterLink>
           <span v-if="runningTurn && !streamDetail" class="live-state"><i></i>{{ streamStatus === "connecting" ? "正在连接" : "正在处理" }}</span>
           <details class="chat-settings">
             <summary class="toolbar-button" title="对话设置" aria-label="对话设置"><SlidersHorizontal :size="18" /></summary>
             <div class="settings-menu">
+              <button v-if="sessionId && !historyFailed" type="button" :disabled="navigationLocked" @click="renameTitle = currentTitle; renameError = ''; renaming = true">修改聊天名称</button>
               <label><input v-model="showReasoning" type="checkbox" /> 显示推理原文</label>
               <button v-if="streamStatus === 'open' && runningTurn" type="button" @click="stopReceiving">暂停接收回复</button>
               <button v-else-if="needsReconnect" type="button" @click="reconnect">继续接收回复</button>
@@ -604,8 +667,8 @@ watch(question, async () => {
           <div v-else-if="!turns.length && !historyFailed" class="welcome">
             <div class="welcome-mark"><ChartNoAxesCombined :size="29" :stroke-width="1.8" /></div>
             <h2>今天想了解什么？</h2>
-            <p>查找资料、分析数据，或安排稍后执行的任务。</p>
-            <div class="suggestions">
+            <p>输入问题，开始对话。</p>
+            <div v-if="suggestions.length" class="suggestions">
               <button v-for="item in suggestions" :key="item.name" type="button" @click="suggest(item.prompt)">
                 <span class="suggestion-icon" :class="item.tone"><component :is="item.icon" :size="18" :stroke-width="1.8" /></span>
                 <span>{{ item.name }}</span>
@@ -614,7 +677,7 @@ watch(question, async () => {
             </div>
           </div>
           <div v-else-if="turns.length" class="transcript">
-            <TurnBlock v-for="turn in turns" :key="turn.id" :turn="turn" :show-reasoning="showReasoning"
+            <TurnBlock v-for="turn in turns" :id="`turn-${turn.id}`" :key="turn.id" :turn="turn" :session-id="sessionId" :show-reasoning="showReasoning"
               :confirm-pending="confirming" @confirm="(id, approved) => answerConfirm(turn, id, approved)"
               @use-candidate="suggest" />
           </div>

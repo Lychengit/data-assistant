@@ -88,6 +88,11 @@ public class KnowledgeSourceAccess {
         return responseBody(post("/internal/documents/tasks", Map.of("library", library), METADATA_TIMEOUT));
     }
 
+    public void deleteLibrary(String library, long revision, String user) {
+        var result = responseBody(post("/internal/documents/delete-library", Map.of("library", library, "revision", revision, "userId", user), METADATA_TIMEOUT));
+        if (!result.path("accepted").asBoolean()) throw new IllegalStateException("请刷新核对知识库删除状态");
+    }
+
     public JsonNode register(KnowledgeUpload upload) {
         var response = post("/internal/documents/register", upload, Duration.ofSeconds(12));
         var body = readJson(response);

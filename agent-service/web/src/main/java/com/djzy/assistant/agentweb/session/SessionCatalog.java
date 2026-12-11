@@ -119,6 +119,10 @@ public final class SessionCatalog {
         return SessionSummary.of(sessionId, meta);
     }
 
+    public SessionSummary rename(String userId, String sessionId, String title) {
+        return SessionSummary.of(sessionId, metaStore.rename(userId, sessionId, title, System.currentTimeMillis()));
+    }
+
     /**
      * 记一次「这个会话又有人问了一句」（列表要的三个数）。
      *

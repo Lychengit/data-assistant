@@ -19,8 +19,9 @@ public class KnowledgeDirectoryController {
     public KnowledgeDirectoryController(CurrentUserService users,KnowledgeDirectoryAdmin directories,KnowledgeSourceAccess knowledge) {
         this.users=users; this.directories=directories; this.knowledge=knowledge;
     }
-    @GetMapping public List<Map<String,Object>> list(@PathVariable String code,@RequestHeader(value=HttpHeaders.AUTHORIZATION,required=false) String auth) {
-        users.requireAdmin(auth); return directories.list(code);
+    @GetMapping public List<Map<String,Object>> list(@PathVariable String code, @RequestParam(defaultValue="false") boolean includeRemoved,
+            @RequestHeader(value=HttpHeaders.AUTHORIZATION,required=false) String auth) {
+        users.requireAdmin(auth); return directories.list(code, includeRemoved);
     }
     @PostMapping public Map<String,UUID> create(@PathVariable String code,@RequestBody KnowledgeDirectoryAdmin.Input input,@RequestHeader(value=HttpHeaders.AUTHORIZATION,required=false) String auth) {
         return Map.of("id",directories.create(code,input,users.requireAdmin(auth).userId()));
@@ -29,6 +30,20 @@ public class KnowledgeDirectoryController {
         users.requireAdmin(auth); directories.update(code,sourceId,input); return Map.of("saved",true);
     }
     public record ScanRequest(long revision) {}
+    @PostMapping("/{sourceId}/restore")
+    public Map<String,Boolean> restore(@PathVariable String code, @PathVariable UUID sourceId, @RequestBody ScanRequest input,
+            @RequestHeader(value=HttpHeaders.AUTHORIZATION,required=false) String auth) {
+        users.requireAdmin(auth);
+        directories.restore(code, sourceId, input.revision());
+        return Map.of("restored",true);
+    }
+    @DeleteMapping("/{sourceId}")
+    public Map<String,Boolean> remove(@PathVariable String code, @PathVariable UUID sourceId, @RequestParam long revision,
+            @RequestHeader(value=HttpHeaders.AUTHORIZATION,required=false) String auth) {
+        users.requireAdmin(auth);
+        directories.remove(code,sourceId,revision);
+        return Map.of("removed",true);
+    }
     @PostMapping("/{sourceId}/scan") public Map<String,List<KnowledgeDirectoryAdmin.Entry>> scan(@PathVariable String code,@PathVariable UUID sourceId,@RequestBody ScanRequest input,@RequestHeader(value=HttpHeaders.AUTHORIZATION,required=false) String auth) {
         users.requireAdmin(auth); if(input==null || input.revision()<1) throw new IllegalArgumentException("缺少来源配置版本");
         return Map.of("entries",directories.compare(code,sourceId,input.revision(),knowledge.scanDirectory(code,sourceId,input.revision())));

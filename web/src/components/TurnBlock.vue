@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { Activity, ChartNoAxesCombined, Check, ChevronDown, CircleHelp, Clock3, Copy, Download, ExternalLink, FileText, LibraryBig, ShieldAlert, TriangleAlert } from "lucide-vue-next";
-import { downloadScheduledReport } from "@/api/agent";
+import { downloadScheduledReport, scheduledReport } from "@/api/agent";
+import AdminDialog from "@/views/admin/AdminDialog.vue";
 import { renderChatMarkdown, webLink } from "@/lib/chatMarkdown";
 import type { Card, Turn } from "@/lib/turn";
 
@@ -12,11 +13,13 @@ import type { Card, Turn } from "@/lib/turn";
  * 「需要用户做选择」按 §12.1 的硬要求画在**对话气泡内**，不用弹窗。
  * 弹窗会藏掉上下文，用户在不知道前因的情况下点确认才是真的危险。
  */
-const props = defineProps<{ turn: Turn; showReasoning: boolean; confirmPending: boolean }>();
+const props = defineProps<{ turn: Turn; sessionId: string | null; showReasoning: boolean; confirmPending: boolean }>();
 const emit = defineEmits<{ confirm: [confirmId: string, approved: boolean]; useCandidate: [text: string] }>();
 
 const downloading = ref(false);
 const downloadError = ref("");
+const reportPreview = ref("");
+const previewing = ref(false);
 const copyState = ref<"idle" | "copied" | "failed">("idle");
 
 async function downloadReport(): Promise<void> {
@@ -31,6 +34,27 @@ async function downloadReport(): Promise<void> {
   } finally {
     downloading.value = false;
   }
+}
+
+async function previewReport(): Promise<void> {
+  const report = props.turn.scheduledReport;
+  if (!report || previewing.value) return;
+  previewing.value = true;
+  downloadError.value = "";
+  try {
+    const file = await scheduledReport(report.id);
+    // 字符串在 template 内解析，不加载资源。预览保留静态排版，外部资源和主动行为由隔离策略拦截。
+    const fragment = document.createElement("template");
+    fragment.innerHTML = await file.text();
+    fragment.content.querySelectorAll("meta, base, link, script, iframe, object, embed, form, template, foreignObject, animate, set, animateMotion, animateTransform").forEach(node => node.remove());
+    fragment.content.querySelectorAll("a, area").forEach(node => {
+      node.removeAttribute("href");
+      node.removeAttributeNS("http://www.w3.org/1999/xlink", "href");
+      node.removeAttribute("ping");
+    });
+    reportPreview.value = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">${fragment.innerHTML}`;
+  } catch (e) { downloadError.value = e instanceof Error ? e.message : "报告暂时无法预览"; }
+  finally { previewing.value = false; }
 }
 
 const sources = computed(() => {
@@ -148,6 +172,10 @@ async function copyAnswer(): Promise<void> {
             :aria-label="`下载 ${turn.scheduledReport.filename}`" @click="downloadReport">
             <FileText :size="19" /><span>{{ turn.scheduledReport.filename }}</span><Download :size="16" />
           </button>
+          <button v-if="turn.scheduledReport && /\.html?$/i.test(turn.scheduledReport.filename)" type="button" :disabled="previewing" @click="previewReport">{{ previewing ? '正在加载预览…' : '预览报告' }}</button>
+          <AdminDialog :open="!!reportPreview" :title="turn.scheduledReport?.filename ?? '报告预览'" wide @close="reportPreview = ''">
+            <iframe title="报告内容" sandbox="" referrerpolicy="no-referrer" :srcdoc="reportPreview" style="width: 100%; height: 62vh; border: 0" />
+          </AdminDialog>
           <a v-for="card in attachments" :key="card.key" class="file" :href="artifactLink(card)" target="_blank" rel="noopener noreferrer">
             <FileText :size="19" /><span>{{ card.payload.name || "打开文件" }}</span><ExternalLink :size="15" />
           </a>
@@ -157,7 +185,7 @@ async function copyAnswer(): Promise<void> {
         <div v-if="turn.knowledgeSources?.length || sources.length" class="references">
           <div class="section-label"><LibraryBig :size="14" /> {{ turn.knowledgeSources?.length ? "检索来源" : "数据来源" }}</div>
           <div class="reference-list">
-            <RouterLink v-for="source in turn.knowledgeSources ?? []" :key="source.url" class="reference" :to="source.url">
+            <RouterLink v-for="source in turn.knowledgeSources ?? []" :key="source.url" class="reference" :to="{ path: source.url, query: { session: sessionId ?? undefined, turn: turn.id } }">
               <FileText :size="14" /><span>{{ source.name }}</span><ExternalLink :size="12" />
             </RouterLink>
             <template v-for="(source, index) in sources" :key="index">

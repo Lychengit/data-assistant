@@ -4,6 +4,7 @@ import com.djzy.assistant.common.identity.UserIdentity;
 import com.djzy.assistant.management.repo.SkillRepository;
 import com.djzy.assistant.management.service.CurrentUserService;
 import com.djzy.assistant.management.service.SkillAdminService;
+import com.djzy.assistant.management.service.SkillLifecycle;
 import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpHeaders;
@@ -15,10 +16,12 @@ import org.springframework.web.bind.annotation.*;
 public class SkillAdminController {
     private final SkillAdminService skills;
     private final CurrentUserService users;
+    private final SkillLifecycle lifecycle;
 
-    public SkillAdminController(SkillAdminService skills, CurrentUserService users) {
+    public SkillAdminController(SkillAdminService skills, CurrentUserService users, SkillLifecycle lifecycle) {
         this.skills = skills;
         this.users = users;
+        this.lifecycle = lifecycle;
     }
 
     @GetMapping
@@ -36,6 +39,18 @@ public class SkillAdminController {
     }
 
     public record EnabledRequest(Boolean enabled) {}
+    public record LifecycleRequest(String action, long revision) {}
+    @GetMapping("/{code}/workspace")
+    public SkillLifecycle.Detail workspace(@PathVariable String code, @RequestHeader(value=HttpHeaders.AUTHORIZATION,required=false) String auth) {
+        users.requireAdmin(auth);
+        return lifecycle.detail(code);
+    }
+    @PutMapping("/{code}/lifecycle")
+    public Map<String,Boolean> change(@PathVariable String code, @RequestBody LifecycleRequest input,
+            @RequestHeader(value=HttpHeaders.AUTHORIZATION,required=false) String auth) {
+        lifecycle.change(code,input.revision(),input.action(),users.requireAdmin(auth).userId());
+        return Map.of("updated",true);
+    }
 
     @PutMapping("/{code}/enabled")
     public Map<String, Object> setEnabled(@PathVariable String code, @RequestBody EnabledRequest request,

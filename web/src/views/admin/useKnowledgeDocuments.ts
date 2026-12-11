@@ -10,6 +10,13 @@ export interface Library {
   relationEnabled: boolean;
   documentEnabled: boolean;
   roles: string[];
+  revision?: number;
+  lifecycle?: string;
+  documents?: number;
+  versions?: number;
+  directories?: number;
+  failed?: number;
+  processing?: number;
 }
 
 export interface DocumentItem {
@@ -50,7 +57,7 @@ export function useKnowledgeDocuments(
 ) {
   const documents = ref<DocumentItem[]>([]);
   const documentLoadFailed = ref(false);
-  interface DocumentTask { document_id: string; kind: string; state: string }
+  interface DocumentTask { id?: number; document_id: string; kind: string; state: string; error_message?: string }
   const documentTasks = ref<DocumentTask[]>([]);
   // 优先展示结果待核实，再展示正在执行与排队状态，避免把失联显示成普通失败。
   function taskLabel(doc: DocumentItem) {
@@ -68,6 +75,7 @@ export function useKnowledgeDocuments(
   }
   const documentQuery = ref("");
   const documentFilter = ref("all");
+  const includeHistorical = ref(false);
   const detailId = ref<string | null>(null);
   const deletingId = ref<string | null>(null);
   const processingId = ref<string | null>(null);
@@ -103,16 +111,19 @@ export function useKnowledgeDocuments(
     const query = documentQuery.value.trim().toLocaleLowerCase();
     return documents.value.filter((doc) => {
       if (query && !doc.fileName.toLocaleLowerCase().includes(query)) return false;
+      if (!includeHistorical.value && doc.versionState === "historical" && documentFilter.value === "all") return false;
       const hasFailure = doc.status === "failed" || doc.relationStatus === "failed" || doc.documentIndexStatus === "failed" || doc.deletionState === "failed" || doc.reprocessState === "failed";
       const hasIndex = ready(doc);
       return documentFilter.value === "all"
         || (documentFilter.value === "failed" && hasFailure)
+        || (documentFilter.value === "processing" && !!taskLabel(doc))
         || (documentFilter.value === "indexed" && hasIndex)
         || (documentFilter.value === "unindexed" && !hasIndex);
     });
   });
   const selectedFiles = ref<File[]>([]);
   const fileInput = ref<HTMLInputElement | null>(null);
+  const uploadProgress = ref("");
 
   // 并行加载资料状态和后台任务。这两份结果只应用到发请求时所选知识库。
   async function refreshDocuments() {
@@ -211,10 +222,13 @@ export function useKnowledgeDocuments(
   }
   async function uploadDocument() {
     if (busy.value || !selectedFiles.value.length || !selectedLibrary.value) return;
-    const code=selectedLibrary.value; const files=selectedFiles.value; let uploaded=0;
+    const code = selectedLibrary.value;
+    const files = [...selectedFiles.value];
+    let uploaded = 0;
     busy.value=true; message.value="";
     try {
       for (const file of files) {
+        uploadProgress.value = `正在上传 ${uploaded + 1}/${files.length} · ${file.name}`;
         const data=new FormData(); data.append("file",file);
         await request(`/v1/admin/knowledge/${encodeURIComponent(code)}/documents`,{method:"POST",body:data});
         uploaded++;
@@ -223,16 +237,16 @@ export function useKnowledgeDocuments(
       selectedFiles.value=[]; await refreshDocuments(); message.value=`已保存 ${uploaded} 个文件，处理状态请查看列表`;
     } catch(e) {
       if (fileInput.value) fileInput.value.value="";
-      selectedFiles.value=[]; await refreshDocuments();
-      message.value=`已保存 ${uploaded} 个文件，后续文件上传失败，请重新选择未上传的文件：${e instanceof Error ? e.message : "上传失败"}`;
+      selectedFiles.value=files.slice(uploaded); await refreshDocuments();
+      message.value=`已保存 ${uploaded} 个文件，剩余 ${selectedFiles.value.length} 个文件可继续上传。${e instanceof Error ? e.message : "上传失败"}`;
     }
-    finally { busy.value=false; }
+    finally { busy.value=false; uploadProgress.value = ""; }
   }
 
   return {
-    documentQuery, documentFilter, documentLoadFailed, detailId, deletingId, processingId, replacementFile,
-    selectedDocument, visibleDocuments, selectedFiles, fileInput,
-    taskLabel, groupBusy, parseLabel, indexLabel, supportsIndex, documentNote,
+    documentQuery, documentFilter, includeHistorical, documentLoadFailed, detailId, deletingId, processingId, replacementFile,
+    selectedDocument, visibleDocuments, selectedFiles, fileInput, uploadProgress,
+    documents, documentTasks, taskLabel, groupBusy, parseLabel, indexLabel, supportsIndex, documentNote,
     refreshDocuments, resetDocuments, downloadDocument, deleteDocument, replaceDocument,
     activateVersion, reprocessDocument, retryDocument, retryDocumentIndex, retryRelationIndex, uploadDocument,
   };

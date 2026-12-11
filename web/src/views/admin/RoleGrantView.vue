@@ -18,7 +18,9 @@ import {
   type SkillSummary
 } from "@/api/admin";
 import { ApiError } from "@/api/http";
+import { endpointMetadata, type EndpointMetadata } from "@/api/workbench";
 import { useRouter } from "vue-router";
+import AdminDialog from "./AdminDialog.vue";
 
 /**
  * M2 角色授权（§18.4.6 M2 / §4.6 / §19.1）：「哪些角色能用哪些技能 / 能调哪些接口」就在这一页配。
@@ -39,6 +41,7 @@ const roles = ref<RoleSummary[]>([]);
 const roleCode = ref("admin");
 const skills = ref<SkillSummary[]>([]);
 const apis = ref<ApiRegistration[]>([]);
+const metadata = ref<Record<string, EndpointMetadata>>({});
 const skillGrants = ref<RoleSkillGrant[]>([]);
 const apiGrants = ref<RoleApiGrant[]>([]);
 /** 技能绑定并已审核的接口（`skill_api`），形如 `doctor.list`；键是技能编码 */
@@ -50,11 +53,47 @@ const message = ref<string | null>(null);
 const error = ref<string | null>(null);
 const tab = ref<"skills" | "apis">("skills");
 const query = ref("");
+const batchOpen = ref(false);
+const batchCodes = ref<string[]>([]);
+const batchMode = ref<"grant" | "revoke">("grant");
+const batchPreview = ref(false);
+const batchFailed = ref<string[]>([]);
 const term = computed(() => query.value.trim().toLowerCase());
 const visibleSkills = computed(() => skills.value.filter(skill => `${skill.name} ${skill.skillCode}`.toLowerCase().includes(term.value)));
-const visibleApis = computed(() => apis.value.filter(api => `${api.endpointCode} ${api.service}`.toLowerCase().includes(term.value)));
+const visibleApis = computed(() => apis.value.filter(api => `${api.endpointCode} ${api.service} ${metadata.value[api.endpointCode]?.name ?? ''} ${metadata.value[api.endpointCode]?.summary ?? ''}`.toLowerCase().includes(term.value)));
 
 const currentRole = computed(() => roles.value.find((role) => role.roleCode === roleCode.value) ?? null);
+const batchOptions = computed(() => visibleApis.value.filter(api => !api.requiredSkillCode &&
+  (batchMode.value === "grant" ? api.enabled && !apiGrant(api.endpointCode) : !!apiGrant(api.endpointCode))));
+
+function startBatch(): void {
+  batchCodes.value = [];
+  batchMode.value = "grant";
+  batchPreview.value = false;
+  batchFailed.value = [];
+  batchOpen.value = true;
+}
+
+async function applyBatch(): Promise<void> {
+  if (busy.value || !grantsReady.value || !batchPreview.value) return;
+  const role = roleCode.value;
+  const selected = [...batchCodes.value];
+  busy.value = true;
+  const failures: string[] = [];
+  try {
+    for (const code of selected) {
+      try {
+        if (batchMode.value === "grant") await upsertRoleApi(role, code);
+        else await revokeRoleApi(role, code);
+      } catch { failures.push(code); }
+    }
+    await loadGrants();
+    batchFailed.value = failures;
+    batchCodes.value = failures;
+    message.value = `已处理 ${selected.length - failures.length} 项${failures.length ? `，${failures.length} 项失败` : ''}。`;
+    if (!failures.length) batchOpen.value = false;
+  } finally { busy.value = false; }
+}
 
 /** 授权行的存在就是"配过"；`canView` 只在这一行配过但被设成不可见时才有区别（界面上单独标出来）。 */
 function skillGrant(skillCode: string): RoleSkillGrant | undefined {
@@ -71,6 +110,7 @@ async function loadCatalog(): Promise<void> {
   error.value = null;
   try {
     [roles.value, skills.value, apis.value] = await Promise.all([listRoles(), listSkills(), listApis()]);
+    void endpointMetadata(apis.value.map(api => api.endpointCode)).then(rows => { metadata.value = rows; }).catch(() => { metadata.value = {}; });
     if (roles.value.length && !roles.value.some((role) => role.roleCode === roleCode.value)) {
       roleCode.value = roles.value[0].roleCode;
     }
@@ -169,7 +209,7 @@ async function toggle(input: HTMLInputElement, wanted: boolean, write: () => Pro
 }
 
 function label(api: ApiRegistration): string {
-  return `${api.endpointCode}`;
+  return metadata.value[api.endpointCode]?.name || api.endpointCode;
 }
 
 /** 这个技能绑定并已审核的接口。 */
@@ -188,7 +228,7 @@ function routeOf(api: ApiRegistration): string {
  */
 function routesLabel(skillCode: string): string {
   const routes = routesOf(skillCode);
-  return routes.length ? routes.join("；") : "无";
+  return routes.length ? routes.map(code => metadata.value[code]?.name || code).join("、") : "无";
 }
 
 /**
@@ -210,19 +250,21 @@ function apiSource(api: ApiRegistration): string {
   if (api.requiredSkillCode) {
     const code = api.requiredSkillCode;
     const name = skills.value.find(skill => skill.skillCode === code)?.name ?? code;
-    const granted = skillGrant(code)?.canView && routesOf(code).includes(routeOf(api));
+    const granted = skillsBringing(api).includes(code);
     return granted ? `技能（${name}）` : `需通过技能「${name}」授权`;
   }
   const bySkills = skillsBringing(api);
   const direct = apiGrant(api.endpointCode) !== undefined;
-  if (bySkills.length && direct) return `技能（${bySkills.join("、")}）+ 直配`;
-  if (bySkills.length) return `技能（${bySkills.join("、")}）`;
+  const names = bySkills.map(code => skills.value.find(skill => skill.skillCode === code)?.name ?? code);
+  if (bySkills.length && direct) return `技能（${names.join("、")}）+ 角色直配`;
+  if (bySkills.length) return `技能（${names.join("、")}）`;
   return direct ? "仅直配" : "无";
 }
 
 /** 当前角色已配的技能里，谁把这个接口带进来了。 */
 function skillsBringing(api: ApiRegistration): string[] {
   return skillGrants.value
+    .filter(grant => grant.canView && skills.value.some(skill => skill.skillCode === grant.skillCode && skill.status === "active"))
     .map((grant) => grant.skillCode)
     .filter((skillCode) => routesOf(skillCode).includes(routeOf(api)));
 }
@@ -236,7 +278,7 @@ onMounted(loadCatalog);
 
 <template>
   <div class="admin-page">
-    <header class="admin-page-head"><div><h1>角色授权</h1><p>选择角色，配置技能和可直接调用的接口。勾选后即时保存。</p></div></header>
+    <header class="admin-page-head"><div><h1>角色授权</h1><p>选择角色，查看技能授予的接口或配置独立授权。勾选后即时保存。</p></div><RouterLink :to="{ name: 'admin-audit', query: { tab: 'config' } }">查看配置审计</RouterLink></header>
 
     <div class="panel section">
       <div class="admin-toolbar role-select">
@@ -262,7 +304,7 @@ onMounted(loadCatalog);
     </div>
 
     <div v-if="grantsReady" class="panel">
-      <div class="admin-toolbar"><label class="grow">{{ tab === 'skills' ? '搜索技能' : '搜索接口' }} <input v-model="query" type="search" :placeholder="tab === 'skills' ? '技能名称或编码' : '接口编码或业务服务'" /></label></div>
+      <div class="admin-toolbar"><label class="grow">{{ tab === 'skills' ? '搜索技能' : '搜索接口' }} <input v-model="query" type="search" :placeholder="tab === 'skills' ? '技能名称或编码' : '名称、用途、编码或服务'" /></label><button v-if="tab === 'apis'" type="button" :disabled="busy" @click="startBatch">批量配置</button></div>
       <p class="muted">{{ tab === 'skills' ? '授予技能时，该角色同时获得技能已绑定的接口。' : '「授权来源」显示接口来自技能或角色直配；技能已授予的接口无需重复配置。' }}</p>
       <div v-if="tab === 'skills'" class="admin-table-wrap" tabindex="0" aria-label="技能授权表"><table>
         <thead>
@@ -278,7 +320,7 @@ onMounted(loadCatalog);
             <td><span class="admin-cell-main">{{ skill.name }}</span><span class="admin-cell-sub mono">{{ skill.skillCode }}</span></td>
             <td><div class="admin-actions"><span class="mono muted">{{ routesLabel(skill.skillCode) }}</span><button v-if="skill.databaseSkill" @click="editBindings(skill.skillCode)">配置</button></div></td>
             <td>
-              <span class="tag" :class="skill.status === 'active' ? 'ok' : 'warn'">{{ skill.status === 'active' ? '已启用' : '已停用' }}</span>
+              <span class="tag" :class="skill.status === 'active' ? 'ok' : 'warn'">{{ skill.status === 'active' ? '已启用' : skill.status === 'archived' ? '已归档' : '已停用' }}</span>
             </td>
             <td>
               <label class="row check">
@@ -305,12 +347,12 @@ onMounted(loadCatalog);
             <th>业务服务</th>
             <th>注册状态</th>
             <th>授权来源</th>
-            <th>允许直调</th>
+            <th>角色直配</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="api in visibleApis" :key="api.endpointCode">
-            <td class="mono">{{ label(api) }}</td>
+            <td>{{ label(api) }}<span v-if="label(api) !== api.endpointCode" class="admin-cell-sub mono">{{ api.endpointCode }}</span></td>
             <td>{{ api.service }}</td>
             <td>
               <span class="tag" :class="api.enabled ? 'ok' : 'warn'">{{ api.enabled ? '已启用' : '已停用' }}</span>
@@ -337,6 +379,22 @@ onMounted(loadCatalog);
       </table></div>
     </div>
     <p v-else-if="loading" class="admin-empty" role="status">正在读取授权…</p>
+    <AdminDialog :open="batchOpen" :title="`批量配置 · ${currentRole?.roleName ?? roleCode}`" :busy="busy" @close="batchOpen = false">
+      <div class="admin-form">
+        <label v-if="!batchPreview" class="admin-field">操作<select v-model="batchMode" @change="batchCodes = []"><option value="grant">新增角色直配</option><option value="revoke">撤销角色直配</option></select></label>
+        <template v-if="!batchPreview">
+          <label v-for="api in batchOptions" :key="api.endpointCode" class="admin-check"><input v-model="batchCodes" type="checkbox" :value="api.endpointCode" /> {{ label(api) }}</label>
+          <p v-if="!batchOptions.length" class="muted">当前筛选下没有可配置的接口。</p>
+          <button class="primary" type="button" :disabled="!batchCodes.length" @click="batchPreview = true">预览变更</button>
+        </template>
+        <template v-else>
+          <p>{{ batchMode === 'grant' ? '新增' : '撤销' }} {{ batchCodes.length }} 项角色直配。技能授权仍按角色配置生效。</p>
+          <ul><li v-for="code in batchCodes" :key="code">{{ metadata[code]?.name ?? code }}</li></ul>
+          <p v-if="batchFailed.length" class="banner error" role="alert">其余项目已保存。可重试未完成的 {{ batchFailed.length }} 项。</p>
+          <div class="admin-actions"><button class="primary" type="button" :disabled="busy || !batchCodes.length" @click="applyBatch">{{ busy ? '保存中…' : batchFailed.length ? '重试失败项' : '保存变更' }}</button><button type="button" :disabled="busy" @click="batchPreview = false; batchFailed = []">返回选择</button></div>
+        </template>
+      </div>
+    </AdminDialog>
   </div>
 </template>
 

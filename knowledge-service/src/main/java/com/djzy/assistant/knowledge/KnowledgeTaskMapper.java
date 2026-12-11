@@ -38,6 +38,7 @@ public interface KnowledgeTaskMapper {
     int retryMissingParseObject(@Param("id") long id, @Param("reconciliationId") UUID reconciliationId,
                                 @Param("storageKey") String storageKey);
     int retryMissingPageIndex(@Param("id") long id,@Param("reconciliationId") UUID reconciliationId);
+    int cancelMissingPageIndexForDeletion(@Param("id") long id, @Param("reconciliationId") UUID reconciliationId);
     int retryPageCleanup(@Param("id") long id,@Param("reconciliationId") UUID reconciliationId);
     int retryMaintenanceBetweenSteps(@Param("id") long id,@Param("reconciliationId") UUID reconciliationId);
     int setCleanupStep(@Param("id") long id,@Param("executionId") UUID executionId,@Param("step") String step);

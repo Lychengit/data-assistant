@@ -18,6 +18,11 @@
       ORDER BY (state='outcome_unknown') DESC,scheduled_at DESC LIMIT 1
     ) r ON TRUE WHERE t.owner_user_id=#{owner} ORDER BY t.next_run_at NULLS LAST,t.name,t.id
   </select>
+  <select id="planHistory" resultType="map">
+    SELECT id::text, session_id AS "sessionId", turn_id AS "turnId", scheduled_at AS "scheduledAt", state, reason
+    FROM agent_scheduled_run WHERE owner_user_id=#{owner} AND task_id=CAST(#{id} AS uuid)
+    ORDER BY scheduled_at DESC,id LIMIT 100
+  </select>
   <select id="lockTask" resultType="com.djzy.assistant.agentweb.scheduled.ScheduledTaskMapper$Task">
     SELECT <include refid="taskColumns"/> FROM agent_scheduled_task
     WHERE id=CAST(#{id} AS uuid) AND owner_user_id=#{owner} FOR UPDATE

@@ -16,6 +16,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -109,6 +110,14 @@ public class AgentController {
         return ResponseEntity.ok(Map.of("session", chatService.archive(userId, sessionId, archived)));
     }
 
+    @PutMapping("/sessions/{sessionId}/title")
+    public ResponseEntity<Map<String, Object>> rename(@CurrentUser String userId, @PathVariable String sessionId,
+            @RequestBody TitleRequest request) {
+        if (request.title() == null || request.title().isBlank() || request.title().length() > 120)
+            return ResponseEntity.badRequest().body(Map.of("error", "请输入 1 至 120 字的聊天名称"));
+        return ResponseEntity.ok(Map.of("session", chatService.rename(userId, sessionId, request.title())));
+    }
+
     /** 发起一轮：立刻返回券，答案在后台继续生成（断线不影响，§19.4）。 */
     @PostMapping(path = "/sessions/{sessionId}/turns", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<Map<String, Object>> startTurn(
@@ -187,6 +196,7 @@ public class AgentController {
     public record TurnRequest(String text, List<String> attachments) {}
 
     public record ArchiveRequest(Boolean archived) {}
+    public record TitleRequest(String title) {}
 
     public record ConfirmRequest(String confirmId, Boolean approved) {}
 }

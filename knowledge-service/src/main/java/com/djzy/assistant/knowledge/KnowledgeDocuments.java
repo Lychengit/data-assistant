@@ -25,15 +25,17 @@ public class KnowledgeDocuments {
     private final KnowledgeTaskMapper tasks;
     private final KnowledgeVersioning versions;
     private final KnowledgeDirectory directories;
+    private final KnowledgeLibraryLifecycle libraries;
     private final ObjectStorage storage;
     private final TransactionTemplate registration;
 
     public KnowledgeDocuments(KnowledgeDocumentMapper db, KnowledgeTaskMapper tasks, KnowledgeVersioning versions,
-            KnowledgeDirectory directories, ObjectStorage storage, PlatformTransactionManager transactionManager) {
+            KnowledgeDirectory directories, KnowledgeLibraryLifecycle libraries, ObjectStorage storage, PlatformTransactionManager transactionManager) {
         this.db = db;
         this.tasks = tasks;
         this.versions = versions;
         this.directories = directories;
+        this.libraries = libraries;
         this.storage = storage;
         this.registration = new TransactionTemplate(transactionManager);
     }
@@ -142,7 +144,7 @@ public class KnowledgeDocuments {
 
     // 对象存储的上传已结束，这一步集中登记资料、版本和后续任务。
     private Document registerStored(KnowledgeUpload upload, DirectoryImport source, long modified) {
-        requireLibrary(upload.library());
+        libraries.requireWritable(upload.library());
         UUID id = upload.documentId();
         if (db.insert(upload, KnowledgeUpload.storageKey(id)) == 0) {
             var previous = source == null ? db.registeredUpload(upload) : db.registeredDirectory(source);
@@ -165,6 +167,7 @@ public class KnowledgeDocuments {
                 source.relativePath(), modified) != 1) throw new Conflict("来源配置已变化，请重新扫描后导入");
         var document = db.find(upload.library(), id);
         if (document == null) throw new IllegalStateException("无法读取刚登记的资料");
+        libraries.recordNewVersion(upload.library());
         if (document.fileName().toLowerCase(java.util.Locale.ROOT).endsWith(".xmind"))
             enqueue(id, "parse", upload.userId(), "{}");
         if (activeId != null && versions.activateIfReady(upload.library(), id)) return db.find(upload.library(), id);
@@ -177,6 +180,7 @@ public class KnowledgeDocuments {
         if (id == null || part == null || library == null || library.isBlank())
             throw new IllegalArgumentException("缺少资料或重试类型");
         requireUser(user);
+        libraries.requireWritable(library);
         if (db.lockDocument(library, id) == null) throw new IllegalArgumentException("资料不存在");
         if (tasks.hasUnfinished(id)) throw new Conflict("资料正在处理或结果待确认，请稍后再试");
         int changed = switch (part) {
