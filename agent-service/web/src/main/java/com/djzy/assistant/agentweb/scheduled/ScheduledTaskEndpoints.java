@@ -59,8 +59,7 @@ public class ScheduledTaskEndpoints {
 
     @PostMapping("/list")
     @AgentEndpoint(code = "scheduled-task.list", name = "查看我的定时任务",
-            summary = "列出本人计划、下次时间、所属聊天、最近执行和待核实执行。", sideEffect = ApiKind.READ,
-            requestType = NoArgs.class, responseType = Plans.class)
+            summary = "列出本人计划、下次时间、所属聊天、最近执行和待核实执行。", sideEffect = ApiKind.READ)
     public Plans list(@Valid @RequestBody ApiEnvelope<NoArgs> request) {
         CallerInfo caller = requireCaller(request);
         return Plans.from(tasks.list(caller.userId()));
@@ -70,7 +69,7 @@ public class ScheduledTaskEndpoints {
     @AgentEndpoint(code = "scheduled-task.history", name = "查看定时任务执行记录",
             summary = "分页查看本人计划的执行期次，包括已自动移除的一次性计划。",
             whenNotToUse = "确认某次创建、修改或删除计划的操作回执时，执行记录不能单独证明操作结果。",
-            sideEffect = ApiKind.READ, requestType = HistoryArgs.class, responseType = History.class)
+            sideEffect = ApiKind.READ)
     public History history(@Valid @RequestBody ApiEnvelope<HistoryArgs> request) {
         CallerInfo caller = requireCaller(request);
         return tasks.history(caller.userId(), request.args());
@@ -80,7 +79,7 @@ public class ScheduledTaskEndpoints {
     @AgentEndpoint(code = "scheduled-task.receipt", name = "核对定时任务管理回执",
             summary = "使用工具返回的操作编号，核对本人创建、修改、删除或结案的管理动作是否确已提交。",
             whenNotToUse = "查看任务到期后的执行结果时请使用 scheduled-task.history。",
-            sideEffect = ApiKind.READ, requestType = ReceiptArgs.class, responseType = Receipt.class)
+            sideEffect = ApiKind.READ)
     public Receipt receipt(@Valid @RequestBody ApiEnvelope<ReceiptArgs> request) {
         CallerInfo caller = requireCaller(request);
         String id = request.args().operationId();
@@ -92,8 +91,7 @@ public class ScheduledTaskEndpoints {
     @PostMapping("/create")
     @AgentEndpoint(code = "scheduled-task.create", name = "创建聊天定时任务",
             summary = "根据明确的用户指令，把一次性或 Cron 周期计划绑定到当前聊天。",
-            sideEffect = ApiKind.WRITE, confirmation = ConfirmationPolicy.NONE,
-            requestType = CreateArgs.class, responseType = PlanResult.class)
+            sideEffect = ApiKind.WRITE, confirmation = ConfirmationPolicy.NONE)
     public PlanResult create(@Valid @RequestBody ApiEnvelope<CreateArgs> request) {
         CallerInfo caller = requireCaller(request);
         return tasks.withReceipt(caller,
@@ -103,8 +101,7 @@ public class ScheduledTaskEndpoints {
     @PostMapping("/update")
     @AgentEndpoint(code = "scheduled-task.update", name = "修改聊天定时任务",
             summary = "修改本人计划尚未生成的期次。已生成的期次继续使用当时的指令。",
-            sideEffect = ApiKind.WRITE, confirmation = ConfirmationPolicy.NONE,
-            requestType = UpdateArgs.class, responseType = PlanResult.class)
+            sideEffect = ApiKind.WRITE, confirmation = ConfirmationPolicy.NONE)
     public PlanResult update(@Valid @RequestBody ApiEnvelope<UpdateArgs> request) {
         CallerInfo caller = requireCaller(request);
         return tasks.withReceipt(caller,
@@ -114,8 +111,7 @@ public class ScheduledTaskEndpoints {
     @PostMapping("/delete")
     @AgentEndpoint(code = "scheduled-task.delete", name = "删除聊天定时任务",
             summary = "删除本人明确指定的计划并取消尚未开始的期次，已有聊天结果保留。",
-            sideEffect = ApiKind.WRITE, confirmation = ConfirmationPolicy.NONE,
-            requestType = PlanId.class, responseType = OperationResult.class)
+            sideEffect = ApiKind.WRITE, confirmation = ConfirmationPolicy.NONE)
     public OperationResult delete(@Valid @RequestBody ApiEnvelope<PlanId> request) {
         CallerInfo caller = requireCaller(request);
         return tasks.withReceipt(caller, () -> {
@@ -128,8 +124,7 @@ public class ScheduledTaskEndpoints {
     @AgentEndpoint(code = "scheduled-task.resolve", name = "登记定时任务核实结论",
             summary = "用户明确表示已在业务侧核实结果且要求结案时，按执行编号登记其结论。",
             whenNotToUse = "查询计划、自动推测结果或重新执行原业务操作时",
-            sideEffect = ApiKind.WRITE, confirmation = ConfirmationPolicy.NONE,
-            requestType = ResolveArgs.class, responseType = OperationResult.class)
+            sideEffect = ApiKind.WRITE, confirmation = ConfirmationPolicy.NONE)
     public OperationResult resolve(@Valid @RequestBody ApiEnvelope<ResolveArgs> request) {
         CallerInfo caller = requireCaller(request);
         return tasks.withReceipt(caller, () -> {

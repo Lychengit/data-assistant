@@ -119,7 +119,7 @@ public final class AgentSchemaGenerator {
                 if (json != null && json.access() != JsonProperty.Access.AUTO) {
                     throw new IllegalArgumentException("暂不支持自定义输入输出方向的字段: " + component.getName());
                 }
-                String name = json == null || json.value().isBlank() ? component.getName() : json.value();
+                String name = jsonName(component);
                 if (input) rejectUnsupportedTypeUse(component.getAnnotatedType(), false);
                 if (input && containsNestedRecord(component.getGenericType()) && annotation(component, Valid.class) == null) {
                     throw new IllegalArgumentException("嵌套对象必须启用 @Valid 级联校验: " + name);
@@ -131,6 +131,7 @@ public final class AgentSchemaGenerator {
                     if (!info.example().isBlank()) field.put("example", info.example());
                     if (!info.source().isBlank()) field.put("x-source", info.source());
                     if (info.options()) field.put("x-field-options", true);
+                    if (!input && info.selectable()) field.put("x-selectable", true);
                 }
                 if (!input) {
                     if (!component.getType().isPrimitive()) field = new LinkedHashMap<>(nullable(field));
@@ -271,6 +272,11 @@ public final class AgentSchemaGenerator {
             result.put("enum", java.util.Collections.unmodifiableList(alternatives));
         }
         return Map.copyOf(result);
+    }
+
+    static String jsonName(RecordComponent component) {
+        JsonProperty property = annotation(component, JsonProperty.class);
+        return property == null || property.value().isBlank() ? component.getName() : property.value();
     }
 
     private static <T extends Annotation> T annotation(RecordComponent component, Class<T> type) {

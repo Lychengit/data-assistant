@@ -37,8 +37,7 @@ public class KnowledgeApi {
 
     @PostMapping("/knowledge/libraries")
     @AgentEndpoint(code="knowledge.libraries", name="可访问的知识库", summary="查询当前用户有权限访问的知识库及其已配置检索能力。",
-            whenToUse="需要选择知识库或了解其配置的检索能力时", sideEffect=ApiKind.READ,
-            requestType=Args.class, responseType=LibraryResult.class)
+            whenToUse="需要选择知识库或了解其配置的检索能力时", sideEffect=ApiKind.READ)
     public LibraryResult list(@Valid @RequestBody ApiEnvelope<Args> request) {
         // 通过当前身份查询角色能访问的知识库，再组装模型可选择的能力编码。
         List<Library> libraries = search.listLibraries(request.caller().userId()).stream().map(row -> {
@@ -51,8 +50,7 @@ public class KnowledgeApi {
     }
     @PostMapping("/knowledge/search")
     @AgentEndpoint(code="knowledge.search", name="知识库资料检索", summary="在有权访问的知识库中检索带原文件来源的证据。",
-            whenToUse="需要根据已入库资料查找相关证据时", sideEffect=ApiKind.READ,
-            requestType=SearchArgs.class, responseType=SearchResult.class)
+            whenToUse="需要根据已入库资料查找相关证据时", sideEffect=ApiKind.READ)
     public SearchResult search(@Valid @RequestBody ApiEnvelope<SearchArgs> request) {
         SearchArgs args=request.args();
         if(args==null || args.libraryCode()==null || args.libraryCode().isBlank() || args.query()==null || args.query().isBlank())

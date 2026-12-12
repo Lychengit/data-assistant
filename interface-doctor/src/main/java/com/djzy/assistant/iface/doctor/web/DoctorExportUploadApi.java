@@ -85,8 +85,7 @@ public class DoctorExportUploadApi {
 
     @PostMapping(path = PATH, produces = MediaType.APPLICATION_JSON_VALUE)
     @AgentEndpoint(code = "doctor.export.upload", name = "导出文件上传", summary = "保存生成的文件并返回下载链接。",
-            whenToUse = "用户确认导出已生成的文件时", sideEffect = ApiKind.WRITE,
-            requestType = Args.class, responseType = ExportResult.class)
+            whenToUse = "用户确认导出已生成的文件时", sideEffect = ApiKind.WRITE)
     public ExportResult upload(@Valid @RequestBody ApiEnvelope<Args> body) {
         Args args = body.args();
         String fileName = sanitize(args.fileName());

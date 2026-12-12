@@ -321,16 +321,9 @@ public final class GatewayToolPlane implements ToolPlane {
                 if (write && (response.outcome() == EndpointOutcome.UNKNOWN
                         || (response.outcome() == null && (response.status() == 408 || response.status() >= 500)))
                         && !authorizationUnavailable(response)) return receiptMissing(operationId);
-                if (!details && response.status() == 400 && ScheduledTaskCapability.isManagementEndpoint(code)) {
-                    Map<String, Object> problem = readJson(response.body());
-                    if ("SCHEDULED_INVALID_INPUT".equals(problem.get("code")) && problem.get("error") instanceof String message)
-                        return ToolInvocationResult.denied(message, "SCHEDULED_INVALID_INPUT");
-                }
-                if (response.status() == 400 && "doctor.performance".equals(code)) {
-                    Map<String, Object> problem = readJson(response.body());
-                    if (problem.get("code") instanceof String reason && Set.of("INVALID_METRIC", "INVALID_RESULT_FIELD").contains(reason)
-                            && problem.get("message") instanceof String message)
-                        return ToolInvocationResult.denied(message, reason);
+                if (!details && response.status() == 400) {
+                    var rejection = readArgumentProblem(code, response.body());
+                    if (rejection != null) return rejection;
                 }
                 return mapFailure(response);
             }
@@ -358,6 +351,26 @@ public final class GatewayToolPlane implements ToolPlane {
             if (write) return receiptMissing(operationId);
             return ToolInvocationResult.error(AgentErrorCode.TOOL_FAILED, "GATEWAY_INVALID_RESPONSE");
         }
+    }
+
+    private ToolInvocationResult readArgumentProblem(String code, String body) {
+        Map<String, Object> problem;
+        try {
+            problem = readJson(body);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+        if (!(problem.get("code") instanceof String reason)) return null;
+        if ("SCHEDULED_INVALID_INPUT".equals(reason) && ScheduledTaskCapability.isManagementEndpoint(code)
+                && problem.get("error") instanceof String message) {
+            return ToolInvocationResult.denied(message, reason);
+        }
+        // 自动选列的参数错误在所有业务接口使用同一协议。
+        if (("INVALID_RESULT_FIELD".equals(reason) || ("doctor.performance".equals(code) && "INVALID_METRIC".equals(reason)))
+                && problem.get("message") instanceof String message) {
+            return ToolInvocationResult.denied(message, reason);
+        }
+        return null;
     }
 
     private static final class EndpointAudit {

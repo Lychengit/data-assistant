@@ -2,6 +2,7 @@ package com.djzy.assistant.common.endpoint;
 
 import com.djzy.assistant.common.api.EndpointCatalogProtocol;
 import java.util.List;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -9,6 +10,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 /** 网关获取本服务的代码生成元数据；路径位于服务间签名过滤范围内。 */
 @RestController
+@Import(ResponseFieldAdvice.class)
 public class InternalCatalogController {
     private final RegisteredRouteCatalog catalog;
 

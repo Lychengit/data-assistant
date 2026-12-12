@@ -615,6 +615,12 @@ tasks:
     status: "已完成"
     notes: "2026-12-12 验证了悬停、键盘聚焦、模拟触屏、刷新重连及跨节点确认续跑。实际 XXL-JOB 执行器补发的定时消息同时显示计划和发布时间。V49 已在隔离环境验证，细节见 doc/refactor/TASKS.md。"
 
+  - id: "T1-54"
+    phase: "P1"
+    title: "方法签名推断类型与自动选列"
+    status: "已完成"
+    notes: "2026-12-12 已接入医生绩效。方法签名提供入参与出参类型。自动选列通过真实 HTTP 与隔离多 SQL 场景验证，覆盖嵌套对象、数组、类型化 Map、空值、必返字段和非法路径。相关 88 项测试通过。见 doc/refactor/agent-interface-contract-audit.md。"
+
 backlog:
   - id: "H-01"
     title: "跨副本实时的续看本轮：平台实现框架 MessageBus 接口（RedisMessageBus 默认 / InMemoryMessageBus），LiveTurnChannel 收口读写"

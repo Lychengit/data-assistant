@@ -7,6 +7,7 @@ import com.djzy.assistant.common.api.ApiEnvelope;
 import com.djzy.assistant.common.api.ConfirmationPolicy;
 import com.djzy.assistant.common.security.Hmac;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonView;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Method;
@@ -56,6 +57,7 @@ public class RegisteredRouteCatalog implements ApplicationRunner {
 
     private volatile Map<String, RegisteredRoute> routes = Map.of();
     private volatile Map<String, EndpointMetadata> metadataByCode = Map.of();
+    private volatile Map<String, ResponseFields> responseFieldsByCode = Map.of();
 
     public RegisteredRouteCatalog(
             RequestMappingHandlerMapping handlerMapping,
@@ -82,6 +84,7 @@ public class RegisteredRouteCatalog implements ApplicationRunner {
         Map<String, Method> actual = scanHandlers();
         Map<String, RegisteredRoute> byPath = new LinkedHashMap<>();
         Map<String, EndpointMetadata> byCode = new LinkedHashMap<>();
+        Map<String, ResponseFields> fieldSelections = new LinkedHashMap<>();
         actual.forEach((key, method) -> {
             AgentEndpoint annotation = method.getAnnotation(AgentEndpoint.class);
             if (annotation == null || !annotation.code().matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")) {
@@ -96,10 +99,30 @@ public class RegisteredRouteCatalog implements ApplicationRunner {
             if (byPath.putIfAbsent(route.httpPath(), route) != null) {
                 throw new IllegalStateException("业务接口路径重复，无法可靠审计和确认: " + route.httpPath());
             }
+            Class<?> argsType = argsTypeOf(method);
+            var output = outputSchemaOf(method);
+            if (output == null) {
+                throw new IllegalStateException("无法推断接口 " + annotation.code() + " 的响应契约，请在方法签名使用明确的返回类型");
+            }
+            Map<String, Object> input;
+            try {
+                input = AgentSchemaGenerator.generate(argsType);
+                var select = ResponseFields.describe(argsType, output);
+                if (select.isPresent()) {
+                    if (AnnotatedElementUtils.hasAnnotation(method, JsonView.class)) {
+                        throw new IllegalArgumentException("@JsonView 和自动选列不能用于同一个接口");
+                    }
+                    var fields = select.get();
+                    input = fields.addTo(input);
+                    fieldSelections.put(annotation.code(), fields);
+                }
+            } catch (IllegalArgumentException failure) {
+                throw new IllegalStateException("接口 " + annotation.code() + " 的字段契约无效：" + failure.getMessage(), failure);
+            }
             EndpointMetadata draft = new EndpointMetadata(annotation.code(), annotation.name(),
                     annotation.summary(), List.of(annotation.whenToUse()), List.of(annotation.whenNotToUse()),
                     serviceName, route.httpMethod(), route.httpPath(), route.kind().isWrite(),
-                    AgentSchemaGenerator.generate(declaredArgs(method, annotation)), outputSchemaOf(method), route.confirmation(), null);
+                    input, output, route.confirmation(), null);
             EndpointMetadata metadata = draft.withVersion(metadataVersion(draft));
             if (byCode.putIfAbsent(annotation.code(), metadata) != null) {
                 throw new IllegalStateException("接口 code 重复: " + annotation.code());
@@ -109,6 +132,7 @@ public class RegisteredRouteCatalog implements ApplicationRunner {
         // 新编码只建立授权主体，不授予角色或技能；已存在编码绝不被旧实例覆盖。
         byCode.values().forEach(this::registerIdentity);
         this.metadataByCode = Map.copyOf(byCode);
+        this.responseFieldsByCode = Map.copyOf(fieldSelections);
         this.routes = Map.copyOf(byPath);
         log.info("接口注册自检通过：service={} 接口数={} routes={}", serviceName, routes.size(), routes.keySet());
     }
@@ -162,13 +186,6 @@ public class RegisteredRouteCatalog implements ApplicationRunner {
         if (org.springframework.http.ResponseEntity.class.isAssignableFrom(method.getReturnType())) {
             result = result.getGeneric(0);
         }
-        AgentEndpoint annotation = method.getAnnotation(AgentEndpoint.class);
-        if (annotation != null && annotation.responseType() != Void.class) {
-            if (!annotation.responseType().equals(result.resolve())) {
-                throw new IllegalStateException("声明的响应实体必须与实际返回类型一致: " + method.getName());
-            }
-            return AgentSchemaGenerator.generateOutput(annotation.responseType());
-        }
         try {
             return AgentSchemaGenerator.generateOutput(result.getType());
         } catch (IllegalArgumentException e) {
@@ -176,12 +193,9 @@ public class RegisteredRouteCatalog implements ApplicationRunner {
         }
     }
 
-    private static Class<?> declaredArgs(Method method, AgentEndpoint annotation) {
-        Class<?> actual = argsTypeOf(method);
-        if (annotation.requestType() != Void.class && !annotation.requestType().equals(actual)) {
-            throw new IllegalStateException("声明的请求实体必须与实际信封入参一致: " + method.getName());
-        }
-        return actual;
+    ResponseFields responseFields(Method method) {
+        AgentEndpoint endpoint = method == null ? null : method.getAnnotation(AgentEndpoint.class);
+        return endpoint == null ? null : responseFieldsByCode.get(endpoint.code());
     }
 
     private static String metadataVersion(EndpointMetadata metadata) {

@@ -14,4 +14,6 @@ public @interface AgentField {
     String source() default "";
     /** 字段值来自此业务接口自身提供的动态选项。 */
     boolean options() default false;
+    /** 响应字段允许被 fields 选中。标在对象上表示整个对象可作为一个字段返回。 */
+    boolean selectable() default false;
 }

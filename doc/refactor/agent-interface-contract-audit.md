@@ -107,7 +107,7 @@
 
 2026-12-12 已确认采用统一查询契约，先在 `doctor.performance` 验证。这里的 DSL 指现有 `call_interface` 接收的结构化业务请求。Agent 根据用户原话选择接口、填筛选条件和所需的返回字段。开发人员在 MyBatis XML 中维护固定主 SQL，明确查询列、数据来源、排序以及允许的可选条件。MyBatis 用绑定参数接收业务值，模型提供的字段名只参与 Java 层的结果选择。[现行绩效接口](../../interface-doctor/src/main/java/com/djzy/assistant/iface/doctor/web/DoctorPerformanceApi.java) · [现行查询 XML](../../interface-doctor/src/main/resources/com/djzy/assistant/iface/doctor/repo/JdbcDoctorQueryExecutorMapper.xml)
 
-用户问“查 2026 年 8 月各医生的门诊量，只给我医生姓名和门诊量”。Agent 从接口详情得知月份格式，从口径字典查到“门诊量”的编码，然后提交以下请求。示例中的 `args.fields` 待实现。
+用户问“查 2026 年 8 月各医生的门诊量，只给我医生姓名和门诊量”。Agent 从接口详情得知月份格式，从口径字典查到“门诊量”的编码，然后提交以下请求。医生绩效通过 T1-54 的公共响应处理自动校验 `args.fields` 并选择返回列。
 
 ```json
 {
@@ -129,6 +129,33 @@
 
 **取舍与验收。** 仅给医生绩效单独增加结果行、选列参数和字典入口也能满足本例，但下一个查询接口还要另做字段说明和校验。已选定在现有接口契约中统一定义这套行为，医生绩效作为首个接入点。用同一月份和指标核对三次调用：省略 `fields` 返回兼容的默认结果，指定两列只返回两项行字段且保留来源和截断信息，请求无效列能获得可纠正的错误。再分别用“只查某科室的医生”和“按科室合计”验证服务与 Agent 对查询粒度的理解。以上为开发后的验收条件。
 
+### 方法签名推断类型与自动选列
+
+2026-12-12 T1-54 已完成。开发者声明业务接口和 DTO，业务方法直接返回已经组装好的响应对象。框架负责生成接口详情、校验选列请求和按要求输出字段。
+
+1. **方法签名提供类型。** 复用 `RegisteredRouteCatalog` 的类型推断。`ApiEnvelope<Args>` 中的泛型提供业务入参；`PerformanceResult` 或 `ResponseEntity<PerformanceResult>` 提供响应类型。`@AgentEndpoint` 继续声明编码、业务说明、读写和确认策略。迁移现有接口后，移除重复的 `requestType` 和 `responseType` 声明及对应的比对分支。遇到 `Object` 或 `ResponseEntity<?>` 等无法确定响应结构的签名，应在启动校验时指出接口和类型问题，由开发者改为明确的签名。复用 Spring 已能解包的类型，复杂泛型按实际签名核验。[当前类型推断](../../common/endpoint-catalog/src/main/java/com/djzy/assistant/common/endpoint/RegisteredRouteCatalog.java#L159)
+2. **DTO 声明可选字段。** 在请求 DTO 的 `fields` 上用 `@AgentResultFields`，在允许选择的响应 DTO 字段上用 `@AgentField(selectable = true)`。字段清单使用真实 JSON 名称，支持多层对象及数组。类型明确的 Map 用 `groups.*.value` 选择每个键对应的 `value`。未声明内部结构的 JSON 可以整字段开放。服务启动时生成字段清单，`interface_details` 直接提供合法字段名和说明，请求校验和响应输出共用同一份清单。`@AgentField(options = true)` 仍用于提示 Agent 按需读取入参候选，例如从口径字典取得 `metric_key`。
+3. **框架自动处理读请求和 JSON 响应。** 在进入业务方法前校验 `fields`，无效字段返回明确的字段错误。业务方法执行既有的授权、筛选、查询和计算，可以组合多条 MyBatis 查询、Java 计算和其他服务结果。方法正常返回后，由 Spring MVC 的 `ResponseBodyAdvice` 在写出 JSON 前裁剪已组装的对象。处理范围为已声明选列能力的 JSON 成功响应，业务方法直接 `return result`。
+4. **保留响应含义。** 省略 `fields` 时，按接口定义输出默认字段。选列对列表中的每一项使用同一规则，保留已按契约序列化的空值，以及通过 `always` 声明必返的来源、口径、分页和截断状态。选列参数只控制响应形状，业务筛选条件继续用绑定参数传给固定 MyBatis SQL。可独立省掉某条昂贵查询时，由该业务接口根据实际依赖做优化。
+
+以下是通用声明示例。医生绩效使用 `relativeTo = "rows"` 让调用者直接填写行内字段，保留 `httpPath`、`truncated` 和 `provenance`。
+
+```java
+record Args(
+    String month,
+    @AgentResultFields List<String> fields
+) {}
+
+record ReportRow(
+    @AgentField(description = "医生姓名", selectable = true)
+    @JsonProperty("doctor_name") String doctorName,
+    @AgentField(description = "门诊人次", selectable = true)
+    @JsonProperty("outpatient_visits") Integer outpatientVisits
+) {}
+```
+
+**实施与验收。** 医生绩效已改用公共选列，沿用原有月份、指标筛选和固定 MyBatis SQL。用签名 HTTP 核对真实医生绩效响应，以及在隔离数据库中经两条 SQL 组装的嵌套响应。验收覆盖具体 `ResponseEntity` 的类型推断、目录字段清单、嵌套数组与对象、类型化 Map、空值、默认输出、必返信息，以及错误路径在业务执行前被拒绝。接口契约、医生服务、网关和 Agent 工具相关的 88 项现有测试通过。
+
 ### 指标别名与模型语义判断
 
 已确认保留口径字典。别名帮助发现候选，指标定义、单位和统计依据帮助 Agent 选参和解读结果。模型可以理解未登记的说法、提出候选编码，也可以舍弃字面匹配但口径不符的候选。执行接口接收模型实际选择的编码，业务服务复核该编码是否存在、启用、适用于该接口和当前身份。执行条件与用户是否说过某个别名、模型是否先调用过字典无关。服务端发现取值无效时返回可纠正的错误，不用字典首项替换模型的参数。
@@ -143,7 +170,7 @@
 
 ### ① 接口类型、字段约束和完整性
 
-- **类型和真实 JSON 对齐。** 当前输入从 `ApiEnvelope<Args>` 提取，输出遇到 `Object`、接口类型或不支持的成员会整份返回空。明确要求新接入接口指定输入和成功输出实体。启动时校验请求类等于解包后的类型，响应类与解包后的实际返回类型兼容。优先让方法直接返回该实体；确需自定义序列化或多态输出时声明具体变体并以真实 Jackson 响应核对。泛型按已绑定参数展开，需要时用具名具体类型；无参、无正文、动态扩展字段分别表示。应用的 Jackson 命名、日期模块、字段包含规则与验证器是判断线上的依据。不要靠字段名生成业务解释。[类型解析](../../common/endpoint-catalog/src/main/java/com/djzy/assistant/common/endpoint/RegisteredRouteCatalog.java#L160) · [现有字段注解](../../common/endpoint-catalog/src/main/java/com/djzy/assistant/common/endpoint/AgentField.java)
+- **类型和真实 JSON 对齐。** 当前输入从 `ApiEnvelope<Args>` 提取，输出遇到 `Object`、接口类型或不支持的成员会整份返回空。早期方案通过注解显式声明输入和成功输出实体。T1-54 已确认采用具体方法签名作为类型来源，详见[方法签名推断类型与自动选列](#方法签名推断类型与自动选列)。确需自定义序列化或多态输出时，按明确的结果类型及实际 Jackson 响应核对契约。泛型按已绑定参数展开，需要时用具名具体类型；无参、无正文、动态扩展字段分别表示。应用的 Jackson 命名、日期模块、字段包含规则与验证器是判断线上的依据。不要靠字段名生成业务解释。[类型解析](../../common/endpoint-catalog/src/main/java/com/djzy/assistant/common/endpoint/RegisteredRouteCatalog.java#L160) · [现有字段注解](../../common/endpoint-catalog/src/main/java/com/djzy/assistant/common/endpoint/AgentField.java)
 - **缺失、为空和约束要分清。** 当前输出引用字段统一可空，缺少必定返回的字段清单。`@NotBlank` 只表达为最小长度，纯空格仍符合该描述。Java 的整串匹配与 JSON Schema 的 `pattern` 子串匹配也有差异。建议按输入和输出分别表达字段是否出现、允许空值、格式、单位、固定枚举各值含义和跨字段约束。支持所需的 UUID、时间及业务枚举。只声明程序兑现的默认值。无法等价表达的校验保留服务端校验，向模型给出明确的业务要求和错误码。固定输出的未知字段策略应和实际序列化演进规则一致。[生成逻辑](../../common/endpoint-catalog/src/main/java/com/djzy/assistant/common/endpoint/AgentSchemaGenerator.java#L121)
 - **验收。** 对每个接口比较声明、生成结构、Jackson 序列化输出和模型所见 JSON，包含有值、空集合、可省略、显式空值、枚举、错误输入。新增或已迁移的接口遇到类型不符、漏声明的业务输出时，在构建或发布校验定位具体接口和字段；未迁移接口明确列出契约状态和缺失原因。单个迁移错误不能让健康接口一起从用户目录消失。
 
