@@ -9,7 +9,11 @@ import org.apache.ibatis.annotations.Param;
 @Mapper
 public interface ScheduledTaskMapper {
     record Task(String id, String owner, String session, String name, String instruction, String timezone,
-                String cron, String catchUp, OffsetDateTime next, boolean paused) {}
+                String cron, String catchUp, OffsetDateTime next, boolean paused, long configRevision) {}
+
+    record HistoryEntry(String runId, String planId, String name, String sessionId, String turnId,
+                        OffsetDateTime scheduledAt, String state, String reason, Long configRevision) {}
+    record OperationReceipt(String endpointCode, String targetId, OffsetDateTime committedAt) {}
 
     record Run(String id, String taskId, String owner, String session, String name, String instruction,
                String timezone, OffsetDateTime scheduled, boolean once, String state, int attempt,
@@ -20,6 +24,12 @@ public interface ScheduledTaskMapper {
     OffsetDateTime now();
     List<Map<String, Object>> list(@Param("owner") String owner);
     List<Map<String, Object>> planHistory(@Param("owner") String owner, @Param("id") String id);
+    OperationReceipt receipt(@Param("owner") String owner, @Param("operationId") String operationId);
+    int insertReceipt(@Param("owner") String owner, @Param("operationId") String operationId,
+                      @Param("endpointCode") String endpointCode, @Param("targetId") String targetId);
+    HistoryEntry historyCursor(@Param("owner") String owner, @Param("id") String id, @Param("planId") String planId);
+    List<HistoryEntry> historyPage(@Param("owner") String owner, @Param("planId") String planId,
+                                  @Param("before") HistoryEntry before, @Param("limit") int limit);
     Task lockTask(@Param("id") String id, @Param("owner") String owner);
     Task due();
     int insertTask(Task task);
@@ -49,6 +59,7 @@ public interface ScheduledTaskMapper {
     List<Map<String, Object>> chat(@Param("owner") String owner, @Param("session") String session);
     String revision(@Param("owner") String owner, @Param("session") String session);
     int attach(@Param("run") Run run, @Param("artifactId") String artifactId, @Param("name") String name);
+    boolean hasCurrentReport(@Param("run") Run run);
     String artifactName(@Param("id") String id, @Param("owner") String owner);
     Run unresolved(@Param("id") String id, @Param("owner") String owner);
     int resolve(@Param("run") Run run, @Param("note") String note);

@@ -99,7 +99,7 @@ public class RegisteredRouteCatalog implements ApplicationRunner {
             EndpointMetadata draft = new EndpointMetadata(annotation.code(), annotation.name(),
                     annotation.summary(), List.of(annotation.whenToUse()), List.of(annotation.whenNotToUse()),
                     serviceName, route.httpMethod(), route.httpPath(), route.kind().isWrite(),
-                    AgentSchemaGenerator.generate(argsTypeOf(method)), outputSchemaOf(method), route.confirmation(), null);
+                    AgentSchemaGenerator.generate(declaredArgs(method, annotation)), outputSchemaOf(method), route.confirmation(), null);
             EndpointMetadata metadata = draft.withVersion(metadataVersion(draft));
             if (byCode.putIfAbsent(annotation.code(), metadata) != null) {
                 throw new IllegalStateException("接口 code 重复: " + annotation.code());
@@ -162,11 +162,26 @@ public class RegisteredRouteCatalog implements ApplicationRunner {
         if (org.springframework.http.ResponseEntity.class.isAssignableFrom(method.getReturnType())) {
             result = result.getGeneric(0);
         }
+        AgentEndpoint annotation = method.getAnnotation(AgentEndpoint.class);
+        if (annotation != null && annotation.responseType() != Void.class) {
+            if (!annotation.responseType().equals(result.resolve())) {
+                throw new IllegalStateException("声明的响应实体必须与实际返回类型一致: " + method.getName());
+            }
+            return AgentSchemaGenerator.generateOutput(annotation.responseType());
+        }
         try {
             return AgentSchemaGenerator.generateOutput(result.getType());
         } catch (IllegalArgumentException e) {
             return null;
         }
+    }
+
+    private static Class<?> declaredArgs(Method method, AgentEndpoint annotation) {
+        Class<?> actual = argsTypeOf(method);
+        if (annotation.requestType() != Void.class && !annotation.requestType().equals(actual)) {
+            throw new IllegalStateException("声明的请求实体必须与实际信封入参一致: " + method.getName());
+        }
+        return actual;
     }
 
     private static String metadataVersion(EndpointMetadata metadata) {
@@ -199,13 +214,15 @@ public class RegisteredRouteCatalog implements ApplicationRunner {
         Map<String, Method> handlers = new LinkedHashMap<>();
         for (Map.Entry<RequestMappingInfo, org.springframework.web.method.HandlerMethod> entry :
                 handlerMapping.getHandlerMethods().entrySet()) {
+            if (InternalCatalogController.class.isAssignableFrom(entry.getValue().getBeanType())) continue;
             Set<String> patterns = entry.getKey().getPathPatternsCondition() == null
                     ? Set.of()
                     : entry.getKey().getPathPatternsCondition().getPatternValues();
             // 先把框架自带的端点摘掉再判 HTTP 方法：Spring Boot 的 BasicErrorController#error 用的是裸
             // @RequestMapping（没有方法限定），先调 verbOf 会让服务在启动时直接崩——而不是"少对账一条"。
             Set<String> business = new java.util.LinkedHashSet<>(patterns);
-            business.removeIf(path -> isFrameworkPath(path) || InternalCatalogController.PATH.equals(path));
+            business.removeIf(path -> isFrameworkPath(path)
+                    || com.djzy.assistant.common.api.EndpointCatalogProtocol.OPTIONS_PATH.equals(path));
             if (!entry.getValue().hasMethodAnnotation(AgentEndpoint.class)) {
                 business.removeIf(path -> otherApiPrefixes.stream()
                         .anyMatch(prefix -> path.equals(prefix) || path.startsWith(prefix + "/")));

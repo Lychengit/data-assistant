@@ -88,9 +88,20 @@ public class KnowledgeSourceAccess {
         return responseBody(post("/internal/documents/tasks", Map.of("library", library), METADATA_TIMEOUT));
     }
 
+    public JsonNode recheckCleanup(String library, UUID document, long taskId, UUID execution, String user) {
+        return responseBody(post("/internal/documents/recheck-cleanup", Map.of("library", library, "documentId", document,
+                "taskId", taskId, "executionId", execution, "userId", user), METADATA_TIMEOUT));
+    }
+
     public void deleteLibrary(String library, long revision, String user) {
         var result = responseBody(post("/internal/documents/delete-library", Map.of("library", library, "revision", revision, "userId", user), METADATA_TIMEOUT));
         if (!result.path("accepted").asBoolean()) throw new IllegalStateException("请刷新核对知识库删除状态");
+    }
+
+    public void beginUpload(KnowledgeUpload upload) {
+        var body = responseBody(post("/internal/documents/begin-upload", upload, METADATA_TIMEOUT));
+        if (!upload.attemptId().toString().equals(body.path("attemptId").asText()))
+            throw new IllegalStateException("无法确认上传尝试已登记");
     }
 
     public JsonNode register(KnowledgeUpload upload) {
@@ -121,10 +132,10 @@ public class KnowledgeSourceAccess {
     }
 
     public JsonNode importDirectory(String library, UUID sourceId, long revision, String relativePath,
-            UUID replacesDocumentId, String userId) {
+            UUID replacesDocumentId, String userId, Long sizeBytes, Long modifiedMillis) {
         record Command(String library, UUID documentId, UUID sourceId, long revision, String relativePath,
-                UUID replacesDocumentId, String userId) {}
-        var command = new Command(library, UUID.randomUUID(), sourceId, revision, relativePath, replacesDocumentId, userId);
+                UUID replacesDocumentId, String userId, Long sizeBytes, Long modifiedMillis) {}
+        var command = new Command(library, UUID.randomUUID(), sourceId, revision, relativePath, replacesDocumentId, userId, sizeBytes, modifiedMillis);
         try {
             var response = post("/internal/documents/import-directory", command, PROCESSING_TIMEOUT);
             if (response.statusCode() == 409)

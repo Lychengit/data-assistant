@@ -21,6 +21,7 @@ export interface AuthState {
 }
 
 const STORAGE_KEY = "doctor-assistant.auth";
+let authGeneration = 0;
 
 export const auth = reactive<AuthState>({
   token: null,
@@ -47,12 +48,18 @@ interface AuthResult {
 }
 
 export async function login(username: string, password: string): Promise<void> {
-  const result = await request<AuthResult>("/v1/auth/login", {
-    method: "POST",
-    body: { username, password },
-    retryOnUnauthorized: false
-  });
-  apply(result);
+  const generation = ++authGeneration;
+  auth.refreshing = null;
+  try {
+    const result = await request<AuthResult>("/v1/auth/login", {
+      method: "POST",
+      body: { username, password },
+      retryOnUnauthorized: false
+    });
+    if (generation === authGeneration) apply(result);
+  } catch (error) {
+    if (generation === authGeneration) throw error;
+  }
 }
 
 export async function logout(): Promise<void> {
@@ -79,22 +86,25 @@ async function refresh(): Promise<boolean> {
   if (auth.refreshing) {
     return auth.refreshing;
   }
+  const generation = authGeneration;
+  const refreshToken = auth.refreshToken;
   auth.refreshing = (async () => {
     try {
       const result = await request<AuthResult>("/v1/auth/refresh", {
         method: "POST",
-        body: { refreshToken: auth.refreshToken },
+        body: { refreshToken },
         retryOnUnauthorized: false
       });
+      if (generation !== authGeneration) return false;
       apply(result);
       return true;
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) {
+      if (generation === authGeneration && error instanceof ApiError && error.status === 401) {
         clear();
       }
       return false;
     } finally {
-      auth.refreshing = null;
+      if (generation === authGeneration) auth.refreshing = null;
     }
   })();
   return auth.refreshing;
@@ -123,6 +133,8 @@ function apply(result: AuthResult): void {
 }
 
 function clear(): void {
+  ++authGeneration;
+  auth.refreshing = null;
   auth.token = null;
   auth.refreshToken = null;
   auth.userId = null;
@@ -167,4 +179,4 @@ export function restore(): void {
   }
 }
 
-configureAuth({ getToken: () => auth.token, refresh });
+configureAuth({ getToken: () => auth.token, refresh, getGeneration: () => authGeneration });

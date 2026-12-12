@@ -14,7 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class KnowledgeDirectoryAdmin {
     private final KnowledgeDirectoryMapper sources;
     public KnowledgeDirectoryAdmin(KnowledgeDirectoryMapper sources) { this.sources=sources; }
-    public record Input(String name,String rootPath,boolean enabled) {}
+    public record Input(String name,String rootPath,boolean enabled,Long revision) {}
     public List<Map<String,Object>> list(String library, boolean includeRemoved) {
         if(sources.libraryCount(library)!=1) throw new IllegalArgumentException("知识库不存在");
         return sources.list(library, includeRemoved);
@@ -32,8 +32,9 @@ public class KnowledgeDirectoryAdmin {
     public void update(String library,UUID id,Input input) {
         validate(input);
         checkWritable(library);
-        if(sources.update(id,library,input.name().trim(),input.rootPath().trim(),input.enabled())!=1)
-            throw new IllegalArgumentException("资料来源不存在");
+        if(input.revision()==null || input.revision()<1
+                || sources.update(id,library,input.name().trim(),input.rootPath().trim(),input.enabled(),input.revision())!=1)
+            throw new KnowledgeBusyException("来源配置已变化，请刷新后核对编辑内容");
         sources.updateLibraryRevision(library);
     }
     @Transactional

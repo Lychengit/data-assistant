@@ -42,11 +42,19 @@ public final class ServiceRouter {
         return URI.create(base + route.httpPath());
     }
 
-    /** 内部目录采用固定协议路径，不从业务接口路径猜测。 */
-    public URI catalogUriFor(ApiDescriptor descriptor) {
-        ApiRoute route = descriptor.route();
-        String base = baseFor(route.service());
-        return URI.create(base + EndpointCatalogProtocol.CATALOG_PATH);
+    public URI fieldOptionsUriFor(ApiDescriptor descriptor) {
+        return URI.create(baseFor(descriptor.service()) + EndpointCatalogProtocol.OPTIONS_PATH);
+    }
+
+    public URI summariesUriFor(ApiDescriptor descriptor) {
+        return URI.create(baseFor(descriptor.service()) + EndpointCatalogProtocol.SUMMARIES_PATH);
+    }
+
+    public URI detailsUriFor(ApiDescriptor descriptor) {
+        String code = descriptor.endpointCode();
+        if (code == null || !code.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}"))
+            throw new IllegalArgumentException("缺少合法接口编码");
+        return URI.create(baseFor(descriptor.service()) + EndpointCatalogProtocol.DETAILS_PATH + "/" + code);
     }
 
     // 优先用按服务名配置的地址，否则走服务发现使用的地址模板。接口参数不参与选主机。

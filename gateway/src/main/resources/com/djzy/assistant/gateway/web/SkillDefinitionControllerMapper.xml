@@ -16,7 +16,8 @@
     </select>
 
     <select id="findDetail" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
-        SELECT p.skill_code, p.revision, p.name, p.description, p.content, p.when_to_use, p.when_not_to_use, p.examples
+        SELECT p.skill_code, p.revision, p.name, p.description, p.content, p.when_to_use, p.when_not_to_use, p.examples, p.script_contract,
+               (p.attachment_key IS NOT NULL AND p.attachment_name IS NOT NULL) AS has_attachment
         <include refid="latestPublishedVersion"/>
     </select>
 

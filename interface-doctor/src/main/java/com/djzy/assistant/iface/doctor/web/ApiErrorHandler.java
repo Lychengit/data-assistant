@@ -53,6 +53,12 @@ public class ApiErrorHandler {
     }
 
     /** I3：业务校验失败（指标不在口径字典里、参数组合不合法…）→ 400 统一措辞。 */
+    @ExceptionHandler(DoctorInputProblem.class)
+    public ResponseEntity<Map<String, String>> doctorInput(DoctorInputProblem e) {
+        return ResponseEntity.badRequest().body(Map.of("code", e.code, "field", e.field,
+                "error", UnifiedErrors.INVALID_REQUEST, "message", e.getMessage()));
+    }
+
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<Map<String, String>> badRequest(IllegalArgumentException e) {
         log.warn("请求不合法：{}", e.getMessage());

@@ -14,12 +14,17 @@ import java.util.Map;
 public record InterfaceMetadata(String code, String name, String summary, List<String> whenToUse,
         List<String> whenNotToUse, String service, String httpMethod, String httpPath,
         boolean write, Map<String, Object> paramSchema, Map<String, Object> resultSchema, String metadataVersion,
-        @JsonDeserialize(using = ConfirmationValue.class) ConfirmationPolicy confirmation) {
+        @JsonDeserialize(using = ConfirmationValue.class) ConfirmationPolicy confirmation, List<String> optionFields) {
+    public InterfaceMetadata {
+        optionFields = optionFields == null ? List.of() : List.copyOf(optionFields);
+    }
+
     public InterfaceMetadata(String code, String name, String summary, List<String> whenToUse,
             List<String> whenNotToUse, String service, String httpMethod, String httpPath,
             boolean write, Map<String, Object> paramSchema, Map<String, Object> resultSchema, String metadataVersion) {
         this(code, name, summary, whenToUse, whenNotToUse, service, httpMethod, httpPath,
-                write, paramSchema, resultSchema, metadataVersion, ConfirmationPolicy.DEFAULT);
+                write, paramSchema, resultSchema, metadataVersion, ConfirmationPolicy.DEFAULT,
+                com.djzy.assistant.common.api.EndpointCatalogProtocol.optionFields(paramSchema));
     }
 
     public InterfaceMetadata(String code, String name, String summary, List<String> whenToUse,

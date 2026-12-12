@@ -1,15 +1,20 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.djzy.assistant.knowledge.KnowledgeSearchMapper">
-  <!-- 角色关联可以有多条，接口每个库只返回一次。 -->
-  <select id="listLibraries" resultType="com.djzy.assistant.knowledge.KnowledgeSearchMapper$LibraryRow">
+  <!-- 角色关联可以有多条，每个库只返回一次。指定单个库时沿用同一授权条件。 -->
+  <sql id="visibleLibraries">
     SELECT DISTINCT k.code, k.name, k.description, k.relation_enabled, k.document_enabled
       FROM knowledge_library k
       JOIN knowledge_library_role kr ON kr.library_code = k.code
       JOIN sys_user_role ur ON ur.role_id = kr.role_id
       JOIN sys_user u ON u.id = ur.user_id
      WHERE u.username = #{user} AND u.status = 'active' AND k.enabled = TRUE
-     ORDER BY k.code
+  </sql>
+  <select id="listLibraries" resultType="com.djzy.assistant.knowledge.KnowledgeSearchMapper$LibraryRow">
+    <include refid="visibleLibraries"/> ORDER BY k.code
+  </select>
+  <select id="visibleLibrary" resultType="com.djzy.assistant.knowledge.KnowledgeSearchMapper$LibraryRow">
+    <include refid="visibleLibraries"/> AND k.code=#{library}
   </select>
 
   <!-- 同时核验账号状态、角色关联、库开关和请求的检索方式。 -->
@@ -19,12 +24,20 @@
       AND EXISTS (SELECT 1 FROM knowledge_library_role kr JOIN sys_user_role ur ON ur.role_id=kr.role_id
         JOIN sys_user u ON u.id=ur.user_id WHERE kr.library_code=k.code AND u.username=#{user} AND u.status='active'))
   </select>
-  <!-- 删除、替换和重新处理中的资料必须通过当前版本与索引状态校验。 -->
+  <!-- 管理列表与问答引用共用可检索状态。库与角色的授权仍由检索入口复核。 -->
+  <sql id="activeVersionForSearch">k.enabled AND d.deletion_state='active' AND d.version_state='active'</sql>
+  <sql id="relationSearchable">
+    <include refid="com.djzy.assistant.knowledge.KnowledgeSearchMapper.activeVersionForSearch"/> AND k.relation_enabled AND d.relation_status='indexed'
+    AND (d.reprocess_state='idle' OR COALESCE(d.reprocess_kind NOT IN ('full','relation'),FALSE))
+  </sql>
+  <sql id="documentSearchable">
+    <include refid="com.djzy.assistant.knowledge.KnowledgeSearchMapper.activeVersionForSearch"/> AND k.document_enabled AND d.document_index_status='indexed'
+    AND (d.reprocess_state='idle' OR COALESCE(d.reprocess_kind NOT IN ('full','document'),FALSE))
+  </sql>
   <select id="currentSourceName" resultType="string">
-    SELECT file_name FROM knowledge_document WHERE id=#{id} AND library_code=#{library}
-      AND deletion_state='active' AND version_state='active'
-      AND (reprocess_state='idle' OR reprocess_kind NOT IN ('full',#{capability}))
-      AND ((#{capability}='relation' AND relation_status='indexed')
-        OR (#{capability}='document' AND document_index_status='indexed'))
+    SELECT d.file_name FROM knowledge_document d JOIN knowledge_library k ON k.code=d.library_code
+    WHERE d.id=#{id} AND d.library_code=#{library}
+      AND ((#{capability}='relation' AND <include refid="relationSearchable"/>)
+        OR (#{capability}='document' AND <include refid="documentSearchable"/>))
   </select>
 </mapper>

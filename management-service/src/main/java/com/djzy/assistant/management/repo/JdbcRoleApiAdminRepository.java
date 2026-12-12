@@ -55,7 +55,8 @@ public final class JdbcRoleApiAdminRepository implements RoleApiAdminRepository 
 
     private static RoleApiGrantView view(SqlRow rs) {
         return new RoleApiGrantView(
-                rs.getString("role_code"), rs.getString("endpoint_code"), rs.getString("http_method"), rs.getString("http_path"));
+                rs.getString("role_code"), rs.getString("endpoint_code"), rs.getString("http_method"), rs.getString("http_path"),
+                rs.getBoolean("enabled"));
     }
 
     private long requireId(String statement, String code, String message) {

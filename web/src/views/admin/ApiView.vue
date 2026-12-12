@@ -44,24 +44,31 @@ async function loadMetadata(): Promise<void> {
   catch { metadata.value = {}; metadataFailed.value = true; }
 }
 
+let detailsGeneration = 0;
+
 async function openDetails(api: ApiRegistration): Promise<void> {
+  const generation = ++detailsGeneration;
+  const current = () => detailsGeneration === generation && detail.value?.endpointCode === api.endpointCode;
   detail.value = api;
   impactLoading.value = true;
   impactError.value = "";
+  dependencies.value = [];
+  affectedRoles.value = [];
   try {
     const [skills, roles] = await Promise.all([listSkills(), listRoles()]);
     const bindings = await Promise.all(skills.map(skill => skillDetail(skill.skillCode)));
     const linked = skills.filter((_, i) => bindings[i].boundEndpointCodes.includes(api.endpointCode));
-    dependencies.value = linked.map(skill => ({ skillCode: skill.skillCode, name: skill.name, active: skill.status === "active" }));
     const grants = await Promise.all(roles.map(async role => {
       const [direct, skill] = await Promise.all([listRoleApi(role.roleCode), listRoleSkill(role.roleCode)]);
       return { ...role, direct: direct.some(grant => grant.endpointCode === api.endpointCode),
         via: linked.filter(item => item.status === "active" && (!api.requiredSkillCode || item.skillCode === api.requiredSkillCode)
           && skill.some(grant => grant.skillCode === item.skillCode && grant.canView)).map(item => item.name) };
     }));
+    if (!current()) return;
+    dependencies.value = linked.map(skill => ({ skillCode: skill.skillCode, name: skill.name, active: skill.status === "active" }));
     affectedRoles.value = grants.filter(grant => grant.direct || grant.via.length);
-  } catch (e) { impactError.value = e instanceof Error ? e.message : "无法核对授权影响"; }
-  finally { impactLoading.value = false; }
+  } catch (e) { if (current()) impactError.value = e instanceof Error ? e.message : "无法核对授权影响"; }
+  finally { if (current()) impactLoading.value = false; }
 }
 
 async function toggle(api: ApiRegistration): Promise<void> {
@@ -96,12 +103,17 @@ onMounted(load);
         <p v-else>代码目录中暂未取得该接口，执行可用性待核对。</p>
         <p v-if="detail.requiredSkillCode">仅通过专属技能 {{ detail.requiredSkillCode }} 调用。</p>
         <details v-if="metadata[detail.endpointCode]?.paramSchema"><summary>请求参数契约</summary><pre>{{ JSON.stringify(metadata[detail.endpointCode].paramSchema, null, 2) }}</pre></details>
+        <details v-if="metadata[detail.endpointCode]?.resultSchema"><summary>成功响应契约</summary><pre>{{ JSON.stringify(metadata[detail.endpointCode].resultSchema, null, 2) }}</pre></details>
+        <details v-if="metadata[detail.endpointCode]?.metadataVersion"><summary>契约版本</summary><pre>{{ metadata[detail.endpointCode].metadataVersion }}</pre></details>
+        <p v-if="metadata[detail.endpointCode]?.whenToUse?.length">适用场景　{{ metadata[detail.endpointCode].whenToUse?.join('、') }}</p>
+        <p v-if="metadata[detail.endpointCode]?.whenNotToUse?.length">不适用场景　{{ metadata[detail.endpointCode].whenNotToUse?.join('、') }}</p>
         <p v-if="impactLoading" role="status">正在核对关联技能和角色…</p>
         <p v-else-if="impactError" role="alert">{{ impactError }} <button type="button" @click="openDetails(detail)">重试</button></p>
         <template v-else>
           <p>关联技能　{{ dependencies.map(item => item.active ? item.name : `${item.name}（未启用）`).join('、') || '无' }}</p>
           <ul v-if="affectedRoles.length"><li v-for="role in affectedRoles" :key="role.roleCode">{{ role.roleName }} · {{ [role.direct ? '角色直配' : '', ...role.via].filter(Boolean).join('、') }}</li></ul>
-          <p v-else>暂无生效角色关联。</p>
+          <p v-else>暂无相关角色授权。</p>
+          <p v-if="!detail.enabled">接口已停用，配置的授权将在接口启用后生效。</p>
         </template>
         <div class="admin-actions"><button type="button" :disabled="!!busy || impactLoading || !!impactError" @click="toggle(detail)">{{ detail.enabled ? '停用接口' : '启用接口' }}</button><RouterLink :to="{ name: 'admin-role-grant' }">角色授权</RouterLink></div>
       </div>

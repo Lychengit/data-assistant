@@ -8,6 +8,7 @@ import com.djzy.assistant.common.config.ConfigAuditEntry;
 import com.djzy.assistant.common.config.ConfigAuditWriter;
 import com.djzy.assistant.management.repo.SkillRepository;
 import com.djzy.assistant.common.skill.SkillScriptArchive;
+import com.djzy.assistant.common.skill.SkillScriptContract;
 import com.djzy.assistant.common.storage.ObjectStorage;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -29,6 +30,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 public class SkillDraftService {
     private static final TypeReference<List<String>> STRINGS = new TypeReference<>() {};
+    private static final TypeReference<List<SkillScriptContract.Entry>> SCRIPTS = new TypeReference<>() {};
     private final SqlMapper sqlMapper;
     private final ConfigAuditWriter audit;
     private final ObjectMapper mapper;
@@ -49,18 +51,33 @@ public class SkillDraftService {
     }
 
     public record Input(String name, String description, String content, List<String> whenToUse,
-            List<String> whenNotToUse, List<String> examples, List<String> endpointCodes, Long revision) {}
+            List<String> whenNotToUse, List<String> examples, List<String> endpointCodes, Long revision,
+            List<SkillScriptContract.Entry> scriptEntries) {
+        public Input(String name, String description, String content, List<String> whenToUse,
+                List<String> whenNotToUse, List<String> examples, List<String> endpointCodes, Long revision) {
+            this(name, description, content, whenToUse, whenNotToUse, examples, endpointCodes, revision, null);
+        }
+    }
     public record Draft(String skillCode, String name, String description, String content,
             List<String> whenToUse, List<String> whenNotToUse, List<String> examples,
-            List<String> endpointCodes, long revision, String attachmentName) {}
+            List<String> endpointCodes, long revision, String attachmentName, List<SkillScriptContract.Entry> scriptEntries) {}
     public record DraftSummary(String skillCode, String name, String description, long revision) {}
     public record Published(String skillCode, long revision) {}
 
     /** 发布与接口绑定同事务；不创建角色授权。 */
-    @Transactional
     public Published publish(String code, Long expectedRevision, String who) {
         if (code == null || !code.matches("skill_[a-f0-9]{32}") || expectedRevision == null || expectedRevision < 1)
             throw new IllegalArgumentException("技能编码或草稿版本无效");
+        Draft before = get(code);
+        if (before.revision() != expectedRevision) throw new IllegalArgumentException("草稿已被修改，请刷新后重试");
+        Long published = sqlMapper.one("countPublishedRevision", params("code", code, "expectedRevision", expectedRevision));
+        if (published != null && published > 0) return new Published(code, expectedRevision);
+        // 历史附件可能在契约功能上线前保存。下载和解包在事务外，发布时复核同一草稿版本。
+        var discovered = before.attachmentName() != null && before.scriptEntries() == null ? discoverLegacy(before) : null;
+        return transactions.execute(tx -> publishRevision(code, expectedRevision, who, discovered));
+    }
+
+    private Published publishRevision(String code, long expectedRevision, String who, List<SkillScriptContract.Entry> discovered) {
         // 发布事务先锁草稿版本。后台页面有并发修改时，让用户刷新后重新确认。
         var locked = sqlMapper.<Long>list("lockRevision", params("code", code));
         if (locked.isEmpty()) throw new IllegalArgumentException("技能草稿不存在");
@@ -72,8 +89,11 @@ public class SkillDraftService {
         Long prior = sqlMapper.<Long>one("countPublishedVersions", params("code", code));
         if (existing != null && existing > 0 && (prior == null || prior == 0))
             throw new IllegalArgumentException("技能编码已被其他技能占用");
-        if (existing != null && existing > 0 && !"active".equals(sqlMapper.<String>one("findSkillStatus", params("code", code))))
-            throw new IllegalArgumentException("技能已停用，请先启用后再发布");
+        if (existing != null && existing > 0) {
+            String status = sqlMapper.one("findSkillStatus", params("code", code));
+            if (!"active".equals(status) && !"disabled".equals(status))
+                throw new IllegalArgumentException("归档的技能无法发布，请先恢复");
+        }
         if (draft.description().isBlank() || draft.content().isBlank())
             throw new IllegalArgumentException("发布前请填写技能说明和执行步骤");
         // 发布前复核绑定的接口可用且允许被该技能使用，运行时仍由网关按实时授权判断。
@@ -87,6 +107,10 @@ public class SkillDraftService {
         skills.publishSkill(code, draft.name(), draft.description(), "{}", now);
         skills.replaceBoundEndpointCodes(code, draft.endpointCodes(), who, now);
         String attachmentKey = sqlMapper.<String>one("findDraftAttachmentKey", params("code", code));
+        var scripts = draft.scriptEntries() == null ? discovered : draft.scriptEntries();
+        if (discovered != null && draft.scriptEntries() == null) {
+            sqlMapper.write("backfillScriptContract", params("code", code, "scriptContract", json(discovered)));
+        }
         sqlMapper.write("publishVersion", params(
                         "code", code,
                         "revision", draft.revision(),
@@ -99,7 +123,7 @@ public class SkillDraftService {
                         "who", who,
                         "publishedAt", java.sql.Timestamp.from(now),
                         "attachmentKey", attachmentKey,
-                        "attachmentName", draft.attachmentName()));
+                        "attachmentName", draft.attachmentName(), "scriptContract", scripts == null ? null : json(scripts)));
         audit.write(new ConfigAuditEntry(who, "skill", "skill_publish:" + code, null,
                 Map.of("revision", draft.revision(), "endpointCodes", draft.endpointCodes()), UUID.randomUUID().toString(), now));
         return new Published(code, draft.revision());
@@ -114,13 +138,15 @@ public class SkillDraftService {
         return sqlMapper.rows("findDraft", params("code", code), rs -> new Draft(
                 rs.getString("skill_code"), rs.getString("name"), rs.getString("description"), rs.getString("content"),
                 parse(rs.getString("when_to_use")), parse(rs.getString("when_not_to_use")),
-                parse(rs.getString("examples")), parse(rs.getString("endpoint_codes")), rs.getLong("revision"), rs.getString("attachment_name")))
+                parse(rs.getString("examples")), parse(rs.getString("endpoint_codes")), rs.getLong("revision"), rs.getString("attachment_name"),
+                parseScripts(rs.getString("script_contract"))))
                 .stream().findFirst().orElseThrow(() -> new IllegalArgumentException("技能草稿不存在"));
     }
 
     @Transactional
     public Draft create(Input input, String who) {
         Input valid = validate(null, input);
+        if (valid.scriptEntries() != null && !valid.scriptEntries().isEmpty()) throw new IllegalArgumentException("请先保存脚本附件");
         String code = "skill_" + UUID.randomUUID().toString().replace("-", "");
         sqlMapper.write("insertDraft", params(
                         "code", code,
@@ -145,6 +171,7 @@ public class SkillDraftService {
         if (valid.revision() == null || valid.revision() < 1) throw new IllegalArgumentException("缺少草稿版本");
         requireEditable(code, valid.revision());
         Draft before = get(code);
+        var scripts = SkillScriptContract.apply(before.scriptEntries(), valid.scriptEntries());
         int changed = sqlMapper.write("updateDraft", params(
                         "name", valid.name(),
                         "description", valid.description(),
@@ -156,7 +183,7 @@ public class SkillDraftService {
                         "who", who,
                         "updatedAt", java.sql.Timestamp.from(Instant.now()),
                         "code", code,
-                        "revision", valid.revision()));
+                        "revision", valid.revision(), "scriptContract", scripts == null ? null : json(scripts)));
         if (changed != 1) throw new IllegalArgumentException("草稿已被修改，请刷新后重试");
         Draft after = get(code);
         record(who, code, before, after);
@@ -168,7 +195,7 @@ public class SkillDraftService {
         if (revision < 1 || filename == null || filename.isBlank() || filename.length() > 255 || filename.contains("/")
                 || filename.contains("\\") || filename.chars().anyMatch(Character::isISOControl))
             throw new IllegalArgumentException("附件或草稿版本无效");
-        new SkillScriptArchive().inspect(filename, bytes);
+        var scripts = SkillScriptContract.discover(new SkillScriptArchive().inspect(filename, bytes));
         if (get(code).revision() != revision) throw new IllegalArgumentException("草稿已被修改，请刷新后重试");
         String key = "skill-attachments/" + code + "/" + UUID.randomUUID();
         // 先写对象，再开启短事务复核草稿版本。提交结果未知时保留对象供已生效记录读取。
@@ -188,7 +215,7 @@ public class SkillDraftService {
                         "who", who,
                         "updatedAt", java.sql.Timestamp.from(Instant.now()),
                         "code", code,
-                        "revision", revision));
+                        "revision", revision, "scriptContract", json(scripts)));
                 if (updated != 1) throw new IllegalArgumentException("草稿已被修改，请刷新后重试");
                 Draft after = get(code);
                 record(who, code, before, after);
@@ -239,7 +266,24 @@ public class SkillDraftService {
         }
         return new Input(input.name().trim(), text(input.description(), 4000), text(input.content(), 20000),
                 clean(input.whenToUse(), 500, 20), clean(input.whenNotToUse(), 500, 20),
-                clean(input.examples(), 500, 20), endpoints, input.revision());
+                clean(input.examples(), 500, 20), endpoints, input.revision(), input.scriptEntries());
+    }
+
+    private List<SkillScriptContract.Entry> discoverLegacy(Draft draft) {
+        String key = sqlMapper.one("findDraftAttachmentKey", params("code", draft.skillCode()));
+        if (key == null) throw new IllegalArgumentException("附件已变化，请刷新后再发布");
+        try (var stream = storage.openStream(key).orElseThrow(() -> new IllegalStateException("技能附件暂时无法读取"))) {
+            return SkillScriptContract.discover(new SkillScriptArchive().inspect(draft.attachmentName(),
+                    stream.readNBytes(SkillScriptArchive.MAX_UPLOAD + 1)));
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("技能附件暂时无法读取", e);
+        }
+    }
+
+    private List<SkillScriptContract.Entry> parseScripts(String value) {
+        if (value == null) return null;
+        try { return List.copyOf(mapper.readValue(value, SCRIPTS)); }
+        catch (Exception e) { throw new IllegalStateException("脚本入口数据无效", e); }
     }
 
     private static void requireAssignable(String skillCode, String endpointCode) {

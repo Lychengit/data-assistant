@@ -1,9 +1,21 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.djzy.assistant.iface.doctor.repo.JdbcMetricDictionary">
+    <sql id="visiblePerformanceMetric">
+        enabled = TRUE AND (domain = 'doctor_performance' OR domain IS NULL)
+    </sql>
     <select id="findActiveMetric" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
-        SELECT metric_key, name, unit, rounding, basis
+        SELECT metric_key, name, unit, rounding, basis, definition, time_basis
           FROM metric_dictionary
-         WHERE metric_key = #{metricKey} AND enabled = TRUE
+         WHERE metric_key = #{metricKey} AND <include refid="visiblePerformanceMetric"/>
+    </select>
+    <select id="metricOptions" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        SELECT metric_key, name, unit, basis, definition, time_basis, CAST(aliases AS VARCHAR) AS aliases
+          FROM metric_dictionary
+         WHERE <include refid="visiblePerformanceMetric"/>
+        <if test="cursor != null">AND metric_key &gt; #{cursor}</if>
+           AND LOWER(CONCAT(metric_key, ' ', name, ' ', COALESCE(CAST(aliases AS VARCHAR), ''),
+                   ' ', COALESCE(definition, ''))) LIKE #{pattern} ESCAPE '!'
+         ORDER BY metric_key LIMIT #{limit}
     </select>
 </mapper>

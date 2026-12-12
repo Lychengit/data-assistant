@@ -42,6 +42,9 @@ const roleCode = ref("admin");
 const skills = ref<SkillSummary[]>([]);
 const apis = ref<ApiRegistration[]>([]);
 const metadata = ref<Record<string, EndpointMetadata>>({});
+const catalogStatus = ref<Record<string, boolean>>({});
+const catalogRequests = new Map<string, symbol>();
+const receipt = ref<{ endpoint: string; configured: boolean; availability: string }[]>([]);
 const skillGrants = ref<RoleSkillGrant[]>([]);
 const apiGrants = ref<RoleApiGrant[]>([]);
 /** 技能绑定并已审核的接口（`skill_api`），形如 `doctor.list`；键是技能编码 */
@@ -64,7 +67,7 @@ const visibleApis = computed(() => apis.value.filter(api => `${api.endpointCode}
 
 const currentRole = computed(() => roles.value.find((role) => role.roleCode === roleCode.value) ?? null);
 const batchOptions = computed(() => visibleApis.value.filter(api => !api.requiredSkillCode &&
-  (batchMode.value === "grant" ? api.enabled && !apiGrant(api.endpointCode) : !!apiGrant(api.endpointCode))));
+  (batchMode.value === "grant" ? !apiGrant(api.endpointCode) : !!apiGrant(api.endpointCode))));
 
 function startBatch(): void {
   batchCodes.value = [];
@@ -80,14 +83,17 @@ async function applyBatch(): Promise<void> {
   const selected = [...batchCodes.value];
   busy.value = true;
   const failures: string[] = [];
+  const updated: { endpoint: string; configured: boolean }[] = [];
   try {
     for (const code of selected) {
       try {
-        if (batchMode.value === "grant") await upsertRoleApi(role, code);
-        else await revokeRoleApi(role, code);
+        const result = batchMode.value === "grant" ? await upsertRoleApi(role, code) : await revokeRoleApi(role, code);
+        updated.push({ endpoint: code, configured: result.configured });
       } catch { failures.push(code); }
     }
     await loadGrants();
+    await refreshAvailability(updated.map(item => item.endpoint));
+    showReceipt(updated);
     batchFailed.value = failures;
     batchCodes.value = failures;
     message.value = `已处理 ${selected.length - failures.length} 项${failures.length ? `，${failures.length} 项失败` : ''}。`;
@@ -110,7 +116,7 @@ async function loadCatalog(): Promise<void> {
   error.value = null;
   try {
     [roles.value, skills.value, apis.value] = await Promise.all([listRoles(), listSkills(), listApis()]);
-    void endpointMetadata(apis.value.map(api => api.endpointCode)).then(rows => { metadata.value = rows; }).catch(() => { metadata.value = {}; });
+    void refreshAvailability(apis.value.map(api => api.endpointCode));
     if (roles.value.length && !roles.value.some((role) => role.roleCode === roleCode.value)) {
       roleCode.value = roles.value[0].roleCode;
     }
@@ -124,6 +130,40 @@ async function loadCatalog(): Promise<void> {
   } catch (e) {
     error.value = text(e);
   } finally { loading.value = false; }
+}
+
+async function refreshAvailability(codes: string[]): Promise<void> {
+  if (!codes.length) return;
+  // 授权提交已经结束。目录故障仅影响可用性核验，迟到的旧响应不能覆盖新状态。
+  const generation = Symbol();
+  for (const code of codes) catalogRequests.set(code, generation);
+  let current: Record<string, EndpointMetadata> | undefined;
+  try { current = await endpointMetadata(codes); } catch { /* 保留为待核验。 */ }
+  const states = { ...catalogStatus.value };
+  const details = { ...metadata.value };
+  for (const code of codes) {
+    if (catalogRequests.get(code) !== generation) continue;
+    if (current?.[code]) details[code] = current[code];
+    if (current) states[code] = code in current;
+    else delete states[code];
+  }
+  catalogStatus.value = states;
+  metadata.value = details;
+}
+
+function availability(api: ApiRegistration): string {
+  if (!(apiGrant(api.endpointCode)?.endpointEnabled ?? api.enabled)) return "接口已停用";
+  if (api.requiredSkillCode ? !skillsBringing(api).includes(api.requiredSkillCode)
+    : !apiGrant(api.endpointCode) && !skillsBringing(api).length) return "此角色无调用授权";
+  const verified = catalogStatus.value[api.endpointCode];
+  return verified === true ? "网关目录已核验" : verified === false ? "服务目录暂不可用" : "服务目录待核验";
+}
+
+function showReceipt(updated: { endpoint: string; configured: boolean }[]): void {
+  receipt.value = updated.map(item => {
+    const api = apis.value.find(row => row.endpointCode === item.endpoint);
+    return { ...item, availability: api && grantsReady.value ? availability(api) : "当前状态待核验" };
+  });
 }
 
 async function loadGrants(): Promise<void> {
@@ -149,6 +189,7 @@ async function loadGrants(): Promise<void> {
 
 function selectRole(): void {
   message.value = null;
+  receipt.value = [];
   void loadGrants();
 }
 
@@ -158,7 +199,7 @@ async function toggleSkill(skill: SkillSummary, event: Event): Promise<void> {
   await toggle(input, wanted, async () => {
     if (wanted) {
       await upsertRoleSkill(roleCode.value, skill.skillCode, true);
-      message.value = `已授权：${roleCode.value} 可用技能 ${skill.skillCode}`;
+      message.value = `已保存 ${roleCode.value} 的技能授权：${skill.skillCode}${skill.status === "active" ? "" : "（技能启用后生效）"}`;
     } else {
       await revokeRoleSkill(roleCode.value, skill.skillCode);
       message.value = `已撤销：${roleCode.value} 不再可用技能 ${skill.skillCode}`;
@@ -175,13 +216,13 @@ async function toggleApi(api: ApiRegistration, event: Event): Promise<void> {
     return;
   }
   await toggle(input, wanted, async () => {
-    if (wanted) {
-      await upsertRoleApi(roleCode.value, api.endpointCode as string);
-      message.value = `已授权：${roleCode.value} 可调 ${api.endpointCode}`;
-    } else {
-      await revokeRoleApi(roleCode.value, api.endpointCode as string);
-      message.value = `已撤销 ${roleCode.value} 对 ${api.endpointCode} 的直配授权`;
-    }
+    const role = roleCode.value;
+    const code = api.endpointCode;
+    const result = wanted ? await upsertRoleApi(role, code) : await revokeRoleApi(role, code);
+    message.value = `${role} 的接口直配授权${result.configured ? '已保存' : '已撤销'}`;
+    await loadGrants();
+    await refreshAvailability([code]);
+    showReceipt([{ endpoint: code, configured: result.configured }]);
   });
 }
 
@@ -197,9 +238,10 @@ async function toggle(input: HTMLInputElement, wanted: boolean, write: () => Pro
   busy.value = true;
   message.value = null;
   error.value = null;
+  receipt.value = [];
   try {
     await write();
-    await loadGrants();
+    if (!receipt.value.length) await loadGrants();
   } catch (e) {
     input.checked = !wanted;
     error.value = text(e);
@@ -347,6 +389,7 @@ onMounted(loadCatalog);
             <th>业务服务</th>
             <th>注册状态</th>
             <th>授权来源</th>
+            <th>当前状态</th>
             <th>角色直配</th>
           </tr>
         </thead>
@@ -358,6 +401,7 @@ onMounted(loadCatalog);
               <span class="tag" :class="api.enabled ? 'ok' : 'warn'">{{ api.enabled ? '已启用' : '已停用' }}</span>
             </td>
             <td class="muted">{{ apiSource(api) }}</td>
+            <td>{{ availability(api) }}</td>
             <td>
               <span v-if="api.requiredSkillCode && !apiGrant(api.endpointCode)" class="muted">仅技能授权</span>
               <label v-else class="row check">
@@ -373,23 +417,30 @@ onMounted(loadCatalog);
             </td>
           </tr>
           <tr v-if="!visibleApis.length">
-            <td colspan="5" class="admin-empty">{{ apis.length ? '没有匹配的接口' : '暂无已登记接口' }}</td>
+            <td colspan="6" class="admin-empty">{{ apis.length ? '没有匹配的接口' : '暂无已登记接口' }}</td>
           </tr>
         </tbody>
       </table></div>
     </div>
     <p v-else-if="loading" class="admin-empty" role="status">正在读取授权…</p>
+    <section v-if="receipt.length" class="panel" aria-label="接口直配回执">
+      <ul>
+        <li v-for="item in receipt" :key="item.endpoint">
+          {{ item.endpoint }} · {{ item.configured ? '直配已保存' : '直配已撤销' }} · {{ item.availability }}
+        </li>
+      </ul>
+    </section>
     <AdminDialog :open="batchOpen" :title="`批量配置 · ${currentRole?.roleName ?? roleCode}`" :busy="busy" @close="batchOpen = false">
       <div class="admin-form">
         <label v-if="!batchPreview" class="admin-field">操作<select v-model="batchMode" @change="batchCodes = []"><option value="grant">新增角色直配</option><option value="revoke">撤销角色直配</option></select></label>
         <template v-if="!batchPreview">
-          <label v-for="api in batchOptions" :key="api.endpointCode" class="admin-check"><input v-model="batchCodes" type="checkbox" :value="api.endpointCode" /> {{ label(api) }}</label>
+          <label v-for="api in batchOptions" :key="api.endpointCode" class="admin-check"><input v-model="batchCodes" type="checkbox" :value="api.endpointCode" /> {{ label(api) }}<span v-if="!api.enabled" class="muted">（已停用）</span></label>
           <p v-if="!batchOptions.length" class="muted">当前筛选下没有可配置的接口。</p>
           <button class="primary" type="button" :disabled="!batchCodes.length" @click="batchPreview = true">预览变更</button>
         </template>
         <template v-else>
           <p>{{ batchMode === 'grant' ? '新增' : '撤销' }} {{ batchCodes.length }} 项角色直配。技能授权仍按角色配置生效。</p>
-          <ul><li v-for="code in batchCodes" :key="code">{{ metadata[code]?.name ?? code }}</li></ul>
+          <ul><li v-for="code in batchCodes" :key="code">{{ metadata[code]?.name ?? code }}<span v-if="batchMode === 'grant' && apis.find(api => api.endpointCode === code)?.enabled === false">（已停用，启用后生效）</span></li></ul>
           <p v-if="batchFailed.length" class="banner error" role="alert">其余项目已保存。可重试未完成的 {{ batchFailed.length }} 项。</p>
           <div class="admin-actions"><button class="primary" type="button" :disabled="busy || !batchCodes.length" @click="applyBatch">{{ busy ? '保存中…' : batchFailed.length ? '重试失败项' : '保存变更' }}</button><button type="button" :disabled="busy" @click="batchPreview = false; batchFailed = []">返回选择</button></div>
         </template>

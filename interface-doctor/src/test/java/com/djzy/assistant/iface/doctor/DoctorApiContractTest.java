@@ -1,13 +1,14 @@
 package com.djzy.assistant.iface.doctor;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.djzy.assistant.common.api.CallerInfo;
 import com.djzy.assistant.common.error.UnifiedErrors;
 import com.djzy.assistant.iface.doctor.InterfaceDoctorTestSupport.HttpResult;
 import com.djzy.assistant.common.endpoint.RegisteredRouteCatalog;
-import com.djzy.assistant.common.endpoint.InternalCatalogController;
+import com.djzy.assistant.common.api.EndpointCatalogProtocol;
 import com.djzy.assistant.common.endpoint.AgentEndpoint;
 import com.djzy.assistant.common.security.ServiceSigner;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -59,7 +60,10 @@ class DoctorApiContractTest {
         Map<String, Map<String, Object>> fields =
                 (Map<String, Map<String, Object>>) metadata.paramSchema().get("properties");
         assertEquals("医生 ID，必须来自可信查询结果", fields.get("doctor_id").get("description"));
-        assertEquals("\\d{4}-(0[1-9]|1[0-2])", fields.get("month").get("pattern"));
+        var monthPattern = java.util.regex.Pattern.compile((String) fields.get("month").get("pattern"));
+        assertTrue(monthPattern.matcher("2026-12").find());
+        assertFalse(monthPattern.matcher("a2026-12").find());
+        assertFalse(monthPattern.matcher("2026-12\n").find());
         assertTrue(catalog.metadata("doctor.export.upload").orElseThrow().write());
         assertTrue(catalog.metadata("missing").isEmpty());
     }
@@ -134,15 +138,17 @@ class DoctorApiContractTest {
 
     @Test
     void 接口元数据只能由签名通过的网关获取() {
-        String path = InternalCatalogController.PATH;
-        var denied = InterfaceDoctorTestSupport.get(baseUrl(), path, Map.of());
-        assertEquals(401, denied.status());
-        var headers = ServiceSigner.sign(InterfaceDoctorTestSupport.GATEWAY, "GET", path, Map.of(), "");
-        var allowed = InterfaceDoctorTestSupport.get(baseUrl(), path, headers);
-        assertEquals(200, allowed.status(), allowed.body());
-        assertTrue(allowed.body().contains("doctor.performance"));
-        assertTrue(allowed.body().contains("doctor.export.upload"));
-        assertTrue(allowed.body().contains("metric_key"));
+        String summaries = EndpointCatalogProtocol.SUMMARIES_PATH;
+        String performance = EndpointCatalogProtocol.DETAILS_PATH + "/doctor.performance";
+        for (String signedPath : List.of(summaries, performance)) {
+            assertEquals(401, InterfaceDoctorTestSupport.get(baseUrl(), signedPath, Map.of()).status());
+            var signed = ServiceSigner.sign(InterfaceDoctorTestSupport.GATEWAY, "GET", signedPath, Map.of(), "");
+            var response = InterfaceDoctorTestSupport.get(baseUrl(), signedPath, signed);
+            assertEquals(200, response.status(), response.body());
+            assertTrue(response.body().contains("doctor.performance"));
+            assertEquals(signedPath.equals(performance), response.body().contains("paramSchema"));
+            assertTrue(response.body().contains(signedPath.equals(performance) ? "metric_key" : "doctor.export.upload"));
+        }
     }
 
     @Test

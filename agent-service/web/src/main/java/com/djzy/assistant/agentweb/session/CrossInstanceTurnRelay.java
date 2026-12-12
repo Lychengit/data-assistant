@@ -321,6 +321,8 @@ public final class CrossInstanceTurnRelay {
         if (text.isBlank()) {
             return List.of();
         }
-        return List.of(SseEvent.of(SseEventType.USER, Map.of("text", text, "turnId", live.getTurnId())));
+        Map<String, Object> data = new java.util.LinkedHashMap<>(Map.of("text", text, "turnId", live.getTurnId()));
+        if (live.getQuestionAtMs() != null) data.put("questionAtMs", live.getQuestionAtMs());
+        return List.of(SseEvent.of(SseEventType.USER, data));
     }
 }

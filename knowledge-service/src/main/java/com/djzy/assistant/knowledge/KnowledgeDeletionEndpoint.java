@@ -23,7 +23,7 @@ public class KnowledgeDeletionEndpoint {
                 catch(IOException e) { response.sendError(400); return; }
                 if(body==null || body.library()==null || body.documentId()==null || body.versionOnly()==null) { response.sendError(400); return; }
                 try {
-                    deletion.submit(body.library(),body.documentId(),body.versionOnly(),body.userId());
+                    deletion.submitManual(body.library(),body.documentId(),body.versionOnly(),body.userId());
                     response.setStatus(202);
                     response.setContentType("application/json");
                     mapper.writeValue(response.getOutputStream(),Map.of("status","accepted"));

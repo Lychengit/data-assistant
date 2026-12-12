@@ -53,7 +53,7 @@ class SystemPromptComposerTest {
         // 实测失败：用户问「上个月心内科各医生的门诊量排名」，模型自作主张传 dept_code=cardiology，
         // 接口服务按这个不存在的编码过滤后返回空 → 模型交出一份「无数据」结论。dept_code 的真实取值是中文。
         assertThat(prompt).contains("不许猜").contains("cardiology");
-        assertThat(prompt).contains("只在用户明确给出时才传");
+        assertThat(prompt).contains("用户未要求的过滤条件留空", "需要确定过滤编码时");
     }
 
     /**
@@ -145,10 +145,11 @@ class SystemPromptComposerTest {
                 Map.of("properties", Map.of("endpointCode", Map.of("enum", List.of("doctor.list")))), ToolCategory.IFACE);
         ToolSpec details = tool("interface_details", "读取详情");
         ToolCatalog catalog = ToolCatalog.of(List.of(details, unified));
-        assertThat(SystemPromptComposer.compose(NOW, catalog)).contains("doctor.list：医生名单")
-                .doesNotContain("先调 doctor_list");
+        assertThat(SystemPromptComposer.compose(NOW, catalog)).contains("- doctor.list。适用场景和调用要求见接口工具说明")
+                .doesNotContain("doctor.list：医生名单", "先调 doctor_list");
         assertThat(SystemPromptComposer.turnReminder(catalog)).contains("本轮可用接口 = doctor.list")
-                .doesNotContain("interface_details", "call_interface");
+                .contains("业务接口编码填在 endpointCode，实际执行工具名是 call_interface")
+                .doesNotContain("本轮可用接口 = call_interface");
     }
 
     @Test

@@ -9,7 +9,7 @@ import ChatHistory from "@/components/ChatHistory.vue";
 import TurnBlock from "@/components/TurnBlock.vue";
 import AdminDialog from "./admin/AdminDialog.vue";
 import { ChatStream, type StreamEvent, type StreamStatus } from "@/lib/sse";
-import { applyEvent, newTurn, settleWithoutDone, type Turn } from "@/lib/turn";
+import { applyEvent, newTurn, type Turn } from "@/lib/turn";
 import { auth, ensureFreshToken } from "@/stores/auth";
 
 /**
@@ -236,6 +236,7 @@ async function openSession(id: string, refresh = false): Promise<void> {
       const turn = pushTurn(newTurn(slice.turnId, ""));
       for (const event of slice.events) {
         applyEvent(turn, event as StreamEvent);
+        if (typeof event.data?.runtimeTurnId === "string") turn.runtimeTurnId = event.data.runtimeTurnId;
         if (maxSeq === null || event.seq > maxSeq) {
           maxSeq = event.seq;
         }
@@ -269,6 +270,7 @@ async function openSession(id: string, refresh = false): Promise<void> {
       await nextTick();
       const target = turn ? document.getElementById(`turn-${turn}`) : null;
       if (target) target.scrollIntoView({ block: "start" });
+      else if (turn && !historyFailed.value) streamDetail.value = "找不到这条原回复";
       else await scrollToEnd();
     }
   }
@@ -325,6 +327,7 @@ async function send(): Promise<void> {
     if (question.value.trim() === text) question.value = "";
     // 游标**不清零**：同一会话的下一轮从上一轮结束的 seq 往后接，否则服务端会把整段重播回来
     active = pushTurn(newTurn(ticket.turnId, text));
+    active.runtimeTurnId = ticket.turnId;
     followLatest.value = true;
     pendingTicket = ticket.ticket;
     persist();
@@ -351,6 +354,7 @@ async function answerConfirm(turn: Turn, confirmId: string, approved: boolean): 
     turn.confirm = null;
     turn.error = null;
     turn.status = "running";
+    turn.runtimeTurnId = ticket.turnId;
     active = turn;
     followLatest.value = true;
     pendingTicket = ticket.ticket;
@@ -378,7 +382,7 @@ function attach(): void {
         return agent.streamUrl(ticket, afterSeq);
       }
       // 重连必须换一张新券：旧券已核销（§19.4）
-      const resumed = await agent.resumeTicket(sessionId.value!);
+      const resumed = await agent.resumeTicket(sessionId.value!, active?.runtimeTurnId);
       return agent.streamUrl(resumed.ticket, afterSeq);
     },
     onEvent: (event) => {
@@ -417,7 +421,6 @@ function attach(): void {
         const reason = detail ?? "连接已断开，可以重新连接接着看";
         needsReconnect.value = true;
         streamDetail.value = reason;
-        settleWithoutDone(active, reason);
       }
       persist();
     }
@@ -473,12 +476,9 @@ async function stopGenerating(): Promise<void> {
   }
   stopping.value = true;
   try {
-    const result = await agent.stopTurn(sessionId.value);
-    if (result.stopped && turn.status === "running") {
-      turn.status = "stopped";
-      needsReconnect.value = false;
-    }
-    streamDetail.value = result.stopped ? STOPPED_HINT : "这一轮已经跑完了，没有可停的";
+    const result = await agent.stopTurn(sessionId.value, turn.runtimeTurnId ?? turn.id);
+    if (turn.status === "running") streamDetail.value = result.state === "switched"
+      ? "当前轮次已切换，请刷新聊天" : result.stopped ? "已请求停止，等待执行结束" : "这一轮已结束，可重新读取聊天";
     persist();
   } catch (error) {
     reportError(error);

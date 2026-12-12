@@ -27,16 +27,16 @@ class HttpInterfaceCatalogClientTest {
         var verifier = new ServiceVerifier(StaticSecretResolver.of(Map.of("gateway", secret)), new InMemoryNonceStore());
         AtomicInteger calls = new AtomicInteger();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext(EndpointCatalogProtocol.CATALOG_PATH, exchange -> {
+        server.createContext(EndpointCatalogProtocol.SUMMARIES_PATH, exchange -> {
             calls.incrementAndGet();
             Map<String, String> headers = new HashMap<>();
             exchange.getRequestHeaders().forEach((name, values) -> headers.put(name, values.get(0)));
-            boolean valid = verifier.verify(headers, "GET", EndpointCatalogProtocol.CATALOG_PATH, Map.of(), "",
+            boolean valid = verifier.verify(headers, "GET", EndpointCatalogProtocol.SUMMARIES_PATH, Map.of(), "",
                     Instant.now().getEpochSecond()).verified();
             byte[] body = (valid ? "[{\"code\":\"doctor.list\",\"name\":\"医生名单\",\"summary\":\"查询\","
                     + "\"whenToUse\":[],\"whenNotToUse\":[],\"service\":\"interface-doctor\","
                     + "\"httpMethod\":\"POST\",\"httpPath\":\"/doctor/list\",\"write\":false,"
-                    + "\"paramSchema\":{\"type\":\"object\"},\"resultSchema\":{\"type\":\"array\"},\"metadataVersion\":\"" + "a".repeat(64) + "\"}]" : "[]").getBytes(StandardCharsets.UTF_8);
+                    + "\"metadataVersion\":\"" + "a".repeat(64) + "\"}]" : "[]").getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(valid ? 200 : 401, body.length);
             try (var out = exchange.getResponseBody()) { out.write(body); }
         });
@@ -45,18 +45,19 @@ class HttpInterfaceCatalogClientTest {
             var router = new ServiceRouter("http://127.0.0.1:" + server.getAddress().getPort());
             var client = new HttpInterfaceCatalogClient(router, new ServiceCredential("gateway", secret));
             var descriptor = new ApiDescriptor(7, "医生", "interface-doctor", "POST", "/doctor/list",
-                    ApiKind.READ, true, null);
-            assertEquals("doctor.list", client.snapshot(descriptor).get("doctor.list").code());
-            assertEquals(Map.of("type", "array"), client.snapshot(descriptor).get("doctor.list").resultSchema());
-            assertEquals("doctor.list", client.snapshot(descriptor).get("doctor.list").code());
-            assertTrue(!client.snapshot(descriptor).containsKey("doctor.missing"));
-            assertThrows(UnsupportedOperationException.class, () -> client.snapshot(descriptor).clear());
+                    ApiKind.READ, true, "doctor.list");
+            assertEquals("doctor.list", client.summaries(descriptor).get("doctor.list").code());
+            assertTrue(!client.summaries(descriptor).containsKey("doctor.missing"));
+            assertThrows(UnsupportedOperationException.class, () -> client.summaries(descriptor).clear());
             var differentPath = new ApiDescriptor(8, "医生", "interface-doctor", "POST", "/another",
                     ApiKind.READ, true, null);
-            assertEquals("doctor.list", client.snapshot(differentPath).get("doctor.list").code());
+            assertEquals("doctor.list", client.summaries(differentPath).get("doctor.list").code());
+            assertEquals(1, calls.get());
+            // 详情入口不可用时，已缓存的摘要不能代替详情。
+            assertThrows(IllegalStateException.class, () -> client.detail(descriptor));
             assertEquals(1, calls.get());
             var bad = new HttpInterfaceCatalogClient(router, new ServiceCredential("gateway", "wrong"));
-            assertThrows(IllegalStateException.class, () -> bad.snapshot(descriptor));
+            assertThrows(IllegalStateException.class, () -> bad.summaries(descriptor));
             assertTrue(calls.get() >= 2);
         } finally {
             server.stop(0);

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.knowledge.KnowledgeUploadMapper">
+  <insert id="begin">
+    INSERT INTO knowledge_upload_attempt (attempt_id, document_id, library_code, created_by, storage_key)
+    VALUES (#{upload.attemptId}, #{upload.documentId}, #{upload.library}, #{upload.userId}, #{key})
+  </insert>
+  <select id="lockState" resultType="string">
+    SELECT state FROM knowledge_upload_attempt
+      WHERE attempt_id=#{upload.attemptId} AND document_id=#{upload.documentId}
+        AND library_code=#{upload.library} AND created_by=#{upload.userId} AND storage_key=#{key}
+      FOR UPDATE
+  </select>
+  <select id="hasReference" resultType="boolean">
+    SELECT EXISTS(SELECT 1 FROM knowledge_document WHERE storage_key=#{key})
+  </select>
+  <update id="registered">
+    UPDATE knowledge_upload_attempt SET state='registered', updated_at=now()
+      WHERE attempt_id=#{id} AND state='pending'
+  </update>
+  <update id="reject">
+    UPDATE knowledge_upload_attempt SET state='rejected', updated_at=now()
+      WHERE attempt_id=#{id} AND storage_key=#{key} AND state='pending'
+        AND NOT EXISTS(SELECT 1 FROM knowledge_document WHERE storage_key=#{key})
+  </update>
+  <select id="rejectedUploads" resultType="com.djzy.assistant.knowledge.KnowledgeUploadMapper$RejectedUpload">
+    SELECT attempt_id, storage_key FROM knowledge_upload_attempt
+      WHERE state='rejected' AND updated_at &lt;= now()
+      ORDER BY updated_at, attempt_id LIMIT 10
+  </select>
+  <update id="deferCleanup">
+    UPDATE knowledge_upload_attempt SET updated_at=now() + INTERVAL '1 minute'
+      WHERE attempt_id=#{id} AND storage_key=#{key} AND state='rejected' AND updated_at &lt;= now()
+        AND NOT EXISTS(SELECT 1 FROM knowledge_document WHERE storage_key=#{key})
+  </update>
+  <update id="cleaned">
+    UPDATE knowledge_upload_attempt SET state='cleaned', updated_at=now()
+      WHERE attempt_id=#{id} AND state='rejected'
+  </update>
+</mapper>

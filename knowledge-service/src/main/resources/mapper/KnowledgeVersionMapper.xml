@@ -1,15 +1,19 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.djzy.assistant.knowledge.KnowledgeVersionMapper">
-  <select id="lockReady" resultType="string">
-    SELECT CAST(d.document_group_id AS text) FROM knowledge_document d JOIN knowledge_library k ON k.code=d.library_code
-     WHERE d.id=#{id} AND d.library_code=#{library} AND d.version_state='staged' AND d.deletion_state='active'
+  <sql id="versionReady">
+    k.lifecycle='active'
+       AND d.version_state='staged' AND d.deletion_state='active'
        AND d.reprocess_state='idle'
        AND (d.content_format IS NULL OR
          ((d.content_format&lt;&gt;'xmind' OR d.status='parsed')
           AND (NOT k.relation_enabled OR d.relation_status='indexed')
           AND (NOT k.document_enabled OR d.document_index_status='indexed')))
-     FOR UPDATE OF d SKIP LOCKED
+  </sql>
+  <select id="lockReady" resultType="string">
+    SELECT CAST(d.document_group_id AS text) FROM knowledge_document d JOIN knowledge_library k ON k.code=d.library_code
+     WHERE d.id=#{id} AND d.library_code=#{library} AND <include refid="versionReady"/>
+     FOR UPDATE OF d, k SKIP LOCKED
   </select>
   <update id="retireCurrent">
     UPDATE knowledge_document SET version_state='historical',

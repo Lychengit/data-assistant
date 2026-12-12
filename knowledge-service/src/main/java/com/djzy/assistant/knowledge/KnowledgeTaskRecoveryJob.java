@@ -18,15 +18,19 @@ public class KnowledgeTaskRecoveryJob {
     private final LightRagClient relation;
     private final PageIndexClient pageIndex;
     private final ObjectStorage storage;
+    private final KnowledgeDocumentMaintenance maintenance;
+    private final KnowledgeUploadCleanup uploads;
     private final long staleAfterSeconds;
 
     public KnowledgeTaskRecoveryJob(KnowledgeTasks tasks,KnowledgeTaskMapper mapper,LightRagClient relation,
-            PageIndexClient pageIndex,ObjectStorage storage,@Value("${knowledge-service.jobs.stale-after-seconds:120}") long staleAfterSeconds,
+            PageIndexClient pageIndex,ObjectStorage storage,KnowledgeDocumentMaintenance maintenance,KnowledgeUploadCleanup uploads,
+            @Value("${knowledge-service.jobs.stale-after-seconds:120}") long staleAfterSeconds,
             @Value("${knowledge-service.jobs.heartbeat-seconds:15}") long heartbeatSeconds) {
         if(heartbeatSeconds<1 || staleAfterSeconds<heartbeatSeconds*3)
             throw new IllegalArgumentException("任务失联时间须至少为心跳间隔的三倍");
         this.tasks=tasks; this.mapper=mapper; this.relation=relation;
-        this.pageIndex=pageIndex; this.storage=storage; this.staleAfterSeconds=staleAfterSeconds;
+        this.pageIndex=pageIndex; this.storage=storage; this.maintenance=maintenance; this.staleAfterSeconds=staleAfterSeconds;
+        this.uploads=uploads;
     }
 
     @XxlJob("knowledgeTaskRecoveryScan")
@@ -54,12 +58,21 @@ public class KnowledgeTaskRecoveryJob {
                             tasks.retryMissingPageIndex(id, execution);
                     }
                     case KnowledgeTasks.PAGE_DUPLICATE_CLEANUP -> tasks.retryPageCleanup(id,execution);
-                    case KnowledgeTasks.DELETE_DOCUMENT, KnowledgeTasks.REPROCESS_DOCUMENT ->
+                    case KnowledgeTasks.DELETE_DOCUMENT, KnowledgeTasks.REPROCESS_DOCUMENT -> {
+                        if (row.get("cleanup_step") instanceof String step) {
+                            reason = maintenance.reconcileCleanup(id, execution, document, library,
+                                    KnowledgeTasks.DELETE_DOCUMENT.equals(kind), step);
+                        } else {
                             mapper.retryMaintenanceBetweenSteps(id,execution);
+                        }
+                    }
                     case "relation_index" -> {
                         var status=relation.documentStatus(library,document);
                         if(LightRagClient.isProcessed(status))
                             tasks.confirmRelation(id,execution,"indexed");
+                        else if ("found".equals(status.path("status").asText())
+                                && "duplicate".equals(status.path("documentStatus").asText()))
+                            tasks.confirmRelation(id,execution,"duplicate");
                     }
                     default -> throw new IllegalStateException("无法核实的任务类型");
                 }
@@ -69,6 +82,7 @@ public class KnowledgeTaskRecoveryJob {
                 mapper.touchUncertain(id,execution,reason);
             }
         }
+        uploads.cleanRejected();
     }
 
     private String verifyParse(long id,UUID execution,UUID document,String key) {

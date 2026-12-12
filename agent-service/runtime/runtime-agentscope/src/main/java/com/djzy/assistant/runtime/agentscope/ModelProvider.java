@@ -12,6 +12,12 @@ public interface ModelProvider {
 
     Model modelFor(AgentRunRequest request);
 
+    default Prepared prepare(AgentRunRequest request) {
+        return new Prepared(modelKeyFor(request), () -> modelFor(request));
+    }
+
+    record Prepared(String key, java.util.function.Supplier<Model> build) {}
+
     /**
      * 这个请求要用哪个模型——返回一个**能当缓存键用的身份串**（T1-06）。
      *

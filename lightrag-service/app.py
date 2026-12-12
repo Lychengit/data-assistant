@@ -176,6 +176,8 @@ async def graph_evidence(rag, tracking, key, chunk_cache, retrieved):
 async def read_document_status(rag, source):
     record = await rag.doc_status.get_by_id(source)
     if record is None:
+        if await duplicate_record_ids(rag, source, first_only=True):
+            return {"status": "found", "documentStatus": "duplicate"}
         return {"status": "not_found"}
     value = record.get("status")
     value = getattr(value, "value", value)
@@ -184,7 +186,7 @@ async def read_document_status(rag, source):
     return {"status": "found", "documentStatus": value.lower()}
 
 
-async def purge_document_indexes(rag, source, *, allow_changes):
+async def duplicate_record_ids(rag, source, *, first_only=False):
     # The SDK gives duplicate records their own IDs, with the original source as file_path.
     duplicates = []
     page = 1
@@ -193,11 +195,18 @@ async def purge_document_indexes(rag, source, *, allow_changes):
         for entry_id, entry in rows:
             if entry.file_path == source and (entry.metadata or {}).get("is_duplicate"):
                 duplicates.append(entry_id)
+                if first_only:
+                    return duplicates
         if page * 200 >= total:
             break
         if not rows:
             raise RuntimeError("incomplete LightRAG document listing")
         page += 1
+    return duplicates
+
+
+async def purge_document_indexes(rag, source, *, allow_changes):
+    duplicates = await duplicate_record_ids(rag, source)
     if not allow_changes:
         return not duplicates and await rag.doc_status.get_by_id(source) is None
     for entry_id in dict.fromkeys([*duplicates, source]):
@@ -271,6 +280,8 @@ async def index(request: Request):
         source="doc_"+document_id.hex
         async def execute(rag):
             prior=await rag.doc_status.get_by_id(source)
+            if prior is None and await duplicate_record_ids(rag, source, first_only=True):
+                return {"status":"duplicate","source":source}
             if prior:
                 prior_status=str(prior.get("status", "")).lower()
                 if prior_status in ("processed","docstatus.processed"):
@@ -297,6 +308,7 @@ async def index(request: Request):
         log.warning("index request failed: %s", type(e).__name__)
         return JSONResponse({"error":"index_failed"},status_code=500)
 
+@app.post("/internal/cleanup-status")
 @app.post("/internal/delete")
 async def delete_document(request: Request):
     raw = await request.body()
@@ -304,13 +316,16 @@ async def delete_document(request: Request):
     try:
         body = await request.json()
         workspace = workspace_for(body)
-        cfg = parse_payload(body)[1] if "model" in body else None
+        check_only = request.url.path == "/internal/cleanup-status"
+        cfg = parse_payload(body)[1] if not check_only and "model" in body else None
         source = "doc_" + uuid.UUID(str(body.get("documentId", ""))).hex
         async def execute(rag):
             if not await purge_document_indexes(rag, source, allow_changes=cfg is not None):
+                if check_only:
+                    return {"status": "present"}
                 return JSONResponse({"error": "model_required_for_index_cleanup"}, status_code=503)
             return {"status": "deleted"}
-        return await with_workspace_write(workspace, cfg, execute)
+        return await with_workspace_write(workspace, cfg, execute, if_idle=check_only)
     except Exception as e:
         log.warning("delete request failed: %s", type(e).__name__)
         return JSONResponse({"error": "delete_failed"}, status_code=500)

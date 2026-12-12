@@ -15,7 +15,7 @@ import java.util.Map;
  * @param httpMethod HTTP 方法
  * @param httpPath 接口路径
  */
-public record RoleApiGrantView(String roleCode, String endpointCode, String httpMethod, String httpPath) {
+public record RoleApiGrantView(String roleCode, String endpointCode, String httpMethod, String httpPath, boolean endpointEnabled) {
 
     /** 一行式标识（审计与展示都用它，而不是一个看不懂的 id）。 */
     public String display() {

@@ -17,6 +17,7 @@ public final class SkillAttachmentReader {
     private final ObjectMapper mapper = new ObjectMapper();
 
     public record Attachment(long revision, String filename, byte[] bytes) {}
+    public static final class RevisionChanged extends RuntimeException {}
 
     public SkillAttachmentReader(GatewayClient gateway, ObjectStorage storage) {
         this.gateway = gateway;
@@ -25,6 +26,10 @@ public final class SkillAttachmentReader {
 
     // 使用调用者凭据向网关换取受授权的附件定位，再到统一对象存储读取内容。
     public Attachment read(String token, String code) {
+        return read(token, code, null);
+    }
+
+    public Attachment read(String token, String code, Long expectedRevision) {
         if (token == null || token.isBlank() || code == null || !code.matches("skill_[a-f0-9]{32}"))
             throw ApiException.notFound();
         try {
@@ -38,6 +43,8 @@ public final class SkillAttachmentReader {
                     || !body.path("revision").canConvertToLong() || body.path("revision").asLong() < 1
                     || !body.path("name").isTextual() || !body.path("objectKey").isTextual())
                 throw ApiException.unavailable();
+            long revision = body.path("revision").asLong();
+            if (expectedRevision != null && revision != expectedRevision) throw new RevisionChanged();
             String name = body.path("name").asText();
             String key = body.path("objectKey").asText();
             if (name.isBlank() || name.length() > 255 || name.contains("/") || name.contains("\\")
@@ -47,7 +54,7 @@ public final class SkillAttachmentReader {
             try (InputStream stream = storage.openStream(key).orElseThrow(ApiException::unavailable)) {
                 byte[] bytes = stream.readNBytes(MAX_BYTES + 1);
                 if (bytes.length == 0 || bytes.length > MAX_BYTES) throw ApiException.unavailable();
-                return new Attachment(body.path("revision").asLong(), name, bytes);
+                return new Attachment(revision, name, bytes);
             }
         } catch (GatewayClient.GatewayUnavailableException | ObjectStorage.UnavailableException | IOException e) {
             throw ApiException.unavailable();

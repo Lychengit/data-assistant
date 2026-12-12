@@ -14,6 +14,10 @@ public interface MetricAdminRepository {
 
     void upsert(MetricDefinitionView metric);
 
+    void insert(MetricDefinitionView metric);
+
+    boolean update(MetricDefinitionView metric, java.time.Instant expected);
+
     boolean setEnabled(String metricKey, boolean enabled);
 
     boolean delete(String metricKey);

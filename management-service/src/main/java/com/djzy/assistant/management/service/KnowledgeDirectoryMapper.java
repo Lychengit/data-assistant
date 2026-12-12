@@ -14,7 +14,8 @@ public interface KnowledgeDirectoryMapper {
     int remove(@Param("library") String library, @Param("id") UUID id, @Param("revision") long revision);
     int restore(@Param("library") String library, @Param("id") UUID id, @Param("revision") long revision);
     int insert(@Param("id") UUID id,@Param("library") String library,@Param("name") String name,@Param("root") String root,@Param("enabled") boolean enabled,@Param("user") String user);
-    int update(@Param("id") UUID id,@Param("library") String library,@Param("name") String name,@Param("root") String root,@Param("enabled") boolean enabled);
+    int update(@Param("id") UUID id,@Param("library") String library,@Param("name") String name,@Param("root") String root,
+            @Param("enabled") boolean enabled,@Param("revision") long revision);
     List<Map<String,Object>> list(@Param("library") String library, @Param("includeRemoved") boolean includeRemoved);
     int currentRevision(@Param("library") String library,@Param("id") UUID id,@Param("revision") long revision);
     List<Map<String,Object>> imported(@Param("library") String library,@Param("id") UUID id,@Param("revision") long revision);

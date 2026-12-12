@@ -36,12 +36,12 @@ class EndpointCatalogSecurityTest {
     @TestConfiguration
     static class CatalogFake {
         @Bean @Primary InterfaceCatalogClient fakeCatalog() {
-            return ignored -> Map.of("doctor.performance", new InterfaceMetadata("doctor.performance", "医生绩效", "查询绩效",
+            return GatewayTestSupport.catalogFrom(ignored -> Map.of("doctor.performance", new InterfaceMetadata("doctor.performance", "医生绩效", "查询绩效",
                     List.of("查询绩效"), List.of(), GatewayTestSupport.SERVICE, "POST",
                     "/doctor/performance-v2", false, Map.of("type", "object"), "a".repeat(64)),
                     "report.export", new InterfaceMetadata("report.export", "导出报表", "导出",
                             List.of(), List.of(), GatewayTestSupport.SERVICE, "POST",
-                            GatewayTestSupport.PATH_EXPORT, true, Map.of("type", "object"), "b".repeat(64)));
+                            GatewayTestSupport.PATH_EXPORT, true, Map.of("type", "object"), "b".repeat(64))));
         }
     }
 
@@ -70,6 +70,12 @@ class EndpointCatalogSecurityTest {
         var allowed = GatewayTestSupport.signedPost(base, path, body, GatewayTestSupport.jwtFor(GatewayTestSupport.ALICE));
         assertEquals(200, allowed.status());
         assertTrue(allowed.body().contains("paramSchema"));
+        var badOption = GatewayTestSupport.signedPost(base, path,
+                "{\"endpointCode\":\"doctor.performance\",\"options\":{\"field\":\"unexpected\"}}",
+                GatewayTestSupport.jwtFor(GatewayTestSupport.ALICE));
+        assertEquals(200, badOption.status());
+        assertTrue(badOption.body().contains("paramSchema"));
+        assertTrue(badOption.body().contains("optionsError"));
         var denied = GatewayTestSupport.signedPost(base, path, body, GatewayTestSupport.jwtFor(GatewayTestSupport.BOB));
         assertEquals(404, denied.status());
     }

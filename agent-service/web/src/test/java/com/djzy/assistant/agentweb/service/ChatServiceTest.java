@@ -80,6 +80,7 @@ class ChatServiceTest {
         // 会话状态用框架自带的**内存**实现：这个用例关心的是接入层的券 / 回放 / 归属 / 并发语义，
         // 真库语义（CAS、方言、行锁）由 JdbcAgentStateStoreTest 覆盖，两边各管一段。
         stateStore = new InMemoryAgentStateStore();
+        liveTurns = new PlatformLiveTurnStore(stateStore);
         registry = new ChatSessionRegistry(256, 64);
         catalog = new SessionCatalog(stateStore, new PlatformSessionStore(stateStore), liveTurns);
         tickets = new EntryTicketService(new InMemoryEntryTicketStore(), Duration.ofSeconds(60));
@@ -242,7 +243,7 @@ class ChatServiceTest {
         Map<String, Object> stoppedAgain = service.stop(ALICE, sessionId);
 
         assertThat(stopped).containsEntry("stopped", true);
-        assertThat(stoppedAgain).containsEntry("stopped", true);
+        assertThat(stoppedAgain).containsEntry("stopped", false).containsEntry("state", "ended");
         assertThat(runtime.cancelReasons()).containsExactly("user_stop");
         List<StreamRecord> records = recordsOf(service, sessionId);
         // 已经产出的内容（用户的提问）原样保留：停止不是删除
@@ -416,7 +417,7 @@ class ChatServiceTest {
             new InMemorySessionTurnGate(java.time.Duration.ofMinutes(15));
 
     /** 「当前这一轮」的开始标记：挂在同一个内存状态库上，跟生产一样同表不同键。 */
-    private final PlatformLiveTurnStore liveTurns = new PlatformLiveTurnStore(stateStore);
+    private PlatformLiveTurnStore liveTurns;
 
     private ChatService service(AgentRuntimePort runtime, int turnsPerMinute) {
         return service(runtime, turnsPerMinute, ToolPlane.empty());

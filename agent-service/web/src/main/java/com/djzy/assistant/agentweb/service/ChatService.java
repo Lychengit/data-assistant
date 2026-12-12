@@ -164,9 +164,20 @@ public final class ChatService {
     public List<SessionTranscript.TurnSlice> history(String userId, String sessionId) {
         requireSession(userId, sessionId);
         // 状态库里还留着开始标记 → 有一轮开了头（跑完的轮次会把标记删掉）。
-        PlatformLiveTurnState live = catalog.liveTurn(userId, sessionId).orElse(null);
+        PlatformLiveTurnState live = catalog.liveTurnStrict(userId, sessionId).orElse(null);
         SessionTranscript.Trailing trailing = trailingOf(userId, sessionId, live);
         var turns = catalog.history(userId, sessionId, live, trailing);
+        if (trailing == SessionTranscript.Trailing.INTERRUPTED
+                && (scheduledTasks == null || scheduledTasks.pending(userId, sessionId) == null)) {
+            var snapshot = turnStore.load(userId, sessionId).orElse(null);
+            if (snapshot != null && !Boolean.TRUE.equals(snapshot.payload().get("confirmationClaimed"))
+                    && (snapshot.payload().get("platformTurnId") instanceof String ownerTurn
+                        ? ownerTurn.equals(live.getTurnId()) : snapshot.createdAtEpochMs() >= live.getStartedAtMs())
+                    && snapshot.payload().get("confirmPrompt") instanceof Map<?, ?> prompt
+                    && prompt.get("id") instanceof String id && !id.isBlank()) {
+                turns = SessionTranscript.restoreConfirmation(turns, live, id, java.util.Objects.toString(prompt.get("summary"), ""));
+            }
+        }
         return scheduledTasks == null ? turns : ScheduledChatHistory.project(turns, live, scheduledTasks.chat(userId, sessionId));
     }
 
@@ -372,17 +383,19 @@ public final class ChatService {
      * @throws ApiException 404 会话不存在或不属于该用户（不泄漏存在性）
      */
     public EntryTicketService.IssuedTicket resumeTicket(String userId, String sessionId) {
+        return resumeTicket(userId, sessionId, null);
+    }
+
+    public EntryTicketService.IssuedTicket resumeTicket(String userId, String sessionId, String expectedTurn) {
         ChatSession session = requireSession(userId, sessionId);
-        String turnId = session.currentTurnId();
-        if (turnId == null) {
-            // 本实例没在跑这一轮（请求落到了别的实例）：状态库里的开始标记记着轮次号，
-            // 带上它，接流那头才知道用户想接着看的是**哪一轮**——跨实例等待要靠它去认（T1-09）。
-            // 哪台实例都没在跑（标记也没有）时留空串：券合法，但没什么可续看的。
-            turnId = catalog.liveTurn(userId, sessionId)
-                    .map(PlatformLiveTurnState::getTurnId)
-                    .orElse("");
+        String current = catalog.liveTurnStrict(userId, sessionId).map(PlatformLiveTurnState::getTurnId)
+                .orElse(session.currentTurnId() == null ? "" : session.currentTurnId());
+        if (expectedTurn != null) {
+            if (!expectedTurn.equals(current) && !session.knowsTurn(expectedTurn))
+                throw ApiException.conflict("原轮次已结束或切换，请刷新聊天");
+            current = expectedTurn;
         }
-        return tickets.issue(userId, sessionId, turnId);
+        return tickets.issue(userId, sessionId, current);
     }
 
     /**
@@ -465,18 +478,18 @@ public final class ChatService {
      * @throws ApiException 404 会话不存在或不属于该用户（不泄露存在性，§11.3）
      */
     public Map<String, Object> stop(String userId, String sessionId) {
+        return stop(userId, sessionId, null);
+    }
+
+    public Map<String, Object> stop(String userId, String sessionId, String expectedTurn) {
         ChatSession session = requireSession(userId, sessionId);
-        String turnId = session.currentTurnId();
-        if (turnId == null) {
-            // 本实例没跑过这一轮：它可能跑在**别的实例**上。状态库里的开始标记记着轮次号，
-            // 拿它去写停止信号，那台机器就能看到（这正是「停止要跨实例」的意义）。
-            turnId = catalog.liveTurn(userId, sessionId)
-                    .map(PlatformLiveTurnState::getTurnId)
-                    .orElse(null);
+        String turnId = catalog.liveTurnStrict(userId, sessionId).map(PlatformLiveTurnState::getTurnId)
+                .orElseGet(() -> session.running() ? session.currentTurnId() : null);
+        if (turnId == null || !turnGate.isRunning(TurnGateKeys.of(userId, sessionId)) && !session.running()) {
+            return Map.of("sessionId", sessionId, "turnId", "", "stopped", false, "state", "ended");
         }
-        if (turnId == null) {
-            // 这个会话还没跑过任何一轮：没什么可停的，但也不算错（幂等）
-            return Map.of("sessionId", sessionId, "turnId", "", "stopped", false);
+        if (expectedTurn != null && !expectedTurn.equals(turnId)) {
+            return Map.of("sessionId", sessionId, "turnId", turnId, "stopped", false, "state", "switched");
         }
         stopSignals.request(sessionId, turnId);
         // 再推一条：让持有这一轮的那台机器**现在**就取消，而不是等它下一个流事件（H-09）。
@@ -484,7 +497,7 @@ public final class ChatService {
         // 两条路互不依赖，命中同一轮也只取消一次（见 onPushedStop 的三问）。
         stopChannel.publish(userId, sessionId, turnId);
         cancelLocally(session, turnId, "user_stop");
-        return Map.of("sessionId", sessionId, "turnId", turnId, "stopped", true);
+        return Map.of("sessionId", sessionId, "turnId", turnId, "stopped", true, "state", "requested");
     }
 
     /**
@@ -579,6 +592,7 @@ public final class ChatService {
         boolean readingCatalog = false;
         AgentSession startedSession = null;
         Flux<AgentEvent> events;
+        ReplyPublication replyPublication;
         try {
             if (scheduled != null && scheduled.decision == null && turnStore.load(userId, session.sessionId()).isPresent()) {
                 postponeScheduled(scheduled);
@@ -591,16 +605,18 @@ public final class ChatService {
                 scheduledTurns.put(turnId, scheduled);
             }
             // 开始标记供中断后恢复历史。续跑沿用原提问，只在首发时记录用户消息。
-            markTurnStarted(session, turnId, questionTextFor(session, userId, text, continuation));
+            var started = markTurnStarted(session, turnId, text, continuation, scheduled != null);
+            replyPublication = new ReplyPublication(started.getMessageTurnId());
             String traceId = UUID.randomUUID().toString();
             if (!continuation) {
-                record(session, AgentEvent.builder(AgentEventType.USER_MESSAGE)
+                var message = AgentEvent.builder(AgentEventType.USER_MESSAGE)
                         .session(session.sessionId())
                         .turn(turnId)
                         .trace(traceId)
-                        .put("text", text)
-                        .build());
-                recordQuestionForList(session, userId, text);
+                        .put("text", text);
+                if (started.getQuestionAtMs() != null) message.put("questionAtMs", started.getQuestionAtMs());
+                record(session, message.build());
+                recordQuestionForList(session, userId, text, started.getStartedAtMs());
             }
             // 运行时和本轮提示共用同一份能力目录。
             // 能力目录读取失败也进入本轮清理流程，释放启动前拿到的会话占用。
@@ -611,6 +627,10 @@ public final class ChatService {
             // 把当前轮次的授权快照贴在提问旁；历史轮次里的能力清单可能过期。
             attributes.put(AgentTurn.ATTR_CONTEXT_REMINDER, SystemPromptComposer.turnReminder(tools));
             if (scheduled != null) attributes.put(AgentTurn.ATTR_SCHEDULED_RUN, scheduled.claim.run().id());
+            if (!continuation && started.getQuestionAtMs() != null) {
+                attributes.put(AgentTurn.ATTR_QUESTION_AT, started.getQuestionAtMs());
+                attributes.put(AgentTurn.ATTR_MESSAGE_TURN, started.getMessageTurnId());
+            }
             AgentTurn turn = new AgentTurn(
                     turnId,
                     traceId,
@@ -672,7 +692,7 @@ public final class ChatService {
         // ThreadLocal。所以在**还在请求线程上**的时候先把身份包一层，回调里才拿得到正确的用户（§20.1.6-5）。
         events.subscribe(
                 UserContextHolder.propagateConsumer(
-                        event -> onEvent(session, turnId, event, turnEnded, text, scheduled)),
+                        event -> onEvent(session, turnId, event, turnEnded, text, scheduled, replyPublication)),
                 UserContextHolder.propagateConsumer(error -> {
                     log.error("轮次异常：sessionId={} turnId={}", session.sessionId(), turnId, error);
                     // 运行时会把两类**照做就能好**的失败翻译成自己的异常类型：配置缺失（去管理端配模型）、
@@ -791,9 +811,9 @@ public final class ChatService {
      * 同一个会话同时只有一轮在跑——所以这里不会有两台实例同时改同一份档案。这也是它敢用
      * 「读出来改一改再写回去」这种简单写法的底气。
      */
-    private void recordQuestionForList(ChatSession session, String userId, String text) {
+    private void recordQuestionForList(ChatSession session, String userId, String text, long atMs) {
         try {
-            catalog.recordQuestion(userId, session.sessionId(), text, System.currentTimeMillis());
+            catalog.recordQuestion(userId, session.sessionId(), text, atMs);
         } catch (RuntimeException e) {
             log.warn("记录会话列表用的提问索引失败（不影响本轮对话）：sessionId={}", session.sessionId(), e);
         }
@@ -853,17 +873,53 @@ public final class ChatService {
 
     /** 日志先行（§19.6）：中性事件先落 append-only 日志（审计的唯一事实源），再投影成 SSE。 */
     private void record(ChatSession session, AgentEvent event) {
+        record(session, event, null);
+    }
+
+    private void record(ChatSession session, AgentEvent event, ReplyPublication replyPublication) {
         try {
             events.publish(event);
         } catch (RuntimeException e) {
             log.error("会话日志写入失败（§19.6 必须告警）：sessionId={}", session.sessionId(), e);
             throw e;
         }
-        projector.project(event).ifPresent(sse -> emit(session, event.turnId(), sse));
+        projector.project(event).ifPresent(sse -> emit(session, event.turnId(),
+                replyPublication == null ? sse : replyPublication.stampFirstBody(session, sse)));
+    }
+
+    private final class ReplyPublication {
+        private final String messageTurnId;
+        private boolean recorded;
+
+        ReplyPublication(String messageTurnId) {
+            this.messageTurnId = messageTurnId;
+        }
+
+        SseEvent stampFirstBody(ChatSession session, SseEvent event) {
+            if (messageTurnId == null || recorded) return event;
+            Object body = switch (event.type()) {
+                case TOKEN -> event.payload().get("delta");
+                case FINAL -> event.payload().get("answer");
+                default -> null;
+            };
+            if (!(body instanceof String text) || text.isBlank()) return event;
+            recorded = true;
+            try {
+                // 先登记时刻再推送。实时、回放和确认续跑都使用这一值。
+                long at = catalog.recordFirstReply(session.userId(), session.sessionId(),
+                        messageTurnId, System.currentTimeMillis());
+                Map<String, Object> stamped = new LinkedHashMap<>(event.payload());
+                stamped.put("replyAtMs", at);
+                return SseEvent.of(event.type(), stamped);
+            } catch (RuntimeException e) {
+                log.warn("记录回复时间失败 sessionId={} turnId={}", session.sessionId(), messageTurnId, e);
+                return event;
+            }
+        }
     }
 
     private void onEvent(ChatSession session, String turnId, AgentEvent event, AtomicBoolean turnEnded, String userText,
-                         ScheduledTurn scheduled) {
+                         ScheduledTurn scheduled, ReplyPublication replyPublication) {
         // 停止信号要在这里看一眼：停止请求可能落在别的实例上，只有共享信号能传过来。
         // 代价是每个流事件一次很轻的读取，换来的是「无论请求落到哪台机器都停得掉」。
         if (stopSignals.isRequested(session.sessionId(), turnId)) {
@@ -872,7 +928,7 @@ public final class ChatService {
             // 这一轮已经收尾，后面再来的事件一律丢掉：说了停就不该继续产出内容
             return;
         }
-        record(session, withUserText(event, userText));
+        record(session, withUserText(event, userText), replyPublication);
         if (scheduled != null) {
             switch (event.type()) {
                 case AWAITING_CONFIRM -> {
@@ -961,7 +1017,10 @@ public final class ChatService {
         }
         try {
             Snapshot snapshot = runtimes.active().snapshot(runtimeSession);
-            turnStore.save(session.userId(), session.sessionId(), snapshot);
+            var payload = new java.util.LinkedHashMap<>(snapshot.payload());
+            payload.put("platformTurnId", session.currentTurnId());
+            turnStore.save(session.userId(), session.sessionId(), new Snapshot(snapshot.runtimeId(), snapshot.runtimeVersion(),
+                    snapshot.sessionId(), snapshot.createdAtEpochMs(), payload));
             return true;
         } catch (RuntimeException e) {
             log.error("挂起快照落库失败（重启 / 换 pod 后将无法续跑）：sessionId={}", session.sessionId(), e);
@@ -985,7 +1044,7 @@ public final class ChatService {
      * {@code done}（§19.4 停止必须幂等）。
      */
     private void finish(ChatSession session, String turnId, AtomicBoolean turnEnded) {
-        if (!session.endTurnIfRunning()) {
+        if (!session.endTurnIfRunning(turnId)) {
             return;
         }
         releaseRuntime(session);
@@ -1043,35 +1102,27 @@ public final class ChatService {
      * <p>失败**不让这一轮起不来**：标记是「事后解释用」的，代价是「这一轮如果真挂了，历史里少一条解释」，
      * 而把用户挡在门外是更大的损失。所以只记一条 warn。
      */
-    private void markTurnStarted(ChatSession session, String turnId, String questionText) {
+    private PlatformLiveTurnState markTurnStarted(ChatSession session, String turnId, String text,
+                                                  boolean continuation, boolean scheduled) {
+        long now = System.currentTimeMillis();
+        var started = new PlatformLiveTurnState(turnId, instanceId, text, now);
+        if (continuation) {
+            // 确认会换执行编号，但它还是原来的提问。
+            catalog.liveTurn(session.userId(), session.sessionId()).ifPresent(previous -> {
+                started.setText(previous.getText());
+                started.setMessageTurnId(previous.getMessageTurnId());
+                started.setQuestionAtMs(previous.getQuestionAtMs());
+            });
+        } else if (!scheduled) {
+            started.setMessageTurnId(turnId);
+            started.setQuestionAtMs(now);
+        }
         try {
-            liveTurns.start(
-                    session.userId(),
-                    session.sessionId(),
-                    new PlatformLiveTurnState(turnId, instanceId, questionText, System.currentTimeMillis()));
+            liveTurns.start(session.userId(), session.sessionId(), started);
         } catch (RuntimeException e) {
             log.warn("写轮次开始标记失败（实例挂了时历史里会少一条中断提示）：sessionId={}", session.sessionId(), e);
         }
-    }
-
-    /**
-     * 这一轮要记进标记的「用户问了什么」。
-     *
-     * <p>续跑（HITL 确认）那一轮没有新提问，就把**上一轮留下来**的原文接着用——
-     * 挂起时我们刻意没删开始标记，正是为了这个：万一续跑也挂了，用户还能看到自己当初问的是什么。
-     */
-    private String questionTextFor(ChatSession session, String userId, String text, boolean continuation) {
-        if (!continuation) {
-            return text;
-        }
-        try {
-            return liveTurns.load(userId, session.sessionId())
-                    .map(PlatformLiveTurnState::getText)
-                    .orElse("");
-        } catch (RuntimeException e) {
-            log.warn("读上一轮提问失败（续跑的中断提示会少一句原话）：sessionId={}", session.sessionId(), e);
-            return "";
-        }
+        return started;
     }
 
     /**
@@ -1186,7 +1237,7 @@ public final class ChatService {
     private void cancelLocally(ChatSession session, String turnId, String reason) {
         // 先占坑再动手：把 running 从 true 改成 false 的那一次调用，才是真正负责收尾的那一次。
         // 竞态（用户重复点停止 / 停止与跑完撞在一起）全靠这一句裁决，重复调用在这里直接返回。
-        if (!session.endTurnIfRunning()) {
+        if (!session.endTurnIfRunning(turnId)) {
             return;
         }
         ScheduledTurn scheduled = scheduledTurns.get(turnId);

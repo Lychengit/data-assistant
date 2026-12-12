@@ -10,7 +10,6 @@ import com.djzy.assistant.spi.RuntimeMisconfiguredException;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.model.ModelCreationContext;
 import io.agentscope.core.model.ModelRegistry;
-import java.net.URI;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -53,15 +52,9 @@ public final class ConfiguredModelProvider implements ModelProvider {
     }
 
     public Model previewUnsavedModel(String adapter, String baseUrl, String model, String key) {
-        if (LlmAdapter.byId(adapter).isEmpty() || model == null || model.isBlank() || model.length() > 160
-                || model.contains(":") || key == null || key.isBlank() || key.length() > 4096
-                || baseUrl == null || baseUrl.length() > 512) throw new IllegalArgumentException("模型配置无效");
-        URI url = URI.create(baseUrl.strip());
-        if (!("http".equalsIgnoreCase(url.getScheme()) || "https".equalsIgnoreCase(url.getScheme()))
-                || url.getHost() == null || url.getUserInfo() != null || url.getFragment() != null || url.getQuery() != null)
-            throw new IllegalArgumentException("模型地址无效");
-        // 测试临时地址只使用本次输入的凭据，避免把库存密钥发往新地址。
-        return build(new LlmProviderConfig("preview", adapter, url.toString(), model.strip(), key.strip(), null, false), false, false);
+        if (key == null) throw new IllegalArgumentException("请填写临时连接的 API Key");
+        var config = new LlmProviderConfig("preview", adapter, baseUrl, model, key, null, false).normalizedConnection();
+        return build(config, false, false);
     }
 
     private Model build(LlmProviderConfig config, boolean streaming, boolean thinking) {
@@ -89,8 +82,19 @@ public final class ConfiguredModelProvider implements ModelProvider {
     @Override
     public String modelKeyFor(AgentRunRequest request) {
         LlmProviderConfig config = store.findEnabled().orElseThrow(NoModelConfiguredException::new);
+        return key(config, wantsReasoning(request));
+    }
+
+    @Override
+    public Prepared prepare(AgentRunRequest request) {
+        LlmProviderConfig config = store.findEnabled().orElseThrow(NoModelConfiguredException::new);
+        boolean thinking = wantsReasoning(request);
+        return new Prepared(key(config, thinking), () -> build(config, true, thinking));
+    }
+
+    private static String key(LlmProviderConfig config, boolean thinking) {
         return config.providerId() + '/' + config.adapter() + '/' + config.model() + "/thinking="
-                + wantsReasoning(request);
+                + thinking + "/revision=" + config.updatedAt();
     }
 
     /** 逐轮取请求属性，缺省回退到平台级设置（个人设置项落地前，先由全局配置兜着）。 */

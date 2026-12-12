@@ -591,6 +591,30 @@ tasks:
     status: "已完成"
     notes: "已保存和当前输入均可测试模型，支持可追踪失败编号和常见错误反馈。口径使用说明、审计对照、已查询记录分页和常用反馈已接通。"
 
+  - id: "T1-50"
+    phase: "P1"
+    title: "补全接口详情、指标字典和面向模型的工具契约"
+    status: "已完成"
+    notes: "2026-12-12 按已确认的业务口径结项。真实模型在合成场景通过指标智能填写、接口和指标选择、固定查询、知识检索与原文溯源。医生指标沿用原值和无域规则。接口契约统一使用精简目录与按编码详情。见 doc/refactor/2026-12-12-implementation.md。"
+
+  - id: "T1-51"
+    phase: "P1"
+    title: "统一跨模块业务状态、回执、审计和部署语义"
+    status: "已完成"
+    notes: "2026-12-12 以本机隔离迁移演练结项。业务 PostgreSQL 恢复并升至 V48，原文、两套知识索引、业务计划和 XXL-JOB 配置均完成恢复核验。正式切换采用维护窗口内整套替换。各编号见 doc/refactor/2026-12-12-implementation.md。"
+
+  - id: "T1-52"
+    phase: "P1"
+    title: "一次调用读取接口详情和动态选项"
+    status: "已完成"
+    notes: "2026-12-12 保留显式字段。真实模型使用一次 interface_details 和一次 call_interface 查到合成医生绩效，月份和指标编码正确。实际网关还核对了空候选、分页和撤权。见 doc/refactor/agent-interface-contract-audit.md。"
+
+  - id: "T1-53"
+    phase: "P1"
+    title: "聊天消息时间"
+    status: "已完成"
+    notes: "2026-12-12 验证了悬停、键盘聚焦、模拟触屏、刷新重连及跨节点确认续跑。实际 XXL-JOB 执行器补发的定时消息同时显示计划和发布时间。V49 已在隔离环境验证，细节见 doc/refactor/TASKS.md。"
+
 backlog:
   - id: "H-01"
     title: "跨副本实时的续看本轮：平台实现框架 MessageBus 接口（RedisMessageBus 默认 / InMemoryMessageBus），LiveTurnChannel 收口读写"

@@ -12,4 +12,6 @@ public @interface AgentField {
     String description();
     String example() default "";
     String source() default "";
+    /** 字段值来自此业务接口自身提供的动态选项。 */
+    boolean options() default false;
 }

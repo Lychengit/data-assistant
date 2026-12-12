@@ -75,7 +75,7 @@ class LargeResultCrossProcessTest {
         String cp = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
         Path log = temp.resolve(mode + ".log");
         Process p = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "-cp", cp, LargeResultCrossProcessTest.class.getName(), mode, user, handoff.toString(), temp.toString(),
+                "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-cp", cp, LargeResultCrossProcessTest.class.getName(), mode, user, handoff.toString(), temp.toString(),
                 Boolean.toString(sandboxEnabled))
                 .redirectErrorStream(true).redirectOutput(log.toFile()).start();
         if (!p.waitFor(90, TimeUnit.SECONDS)) { p.destroyForcibly(); fail("子进程超时：" + mode); }
@@ -95,7 +95,7 @@ class LargeResultCrossProcessTest {
         if (mode.equals("write")) {
             var reader = mock(SkillAttachmentReader.class);
             when(reader.read("token", "long_skill")).thenReturn(new SkillAttachmentReader.Attachment(1, "long.py",
-                    "print('FIRST_LINE')\nprint('x' * 81000)\nprint('LAST_LINE')\n".getBytes(StandardCharsets.UTF_8)));
+                    "print('FIRST_LINE')\nprint('x' * 81000 + '😀終')\nprint('LAST_LINE')\n".getBytes(StandardCharsets.UTF_8)));
             var runner = new SkillScriptRunner(reader, IMAGE);
             var model = new ScenarioModel(null);
             var runtime = new AgentscopeRuntimeAdapter(request -> model, state, workspace, shared, sandbox);
@@ -121,11 +121,15 @@ class LargeResultCrossProcessTest {
             var runtime = new AgentscopeRuntimeAdapter(request -> model, state, workspace, shared, sandbox);
             runtime.stream(runtime.start(request(user, "read", ToolCatalog.empty(), invocation -> Flux.empty())), turn()).blockLast();
             if (model.readOutput == null || !model.readOutput.contains("FIRST_LINE")) throw new IllegalStateException("同用户未读到原文: " + model.readOutput);
+            // 框架把返回的字符串序列化为 JSON，给模型的文本里换行表现为转义序列。
+            if (!model.readOutput.contains("next_char_offset=81001\\n😀") || model.readOutput.contains("終"))
+                throw new IllegalStateException("同用户未读到单行分段: " + model.readOutput);
             var otherModel = new ScenarioModel(path);
             var other = new AgentscopeRuntimeAdapter(request -> otherModel, state, workspace, shared, sandbox);
             other.stream(other.start(request(user + "-other", "read", ToolCatalog.empty(), invocation -> Flux.empty())), turn()).blockLast();
             if (otherModel.readOutput == null || !otherModel.readOutput.contains("Error:")
-                    || otherModel.readOutput.contains("FIRST_LINE")) throw new IllegalStateException("其他用户读取结果异常");
+                    || otherModel.readOutput.contains("FIRST_LINE") || otherModel.readOutput.contains("😀"))
+                throw new IllegalStateException("其他用户读取结果异常");
         }
     }
 
@@ -137,7 +141,7 @@ class LargeResultCrossProcessTest {
     private static DriverManagerDataSource dataSource() {
         return new DriverManagerDataSource(System.getenv("DA_TEST_PG_URL"), System.getenv("DA_TEST_PG_USER"), System.getenv("DA_TEST_PG_PASSWORD"));
     }
-    private static String readLog(Path file) { try { return Files.readString(file); } catch (Exception e) { return e.toString(); } }
+    private static String readLog(Path file) { try { return new String(Files.readAllBytes(file), StandardCharsets.UTF_8); } catch (Exception e) { return e.toString(); } }
 
     private static final class ScenarioModel implements Model {
         final String readPath;
@@ -151,6 +155,11 @@ class LargeResultCrossProcessTest {
             if (count == 1) {
                 String json = "{\"path\":\"" + readPath + "\",\"offset\":0,\"limit\":1}";
                 return reply(new ToolUseBlock("read", "read_file", Map.of("path", readPath, "offset", 0, "limit", 1), json, null));
+            }
+            if (count == 2 && readPath != null) {
+                var input = Map.<String, Object>of("path", readPath, "offset", 1, "char_offset", 81000, "char_limit", 1);
+                String json = "{\"path\":\"" + readPath + "\",\"offset\":1,\"char_offset\":81000,\"char_limit\":1}";
+                return reply(new ToolUseBlock("read-chunk", "read_file", input, json, null));
             }
             StringBuilder all = new StringBuilder();
             for (Msg message : messages) for (ToolResultBlock block : message.getContentBlocks(ToolResultBlock.class))

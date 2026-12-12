@@ -11,15 +11,26 @@ import java.util.Optional;
  */
 public interface RefreshTokenStore {
 
-    void save(String tokenHash, String userId, Instant expiresAt);
+    record Rotation(String userId, String familyHash) {}
+
+    default void save(String tokenHash, String userId, Instant expiresAt) {
+        save(tokenHash, userId, expiresAt, tokenHash);
+    }
+
+    void save(String tokenHash, String userId, Instant expiresAt, String familyHash);
 
     /**
      * 一次性消费：有效则**同时作废**并返回 userId（轮换，防重放）。
      *
      * @return 有效且本次消费成功的用户 id；不存在 / 已作废 / 已过期 → empty（按 401 处理）
      */
-    Optional<String> consume(String tokenHash, Instant now);
+    default Optional<String> consume(String tokenHash, Instant now) {
+        return consumeForRotation(tokenHash, now).map(Rotation::userId);
+    }
 
-    /** 登出：作废该刷新令牌（幂等；不存在也返回正常）。 */
+    /** 调用方在同一事务内消费旧凭据并保存新凭据。 */
+    Optional<Rotation> consumeForRotation(String tokenHash, Instant now);
+
+    /** 登出事务作废同一次登录的全部刷新凭据。 */
     void revoke(String tokenHash, Instant now);
 }

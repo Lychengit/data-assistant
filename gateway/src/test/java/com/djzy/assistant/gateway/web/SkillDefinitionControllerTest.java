@@ -26,6 +26,7 @@ class SkillDefinitionControllerTest {
         jdbc.update("INSERT INTO sys_skill VALUES (?, 'active')", code);
         jdbc.update("INSERT INTO skill_definition_published VALUES (?,1,'旧技能','旧说明','旧内容','[]','[]','[]','old.py','old-key')", code);
         jdbc.update("INSERT INTO skill_definition_published VALUES (?,2,'新技能','说明','完整步骤','[\"绩效\"]','[]','[\"问题示例\"]','new.py','new-key')", code);
+        jdbc.execute("ALTER TABLE skill_definition_published ADD COLUMN script_contract CLOB");
         AuthorizationService auth = mock(AuthorizationService.class);
         when(auth.viewableSkills("alice")).thenReturn(Set.of(code));
         when(auth.viewableSkills("bob")).thenReturn(Set.of());
@@ -50,7 +51,7 @@ class SkillDefinitionControllerTest {
         assertEquals(404, controller.resolve(UserContext.of("alice"), request).getStatusCode().value());
         assertEquals(404, controller.resolveAttachment(UserContext.of("alice"), request).getStatusCode().value());
         when(auth.viewableSkills("alice")).thenReturn(Set.of(code));
-        jdbc.update("INSERT INTO skill_definition_published VALUES (?,3,'无附件','说明','步骤','[]','[]','[]',NULL,NULL)", code);
+        jdbc.update("INSERT INTO skill_definition_published VALUES (?,3,'无附件','说明','步骤','[]','[]','[]',NULL,NULL,NULL)", code);
         assertEquals(404, controller.resolveAttachment(UserContext.of("alice"), request).getStatusCode().value());
         jdbc.update("UPDATE sys_skill SET status='disabled' WHERE skill_code=?", code);
         assertEquals(404, controller.resolve(UserContext.of("alice"), request).getStatusCode().value());

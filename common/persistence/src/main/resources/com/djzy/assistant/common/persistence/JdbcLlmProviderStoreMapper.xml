@@ -2,15 +2,15 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.djzy.assistant.common.persistence.JdbcLlmProviderStore">
     <select id="list" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
-        SELECT provider_id, adapter, base_url, model, api_key_cipher, key_hint, enabled FROM sys_llm_provider ORDER BY provider_id
+        SELECT provider_id, adapter, base_url, model, api_key_cipher, key_hint, enabled, updated_at FROM sys_llm_provider ORDER BY provider_id
     </select>
 
     <select id="find" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
-        SELECT provider_id, adapter, base_url, model, api_key_cipher, key_hint, enabled FROM sys_llm_provider WHERE provider_id = #{providerId}
+        SELECT provider_id, adapter, base_url, model, api_key_cipher, key_hint, enabled, updated_at FROM sys_llm_provider WHERE provider_id = #{providerId}
     </select>
 
     <select id="findEnabled" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
-        SELECT provider_id, adapter, base_url, model, api_key_cipher, key_hint, enabled FROM sys_llm_provider WHERE enabled = true
+        SELECT provider_id, adapter, base_url, model, api_key_cipher, key_hint, enabled, updated_at FROM sys_llm_provider WHERE enabled = true
     </select>
 
     <update id="updateKeepKey">

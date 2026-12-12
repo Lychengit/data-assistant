@@ -143,9 +143,9 @@ class LlmProviderAdminTest {
                 "SELECT api_key_cipher FROM sys_llm_provider WHERE provider_id = 'deepseek'", String.class);
 
         Map<String, Object> saved = read(perform(put(URL)
-                .content(json(provider("deepseek", "deepseek", "https://api.deepseek.com/v1", "deepseek-v4-pro", null, true)))));
+                .content(json(provider("deepseek", "deepseek", "https://api.deepseek.com", "deepseek-v4-pro", null, true)))));
 
-        assertEquals("https://api.deepseek.com/v1", saved.get("baseUrl"));
+        assertEquals("https://api.deepseek.com", saved.get("baseUrl"));
         assertEquals("deepseek-v4-pro", saved.get("model"));
         assertEquals("sk-****klmn", saved.get("keyHint"), "未提供新 Key 时应保留原提示");
         assertEquals(before, jdbc.queryForObject(

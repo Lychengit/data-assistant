@@ -466,6 +466,7 @@ try {
     }
 
     Write-Step 4 5 '等服务就绪'
+    $retrievalHealth = @{ 'lightrag-service' = '未配置'; 'pageindex-service' = '未配置' }
     foreach ($svc in $services) {
         $errLog = Join-Path $logDir ($svc.Name + '.err.log')
         try {
@@ -475,7 +476,17 @@ try {
             Write-Host ('   ' + $_.Exception.Message) -ForegroundColor Red
             Show-LogTail (Join-Path $logDir ($svc.Name + '.log')) 25
             Show-LogTail $errLog 25
-            throw
+            if ($svc.Kind -ne 'python') { throw }
+            $retrievalHealth[$svc.Name] = '启动失败'
+            continue
+        }
+        if ($svc.Kind -eq 'python') {
+            $health = Invoke-Api -Method GET -Url "http://127.0.0.1:$($svc.Port)/health"
+            $ready = $false
+            if ($health.Status -eq 200) {
+                try { $ready = ($health.Text | ConvertFrom-Json).ready -eq $true } catch { $ready = $false }
+            }
+            $retrievalHealth[$svc.Name] = if ($ready) { '进程健康，库内检索待实测' } else { '健康检查未通过' }
         }
     }
 
@@ -554,7 +565,27 @@ try {
     # -----------------------------------------------------------------------
 
     Write-Host ''
-    Write-Host '=== 全部就绪 ===' -ForegroundColor Green
+    Write-Host '=== 核心服务已启动，登录、建会话和验签已通过 ===' -ForegroundColor Green
+    foreach ($retriever in @('lightrag-service', 'pageindex-service')) {
+        Write-Host ("   " + $retriever.PadRight(18) + " " + $retrievalHealth[$retriever])
+    }
+    if ($Runtime -ne 'agentscope') {
+        Write-Host '   聊天模型          当前运行时使用演示响应'
+    } else {
+        $providers = Invoke-Api -Method GET -Url "http://127.0.0.1:$ManagementPort/v1/admin/llm-provider" -Token $token
+        $modelState = '无法核实配置'
+        if ($providers.Status -eq 200) {
+            try {
+                $configured = @($providers.Text | ConvertFrom-Json | Where-Object enabled)
+                $modelState = if ($configured.Count) { '供应商已启用，推理待实测' } else { '未启用供应商' }
+            } catch { $modelState = '无法核实配置' }
+        }
+        Write-Host ("   聊天模型          " + $modelState)
+    }
+    $knowledgeJobs = if ($env:KNOWLEDGE_JOBS_ENABLED -eq 'true') { '执行器配置启用，注册和执行待核验' } else { '未启用' }
+    $scheduleJobs = if ($env:AGENT_SCHEDULED_TASKS_ENABLED -eq 'true') { '执行器配置启用，注册和执行待核验' } else { '未启用' }
+    Write-Host ("   知识库调度        " + $knowledgeJobs)
+    Write-Host ("   聊天计划调度      " + $scheduleJobs)
     if (-not $SkipWeb) { Write-Host ("   页面      " + "http://127.0.0.1:$WebPort") }
     Write-Host ("   网关      " + "http://127.0.0.1:$GatewayPort")
     Write-Host ("   对话服务  " + "http://127.0.0.1:$AgentPort")

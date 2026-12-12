@@ -13,10 +13,16 @@ interface Plan {
   cron?: string;
   paused: boolean;
   catchUp: "latest" | "all";
+  lastRunId?: string;
   lastState?: string;
   lastReason?: string;
+  lastScheduledAt?: string;
+  recentRunId?: string;
+  recentState?: string;
+  recentScheduledAt?: string;
+  unresolvedRunId?: string;
 }
-interface Run { id: string; sessionId: string; turnId?: string; scheduledAt: string; state: string; reason?: string }
+interface Run { id: string; sessionId: string; turnId?: string; scheduledAt: string; state: string; reason?: string; configRevision?: number }
 
 const path = "/v1/agent/my-plans";
 const plans = ref<Plan[]>([]);
@@ -90,7 +96,8 @@ async function update(plan: Plan, saveForm = false): Promise<void> {
     const body = saveForm ? planSettings(plan) : { id: plan.id, paused: !plan.paused };
     await request(path, { method: "PUT", body });
     editing.value = undefined;
-    message.value = saveForm ? "计划已保存" : plan.paused ? "计划已恢复" : "计划已暂停";
+    message.value = (saveForm ? "计划已保存" : plan.paused ? "计划已恢复" : "计划已暂停")
+      + "。已生成的期次保留原指令和时间。";
     await load();
   } catch (e) {
     const text = e instanceof Error ? e.message : "修改计划失败";
@@ -137,7 +144,14 @@ onMounted(load);
         <div class="row"><h2>{{ plan.name }}</h2><span class="tag" :class="plan.paused ? 'warn' : 'ok'">{{ plan.paused ? '已暂停' : '已启用' }}</span></div>
         <p>{{ plan.instruction }}</p>
         <p class="muted">{{ plan.cron || '一次性' }} · {{ date(plan.nextRunAt, plan.timezone) }} · {{ plan.timezone }}</p>
-        <p>最近执行　{{ state(plan.lastState) }}<span v-if="plan.lastReason"> · {{ plan.lastReason }}</span></p>
+        <p>最近执行　{{ state(plan.recentState ?? plan.lastState) }}
+          <span v-if="plan.recentScheduledAt"> · {{ date(plan.recentScheduledAt, plan.timezone) }}</span>
+          <span v-if="(!plan.recentRunId || plan.recentRunId === plan.lastRunId) && plan.lastReason"> · {{ plan.lastReason }}</span>
+        </p>
+        <p v-if="plan.unresolvedRunId && plan.unresolvedRunId !== plan.recentRunId">
+          另有一期结果待核实<span v-if="plan.lastScheduledAt"> · {{ date(plan.lastScheduledAt, plan.timezone) }}</span>
+          <span v-if="plan.lastReason"> · {{ plan.lastReason }}</span>
+        </p>
         <div class="row">
           <RouterLink :to="{ name: 'chat', query: { session: plan.sessionId } }">打开原聊天</RouterLink>
           <button type="button" :disabled="busy" @click="loadHistory(plan)">执行记录</button>
@@ -166,7 +180,14 @@ onMounted(load);
       <p v-if="historyLoading" role="status">正在读取执行记录…</p>
       <p v-else-if="historyError" class="banner error" role="alert">{{ historyError }} <button v-if="history" type="button" @click="loadHistory(history)">重试</button></p>
       <p v-else-if="!runs.length">暂无执行记录</p>
-      <ul v-else-if="history" class="plan-form"><li v-for="run in runs" :key="run.id">{{ date(run.scheduledAt, history.timezone) }} · {{ state(run.state) }}<span v-if="run.reason"> · {{ run.reason }}</span> <RouterLink v-if="run.turnId" :to="{ name: 'chat', query: { session: run.sessionId, turn: run.turnId } }">打开原回复</RouterLink></li></ul>
+      <ul v-else-if="history" class="plan-form">
+        <li v-for="run in runs" :key="run.id">
+          {{ date(run.scheduledAt, history.timezone) }} · {{ state(run.state) }}
+          <span v-if="run.configRevision"> · 计划版本 {{ run.configRevision }}</span>
+          <span v-if="run.reason"> · {{ run.reason }}</span>
+          <RouterLink v-if="run.turnId" :to="{ name: 'chat', query: { session: run.sessionId, turn: 'scheduled-' + run.id } }">打开原回复</RouterLink>
+        </li>
+      </ul>
     </AdminDialog>
   </main>
 </template>

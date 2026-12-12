@@ -94,6 +94,8 @@ class RoleApiAdminTest {
         assertEquals("/doctor/performance", created.get("httpPath"));
         // 展示用的一行式标识：授权行看路径，不用再去猜一个 id
         assertEquals("POST /doctor/performance", created.get("route"));
+        assertEquals(true, created.get("configured"));
+        assertEquals(true, created.get("endpointEnabled"));
 
         Map<String, Object> firstAudit = lastAudit();
         assertEquals("admin", firstAudit.get("who"));
@@ -128,6 +130,7 @@ class RoleApiAdminTest {
                         .header("X-Request-Id", "req-revoke"))
                 .andReturn());
         assertEquals(true, revoked.get("revoked"));
+        assertEquals(false, revoked.get("configured"));
         assertEquals(1L, count("role_api"));
 
         Map<String, Object> revokeAudit = lastAudit();

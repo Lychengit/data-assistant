@@ -2,15 +2,14 @@ package com.djzy.assistant.iface.doctor.web;
 
 import com.djzy.assistant.common.api.ApiEnvelope;
 import com.djzy.assistant.common.api.ApiKind;
+import com.djzy.assistant.common.api.ApiResult;
 import com.djzy.assistant.iface.doctor.config.DoctorInterfaceProperties;
 import com.djzy.assistant.common.endpoint.AgentEndpoint;
 import com.djzy.assistant.common.endpoint.AgentField;
 import com.djzy.assistant.iface.doctor.repo.DoctorQueryExecutor;
-import com.djzy.assistant.iface.doctor.service.DoctorQueryResult;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.Valid;
-import java.util.LinkedHashMap;
-import java.util.Map;
+import java.util.List;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -40,19 +39,27 @@ public class DoctorListApi {
 
     @PostMapping(path = PATH, produces = MediaType.APPLICATION_JSON_VALUE)
     @AgentEndpoint(code = "doctor.list", name = "医生名单", summary = "查询医生名单和科室。",
-            whenToUse = "需要查找医生或获取真实科室编码时", sideEffect = ApiKind.READ)
-    public DoctorQueryResult list(@Valid @RequestBody ApiEnvelope<Args> body) {
+            whenToUse = "需要查找医生或获取真实科室编码时", sideEffect = ApiKind.READ,
+            requestType = Args.class, responseType = ListResult.class)
+    public ListResult list(@Valid @RequestBody ApiEnvelope<Args> body) {
         Args args = body.args();
-
-        // 结果标注实际服务与请求编号，方便核对这次查询的来源。
-        Map<String, Object> provenance = new LinkedHashMap<>();
-        provenance.put("service", "interface-doctor");
-        provenance.put("httpPath", PATH);
-        provenance.put("requestId", body.caller().requestId());
-
-        // 比展示上限多读一条，由结果对象判断是否存在未展示记录。
-        return DoctorQueryResult.of(PATH, executor.listDoctors(args.deptCode(), maxRows + 1), maxRows, provenance);
+        int limit = Math.max(1, maxRows);
+        var rows = executor.listDoctors(args.deptCode(), limit + 1);
+        return new ListResult(PATH, rows.stream().limit(limit).map(row -> new DoctorRow(
+                (String) row.get("doctor_id"), (String) row.get("doctor_name"), (String) row.get("dept_code"))).toList(),
+                rows.size() > limit, new Provenance("interface-doctor", PATH, body.caller().requestId()));
     }
+
+    public record DoctorRow(@JsonProperty("doctor_id") @AgentField(description = "查询绩效可用的医生编号") String doctorId,
+            @JsonProperty("doctor_name") @AgentField(description = "医生姓名，同名时可结合科室确认") String doctorName,
+            @JsonProperty("dept_code") @AgentField(description = "查询绩效可用的科室编码") String deptCode) {}
+
+    public record ListResult(String httpPath,
+            @AgentField(description = "从已有绩效记录中取得的医生及科室，覆盖范围取决于现有业务记录")
+            List<DoctorRow> rows, @AgentField(description = "达到返回行数上限，当前名单只返回了一部分") boolean truncated,
+            Provenance provenance) implements ApiResult {}
+
+    public record Provenance(String service, String httpPath, String requestId) {}
 
     /** 入参 DTO 与字段说明是生成契约的来源。 */
     public record Args(@AgentField(description = "科室编码，仅用户明确要求过滤时传入", source = "doctor.list")

@@ -6,8 +6,10 @@ import io.agentscope.core.message.MsgRole;
 import io.agentscope.core.message.TextBlock;
 import io.agentscope.core.message.ThinkingBlock;
 import io.agentscope.core.message.ToolResultBlock;
+import io.agentscope.core.message.ToolResultState;
 import io.agentscope.core.message.ToolUseBlock;
 import com.djzy.assistant.agentstate.PlatformLiveTurnState;
+import com.djzy.assistant.spi.AgentTurn;
 import io.agentscope.core.state.AgentState;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -100,9 +102,15 @@ public final class SessionTranscript {
      * @param trailing 这一轮该显示成什么样子（见 {@link Trailing}）
      */
     public static List<TurnSlice> turns(AgentState state, PlatformLiveTurnState live, Trailing trailing) {
+        return turns(state, live, trailing, Map.of());
+    }
+
+    public static List<TurnSlice> turns(AgentState state, PlatformLiveTurnState live, Trailing trailing,
+                                        Map<String, Long> replyTimes) {
         List<TurnSlice> turns = new ArrayList<>();
         List<StreamEventView> events = null;
         String currentId = null;
+        Long replyAtMs = null;
         List<Msg> messages = state == null ? List.of() : state.getContext();
         for (Msg message : messages) {
             if (isNewQuestion(message)) {
@@ -110,9 +118,12 @@ public final class SessionTranscript {
                     turns.add(new TurnSlice(currentId, withDone(currentId, events)));
                 }
                 events = new ArrayList<>();
-                Object scheduled = message.getMetadata().get(com.djzy.assistant.spi.AgentTurn.ATTR_SCHEDULED_RUN);
+                var metadata = message.getMetadata();
+                Object scheduled = metadata.get(AgentTurn.ATTR_SCHEDULED_RUN);
                 currentId = scheduled instanceof String runId ? "scheduled-" + runId : turnId(turns.size());
-                push(events, "user", Map.of("text", questionOf(message), "turnId", currentId));
+                replyAtMs = metadata.get(AgentTurn.ATTR_MESSAGE_TURN) instanceof String id ? replyTimes.get(id) : null;
+                push(events, "user", data("text", questionOf(message), "turnId", currentId,
+                        "questionAtMs", metadata.get(AgentTurn.ATTR_QUESTION_AT)));
                 continue;
             }
             if (events == null) {
@@ -121,7 +132,7 @@ public final class SessionTranscript {
                 currentId = turnId(turns.size());
                 push(events, "user", Map.of("text", "", "turnId", currentId));
             }
-            emitMessage(events, message);
+            emitMessage(events, message, replyAtMs);
         }
         if (events != null) {
             turns.add(new TurnSlice(currentId, withDone(currentId, events)));
@@ -130,7 +141,8 @@ public final class SessionTranscript {
             String turnId = turnId(turns.size());
             List<StreamEventView> pending = new ArrayList<>();
             String text = live.getText() == null ? "" : live.getText();
-            push(pending, "user", Map.of("text", text, "turnId", turnId));
+            push(pending, "user", data("text", text, "turnId", turnId, "runtimeTurnId", live.getTurnId(),
+                    "questionAtMs", live.getQuestionAtMs()));
             if (trailing == Trailing.INTERRUPTED) {
                 push(pending, "error", data("code", TURN_INTERRUPTED_CODE, "message", TURN_INTERRUPTED_MESSAGE));
                 turns.add(new TurnSlice(turnId, withDone(turnId, pending)));
@@ -141,6 +153,20 @@ public final class SessionTranscript {
             }
         }
         return List.copyOf(turns);
+    }
+
+    /** 等待确认的轮次仍有效，用确认事件替换历史中的中断文案。 */
+    public static List<TurnSlice> restoreConfirmation(List<TurnSlice> turns, PlatformLiveTurnState live, String id, String summary) {
+        if (turns.isEmpty() || live == null) return turns;
+        var last = turns.getLast();
+        if (last.events().stream().noneMatch(event -> TURN_INTERRUPTED_CODE.equals(event.data().get("code"))))
+            return turns;
+        var events = new ArrayList<StreamEventView>();
+        last.events().stream().filter(event -> !"done".equals(event.name()) && !"error".equals(event.name())).forEach(events::add);
+        push(events, "confirm", Map.of("confirmId", id, "summary", summary));
+        var result = new ArrayList<>(turns);
+        result.set(result.size() - 1, new TurnSlice(last.turnId(), List.copyOf(events)));
+        return List.copyOf(result);
     }
 
     /**
@@ -171,13 +197,13 @@ public final class SessionTranscript {
         return "";
     }
 
-    private static void emitMessage(List<StreamEventView> events, Msg message) {
+    private static void emitMessage(List<StreamEventView> events, Msg message, Long replyAtMs) {
         for (ContentBlock block : message.getContent()) {
             if (block instanceof ThinkingBlock thinking) {
                 push(events, "step", data("type", "think", "reasoning", thinking.getThinking()));
             } else if (block instanceof TextBlock text && message.getRole() == MsgRole.ASSISTANT) {
                 // 助手说的话就是答案正文：还原成一个整段的 token 事件（前端直接往上贴）
-                push(events, "token", data("delta", text.getText()));
+                push(events, "token", data("delta", text.getText(), "replyAtMs", replyAtMs));
             } else if (block instanceof ToolUseBlock use) {
                 push(events, "tool", data(
                         "toolName", use.getName(),
@@ -189,18 +215,27 @@ public final class SessionTranscript {
                         "args", "",
                         "resultSize", outputLength(result),
                         "knowledgeSources", result.getMetadata() == null ? List.of() : result.getMetadata().getOrDefault("knowledgeSources", List.of()),
-                        "status", result.isSuspended() ? "suspended" : "ok",
+                        "status", toolStatus(result),
                         "phase", "result"));
             }
         }
     }
 
-    /** 工具结果的「多大」：只报字符数，正文不往历史里塞（正文可能很大，且模型也只看到截断版）。 */
+    private static String toolStatus(ToolResultBlock result) {
+        if (result.isSuspended()) return "suspended";
+        var state = result.getState();
+        // AgentScope 2.0.3 将旧快照缺失的 state 反序列化为 RUNNING。
+        // 历史已有结果块但状态不明确时，不能推断工具仍在运行。
+        return state == null || state == ToolResultState.RUNNING ? "unknown"
+                : state.name().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    /** 用 UTF-8 字节计量当前可见工具正文。 */
     private static int outputLength(ToolResultBlock result) {
         int size = 0;
         for (ContentBlock output : result.getOutput()) {
             if (output instanceof TextBlock text && text.getText() != null) {
-                size += text.getText().length();
+                size += text.getText().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
             }
         }
         return size;
@@ -225,7 +260,7 @@ public final class SessionTranscript {
     private static Map<String, Object> data(Object... pairs) {
         Map<String, Object> map = new LinkedHashMap<>();
         for (int i = 0; i + 1 < pairs.length; i += 2) {
-            map.put(String.valueOf(pairs[i]), pairs[i + 1]);
+            if (pairs[i + 1] != null) map.put(String.valueOf(pairs[i]), pairs[i + 1]);
         }
         return map;
     }

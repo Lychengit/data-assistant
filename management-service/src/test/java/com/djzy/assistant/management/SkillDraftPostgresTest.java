@@ -33,10 +33,17 @@ class SkillDraftPostgresTest {
         var draft = drafts.create(new SkillDraftService.Input("脚本测试", "分析", "执行脚本",
                 List.of(), List.of(), List.of(), List.of(), null), "admin");
         var attached = drafts.attach(draft.skillCode(), draft.revision(), "analysis.py", "print(1)".getBytes(java.nio.charset.StandardCharsets.UTF_8), "admin");
+        assertEquals("analysis.py", attached.scriptEntries().getFirst().path());
+        var authored = new com.djzy.assistant.common.skill.SkillScriptContract.Entry("analysis.py", "ignored", List.of(), "标准输出为汇总结果");
+        attached = drafts.update(draft.skillCode(), new SkillDraftService.Input(attached.name(), attached.description(), attached.content(),
+                attached.whenToUse(), attached.whenNotToUse(), attached.examples(), attached.endpointCodes(), attached.revision(), List.of(authored)), "admin");
+        assertEquals("python3", attached.scriptEntries().getFirst().interpreter());
         String key = jdbc.queryForObject("SELECT attachment_key FROM skill_definition_draft WHERE skill_code=?", String.class, draft.skillCode());
         assertTrue(storage.exists(key));
         assertArrayEquals("print(1)".getBytes(java.nio.charset.StandardCharsets.UTF_8), storage.get(key).orElseThrow());
         drafts.publish(draft.skillCode(), attached.revision(), "admin");
+        assertTrue(jdbc.queryForObject("SELECT script_contract FROM skill_definition_published WHERE skill_code=? AND revision=?",
+                String.class, draft.skillCode(), attached.revision()).contains("标准输出为汇总结果"));
         assertEquals(key, jdbc.queryForObject("SELECT attachment_key FROM skill_definition_published WHERE skill_code=? AND revision=?", String.class, draft.skillCode(), attached.revision()));
         drafts.detach(draft.skillCode(), attached.revision(), "admin");
         assertEquals(key, jdbc.queryForObject("SELECT attachment_key FROM skill_definition_published WHERE skill_code=? AND revision=?", String.class, draft.skillCode(), attached.revision()));

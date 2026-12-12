@@ -18,9 +18,11 @@ public class KnowledgeDocumentEndpoint {
     public record LibraryRequest(String library) {}
     public record DeleteLibraryRequest(String library, long revision, String userId) {}
     public record RetryRequest(String library, UUID documentId, KnowledgeDocuments.Retry part, String userId) {}
+    public record CleanupRequest(String library, UUID documentId, long taskId, UUID executionId, String userId) {}
 
     @Bean
-    ServletRegistrationBean<HttpServlet> documentManagementServlet(KnowledgeDocuments documents, KnowledgeLibraryLifecycle libraries, ObjectMapper mapper) {
+    ServletRegistrationBean<HttpServlet> documentManagementServlet(KnowledgeDocuments documents, KnowledgeLibraryLifecycle libraries,
+            KnowledgeDocumentMaintenance maintenance, ObjectMapper mapper) {
         return new ServletRegistrationBean<>(new HttpServlet() {
             @Override
             protected void doPost(HttpServletRequest request, HttpServletResponse response) throws IOException {
@@ -30,10 +32,19 @@ public class KnowledgeDocumentEndpoint {
                     body = switch (path) {
                         case "/list" -> documents.list(read(request, LibraryRequest.class).library());
                         case "/tasks" -> documents.activeTasks(read(request, LibraryRequest.class).library());
+                        case "/recheck-cleanup" -> {
+                            var command = read(request, CleanupRequest.class);
+                            yield maintenance.reviewCleanup(command.library(), command.documentId(), command.taskId(), command.executionId(), command.userId());
+                        }
                         case "/delete-library" -> {
                             var command = read(request, DeleteLibraryRequest.class);
                             libraries.requestDeletion(command.library(), command.revision(), command.userId());
                             yield Map.of("accepted", true);
+                        }
+                        case "/begin-upload" -> {
+                            var upload = read(request, KnowledgeUpload.class);
+                            documents.beginUpload(upload);
+                            yield Map.of("attemptId", upload.attemptId());
                         }
                         case "/register" -> documents.registerUpload(read(request, KnowledgeUpload.class));
                         case "/registration" -> documents.registeredUpload(read(request, KnowledgeUpload.class));

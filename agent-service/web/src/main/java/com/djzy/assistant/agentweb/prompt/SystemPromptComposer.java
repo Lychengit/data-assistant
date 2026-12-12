@@ -77,10 +77,21 @@ public final class SystemPromptComposer {
         prompt.append("- 直接给结论，不要写「我先去查询…」这类过程旁白。\n");
         prompt.append('\n');
         prompt.append("【工具使用】（入参契约见工具 schema，§4.8 节点 A）\n");
+        if (catalog != null && catalog.find(GatewayToolPlane.CALL_TOOL).isPresent()) {
+            prompt.append("- 业务接口编码只填在 endpointCode 参数里。工具名使用 interface_details 或 call_interface。")
+                    .append("先用 interface_details 查看入参与出参，再用 call_interface 提交 endpointCode 和 args。\n");
+            var endpointCodes = capabilityNames(catalog.find(GatewayToolPlane.CALL_TOOL).orElseThrow());
+            if (endpointCodes.contains("knowledge.libraries") && endpointCodes.contains("knowledge.search")) {
+                prompt.append("- 问知识库时，先调用 call_interface，参数 endpointCode=knowledge.libraries、args={}。")
+                        .append("从返回的同一行选择库编码和检索能力，再用 call_interface 执行 endpointCode=knowledge.search。\n");
+            }
+            prompt.append("- 如果把接口编码误用作工具名而收到「工具未找到」，按本轮目录用正确的工具名发起调用。")
+                    .append("这条规则只适用于尚未交给业务接口的调用；发出后结果未知的写操作须先查证。\n");
+        }
         if (catalog != null && catalog.find(GatewayToolPlane.SKILL_DETAILS_TOOL).isPresent()) {
             prompt.append("- 用户需求匹配本轮可用技能时，先用 skill_details 读取所选技能的完整步骤，再按步骤选择接口。没有匹配技能时可直接选择接口中标为可直接调用的选项。\n");
         }
-        prompt.append("- 过滤参数（dept_code / doctor_id）只在用户明确给出时才传；用户没说就不要自行添加。\n");
+        prompt.append("- 用户明确要求筛选时，按接口详情填写相应条件。用户未要求的过滤条件留空。\n");
         prompt.append("- 编码一律不许猜：不要把「心内科」自行翻成 cardiology 这类英文编码，也不要凭印象编造 id。\n");
         prompt.append("  需要确定过滤编码时，先从本轮可用接口中选择合适的查询接口取得真实取值；没有合适接口时向用户询问。\n");
         prompt.append("- 工具返回空结果时如实回答「该口径无数据」，并先检查是不是自己多传了过滤条件；不得编造空结果的原因。\n");
@@ -127,6 +138,9 @@ public final class SystemPromptComposer {
             text.append(interfaceTools.stream()
                     .flatMap(tool -> capabilityNames(tool).stream()).collect(java.util.stream.Collectors.joining("、")));
         }
+        if (tools.stream().anyMatch(tool -> GatewayToolPlane.CALL_TOOL.equals(tool.name()))) {
+            text.append("；上述业务接口编码填在 endpointCode，实际执行工具名是 call_interface");
+        }
         if (tools.stream().anyMatch(tool -> GatewayToolPlane.SKILL_DETAILS_TOOL.equals(tool.name()))) {
             text.append("；本轮可用技能以 skill_details 的当前选项为准");
         }
@@ -158,9 +172,9 @@ public final class SystemPromptComposer {
         } else {
             for (ToolSpec tool : interfaceTools) {
                 if (GatewayToolPlane.CALL_TOOL.equals(tool.name())) {
-                    String description = tool.description();
-                    int start = description.indexOf("可用接口：");
-                    if (start >= 0) prompt.append("- ").append(description.substring(start)).append('\n');
+                    var endpoints = capabilityNames(tool);
+                    if (!endpoints.isEmpty()) prompt.append("- ").append(String.join("、", endpoints))
+                            .append("。适用场景和调用要求见接口工具说明。\n");
                     continue;
                 }
                 prompt.append("- ").append(tool.name());

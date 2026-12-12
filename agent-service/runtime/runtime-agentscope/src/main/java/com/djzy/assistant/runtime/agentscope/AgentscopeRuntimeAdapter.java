@@ -218,7 +218,8 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
      * {@code GracefulShutdownManager} 里越堆越多（L-06）。
      */
     private HarnessAgent agentFor(AgentRunRequest request) {
-        return agents.get(agentKey(request), () -> buildAgent(request));
+        var model = modelProvider.prepare(request);
+        return agents.get(agentKey(request, model.key()), () -> buildAgent(request, model.build().get()));
     }
 
     /**
@@ -237,23 +238,23 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
      * <p>**刻意不在键里**：{@code userId} / {@code sessionId}（那才是每次调用的东西，
      * 框架按它们各自装一份状态）与系统提示词（每轮都变，走中间件注入）。
      */
-    private String agentKey(AgentRunRequest request) {
+    private String agentKey(AgentRunRequest request, String modelKey) {
         try {
             List<String> definitions = new ArrayList<>();
             for (ToolSpec spec : request.tools().all()) definitions.add(TOOL_KEY_MAPPER.writeValueAsString(spec));
             definitions.sort(String::compareTo);
             return TOOL_KEY_MAPPER.writeValueAsString(Map.of(
-                    "model", modelProvider.modelKeyFor(request), "maxIters", request.maxIters(), "tools", definitions));
+                    "model", modelKey, "maxIters", request.maxIters(), "tools", definitions));
         } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
             throw new IllegalStateException("无法安全构造工具面缓存键", e);
         }
     }
 
-    private HarnessAgent buildAgent(AgentRunRequest request) {
+    private HarnessAgent buildAgent(AgentRunRequest request, io.agentscope.core.model.Model model) {
         // 从框架装配层接入模型、共享状态和按轮注入的系统提示词。
         HarnessAgent.Builder builder = HarnessAgent.builder()
                 .name(AGENT_NAME)
-                .model(modelProvider.modelFor(request))
+                .model(model)
                 .maxIters(request.maxIters())
                 .stateStore(stateStore)
                 // 工作目录钉在平台 workspace-dir 下（只放运行痕迹，会话状态在 PG）：HarnessAgent 默认按 cwd 建 .agentscope/，
@@ -484,8 +485,14 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
         if (!session.pendingConfirmResults.isEmpty()) {
             builder.metadata(Map.of(Msg.METADATA_CONFIRM_RESULTS, List.copyOf(session.pendingConfirmResults)));
             session.pendingConfirmResults.clear();
-        } else if (turn.attributes().get(AgentTurn.ATTR_SCHEDULED_RUN) instanceof String runId) {
-            builder.metadata(Map.of(AgentTurn.ATTR_SCHEDULED_RUN, runId));
+        } else {
+            // 将界面所需的元数据和用户正文一起交给框架存储。
+            Map<String, Object> metadata = new LinkedHashMap<>();
+            for (String key : List.of(AgentTurn.ATTR_SCHEDULED_RUN, AgentTurn.ATTR_QUESTION_AT, AgentTurn.ATTR_MESSAGE_TURN)) {
+                Object value = turn.attributes().get(key);
+                if (value != null) metadata.put(key, value);
+            }
+            if (!metadata.isEmpty()) builder.metadata(metadata);
         }
         return builder.content(contentFor(turn.userText(), turn.attributes())).build();
     }

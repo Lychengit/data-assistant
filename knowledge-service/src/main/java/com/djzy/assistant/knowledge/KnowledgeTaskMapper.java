@@ -41,6 +41,9 @@ public interface KnowledgeTaskMapper {
     int cancelMissingPageIndexForDeletion(@Param("id") long id, @Param("reconciliationId") UUID reconciliationId);
     int retryPageCleanup(@Param("id") long id,@Param("reconciliationId") UUID reconciliationId);
     int retryMaintenanceBetweenSteps(@Param("id") long id,@Param("reconciliationId") UUID reconciliationId);
+    int retryMaintenanceAfterCleanup(@Param("id") long id,@Param("reconciliationId") UUID reconciliationId,@Param("step") String step);
+    int observeMaintenance(@Param("id") long id, @Param("executionId") UUID executionId, @Param("step") String step,
+                           @Param("observation") String observation, @Param("reason") String reason, @Param("actor") String actor);
     int setCleanupStep(@Param("id") long id,@Param("executionId") UUID executionId,@Param("step") String step);
     Map<String,Object> pageCleanupDocument(@Param("library") String library,@Param("documentId") UUID documentId);
     List<Map<String,Object>> pageCleanupDocuments(@Param("library") String library,@Param("documentIds") List<String> documentIds);

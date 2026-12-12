@@ -8,19 +8,13 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicInteger;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class KnowledgeDocuments {
-    private static final Logger log = LoggerFactory.getLogger(KnowledgeDocuments.class);
     private final KnowledgeDocumentMapper db;
     private final KnowledgeTaskMapper tasks;
     private final KnowledgeVersioning versions;
@@ -28,9 +22,11 @@ public class KnowledgeDocuments {
     private final KnowledgeLibraryLifecycle libraries;
     private final ObjectStorage storage;
     private final TransactionTemplate registration;
+    private final KnowledgeUploadMapper uploads;
 
     public KnowledgeDocuments(KnowledgeDocumentMapper db, KnowledgeTaskMapper tasks, KnowledgeVersioning versions,
-            KnowledgeDirectory directories, KnowledgeLibraryLifecycle libraries, ObjectStorage storage, PlatformTransactionManager transactionManager) {
+            KnowledgeDirectory directories, KnowledgeLibraryLifecycle libraries, ObjectStorage storage,
+            PlatformTransactionManager transactionManager, KnowledgeUploadMapper uploads) {
         this.db = db;
         this.tasks = tasks;
         this.versions = versions;
@@ -38,6 +34,7 @@ public class KnowledgeDocuments {
         this.libraries = libraries;
         this.storage = storage;
         this.registration = new TransactionTemplate(transactionManager);
+        this.uploads = uploads;
     }
 
     public record Document(UUID id, String libraryCode, String fileName, long sizeBytes, String status, String failureReason,
@@ -45,10 +42,20 @@ public class KnowledgeDocuments {
             String deletionState, String deletionFailureReason, UUID documentGroupId, int versionNo, String versionState,
             String reprocessState, String reprocessKind, String reprocessFailureReason, String historicalIndexCleanupState,
             String historicalIndexCleanupError, UUID directorySourceId, String directoryRootPath, String directoryRelativePath,
-            Instant createdAt) {}
+            Instant createdAt, boolean relationSearchable, boolean documentSearchable, DocumentActions actions) {}
+
+    /** 页面读取当前可执行动作，提交时各写入口仍使用短事务重新核对。 */
+    public record DocumentActions(boolean download, boolean replace, boolean retryParse, boolean retryRelation,
+            boolean retryDocument, boolean reprocess, boolean rebuildRelation, boolean rebuildDocument,
+            boolean resumeReprocess, boolean activate, boolean delete, boolean recheckCleanup) {}
 
     public record DirectoryImport(String library, UUID documentId, UUID sourceId, long revision, String relativePath,
-            UUID replacesDocumentId, String userId) {}
+            UUID replacesDocumentId, String userId, Long sizeBytes, Long modifiedMillis) {
+        public DirectoryImport(String library, UUID documentId, UUID sourceId, long revision, String relativePath,
+                UUID replacesDocumentId, String userId) {
+            this(library, documentId, sourceId, revision, relativePath, replacesDocumentId, userId, null, null);
+        }
+    }
 
     public enum Retry { PARSE, RELATION, DOCUMENT }
 
@@ -76,12 +83,47 @@ public class KnowledgeDocuments {
         return db.registeredUpload(upload);
     }
 
+    public void beginUpload(KnowledgeUpload upload) {
+        validateUpload(upload);
+        if (upload.attemptId() == null) throw new IllegalArgumentException("缺少上传尝试编号");
+        requireLibrary(upload.library());
+        uploads.begin(upload, upload.objectKey());
+    }
+
     public Document registerUpload(KnowledgeUpload upload) {
         var existing = registeredUpload(upload);
-        if (existing != null) return existing;
-        if (!storage.exists(KnowledgeUpload.storageKey(upload.documentId())))
+        // 旧客户端直接读回执。新客户端还要把本次多出来的对象登记为可清理。
+        if (existing != null && upload.attemptId() == null) return existing;
+        if (existing == null && !storage.exists(upload.objectKey()))
             throw new IllegalStateException("原文件暂不可核实");
-        return registration.execute(tx -> registerStored(upload, null, 0));
+        return registerAttempt(upload, null, 0);
+    }
+
+    private Document registerAttempt(KnowledgeUpload upload, DirectoryImport source, long modified) {
+        if (upload.attemptId() == null)
+            return registration.execute(tx -> registerStored(upload, source, modified));
+        String key = upload.objectKey();
+        try {
+            return registration.execute(tx -> {
+                // 登记与拒绝共用这一行。已标记可清理的键不能再登记。
+                String state = uploads.lockState(upload, key);
+                var existing = source == null ? db.registeredUpload(upload) : db.registeredDirectory(source);
+                if (!"pending".equals(state)) {
+                    if (existing != null) return existing;
+                    throw new Conflict("本次上传尝试已结束，请重新上传");
+                }
+                var document = existing == null ? registerStored(upload, source, modified) : existing;
+                if (uploads.hasReference(key)) uploads.registered(upload.attemptId());
+                else uploads.reject(upload.attemptId(), key);
+                return document;
+            });
+        } catch (Conflict | IllegalArgumentException e) {
+            // 只有明确的业务拒绝经过回滚后才能清理。提交或存储结果未知时保留候选。
+            registration.executeWithoutResult(tx -> {
+                if ("pending".equals(uploads.lockState(upload, key))) uploads.reject(upload.attemptId(), key);
+            });
+            throw e;
+        }
     }
 
     public Document registeredDirectory(DirectoryImport source) {
@@ -98,40 +140,22 @@ public class KnowledgeDocuments {
         var existing = registeredDirectory(source);
         if (existing != null) return existing;
         requireLibrary(source.library());
-        UUID id = source.documentId();
-        String key = KnowledgeUpload.storageKey(id);
         String name = KnowledgeUpload.fileName(source.relativePath());
-        boolean stored = false;
-        var completion = new AtomicInteger(TransactionSynchronization.STATUS_ROLLED_BACK);
-        try {
-            KnowledgeUpload upload;
-            long modified;
-            try (var file = openDirectory(source); var stream = Channels.newInputStream(file.channel())) {
-                upload = new KnowledgeUpload(source.library(), id, source.replacesDocumentId(), name, file.sizeBytes(), source.userId());
-                validateUpload(upload);
-                modified = file.modifiedMillis();
-                stored = storage.putStreamIfAbsent(key, stream, upload.sizeBytes());
-                if (!stored) {
-                    var registered = db.registeredDirectory(source);
-                    if (registered != null) return registered;
-                    throw new RegistrationIdConflict();
-                }
+        KnowledgeUpload upload;
+        long modified;
+        try (var file = openDirectory(source); var stream = Channels.newInputStream(file.channel())) {
+            if (source.sizeBytes() != null && source.sizeBytes() != file.sizeBytes()
+                    || source.modifiedMillis() != null && source.modifiedMillis() != file.modifiedMillis()) {
+                throw new Conflict("文件大小或修改时间已变化，请重新扫描");
             }
-            return registration.execute(tx -> {
-                completion.set(TransactionSynchronization.STATUS_UNKNOWN);
-                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                    @Override public void afterCompletion(int status) { completion.set(status); }
-                });
-                return registerStored(upload, source, modified);
-            });
-        } finally {
-            if (stored && completion.get() == TransactionSynchronization.STATUS_ROLLED_BACK) {
-                try { storage.delete(key); }
-                catch (RuntimeException e) { log.warn("目录导入登记失败后清理原件失败 documentId={}", id, e); }
-            } else if (stored && completion.get() == TransactionSynchronization.STATUS_UNKNOWN) {
-                log.warn("目录资料登记结果待核实，保留原件 documentId={}", id);
-            }
+            upload = new KnowledgeUpload(source.library(), source.documentId(), source.replacesDocumentId(), name,
+                    file.sizeBytes(), source.userId(), false, UUID.randomUUID());
+            modified = file.modifiedMillis();
+            beginUpload(upload);
+            if (!storage.putStreamIfAbsent(upload.objectKey(), stream, upload.sizeBytes()))
+                throw new RegistrationIdConflict();
         }
+        return registerAttempt(upload, source, modified);
     }
 
     private KnowledgeDirectory.Opened openDirectory(DirectoryImport source) {
@@ -146,7 +170,7 @@ public class KnowledgeDocuments {
     private Document registerStored(KnowledgeUpload upload, DirectoryImport source, long modified) {
         libraries.requireWritable(upload.library());
         UUID id = upload.documentId();
-        if (db.insert(upload, KnowledgeUpload.storageKey(id)) == 0) {
+        if (db.insert(upload, upload.objectKey()) == 0) {
             var previous = source == null ? db.registeredUpload(upload) : db.registeredDirectory(source);
             if (previous != null) return previous;
             throw new RegistrationIdConflict();
@@ -158,6 +182,11 @@ public class KnowledgeDocuments {
             UUID group = UUID.fromString(groupValue);
             if (tasks.hasUnfinished(activeId) || db.hasStaged(group))
                 throw new Conflict("资料正在处理或已有待切换版本，请稍后再试");
+            var active = db.find(upload.library(), activeId);
+            if (active == null) throw new Conflict("资料已变化，请刷新后重试");
+            if (KnowledgeUpload.supportsIndex(active.fileName()) && !KnowledgeUpload.supportsIndex(upload.fileName())
+                    && !upload.acceptArchiveOnly())
+                throw new Conflict("新版只支持存档，确认旧版索引将清理后再替换");
             if (source != null && !db.directoryReplacementMatches(upload.library(), source.sourceId(),
                     source.revision(), source.relativePath(), activeId))
                 throw new Conflict("资料与目录文件的对应关系已变化，请重新扫描");

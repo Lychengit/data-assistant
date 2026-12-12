@@ -40,7 +40,15 @@ public record MetricDefinitionView(
         Map<String, Object> derivedOf,
         String timezone,
         String basis,
-        boolean enabled) {
+        boolean enabled,
+        java.time.Instant updatedAt) {
+
+    public MetricDefinitionView(String metricKey, String domain, String name, List<String> aliases,
+            String definition, String formula, String timeBasis, String unit, BigDecimal scale,
+            int rounding, Map<String, Object> derivedOf, String timezone, String basis, boolean enabled) {
+        this(metricKey, domain, name, aliases, definition, formula, timeBasis, unit, scale, rounding,
+                derivedOf, timezone, basis, enabled, null);
+    }
 
     /** 审计用的规范化快照（字段顺序固定，便于 before/after 逐字节比对）。 */
     public Map<String, Object> toAuditMap() {

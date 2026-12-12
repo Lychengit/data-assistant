@@ -9,4 +9,5 @@ package com.djzy.assistant.iface.doctor.repo;
  * @param rounding 展示精度（小数位）
  * @param basis 口径说明（溯源标注用，§6.5）
  */
-public record MetricInfo(String metricKey, String name, String unit, int rounding, String basis) {}
+public record MetricInfo(String metricKey, String name, String unit, int rounding, String basis,
+                         String definition, String timeBasis) {}

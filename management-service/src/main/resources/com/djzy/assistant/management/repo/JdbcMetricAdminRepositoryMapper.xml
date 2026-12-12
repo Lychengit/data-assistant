@@ -3,12 +3,12 @@
 <mapper namespace="com.djzy.assistant.management.repo.JdbcMetricAdminRepository">
     <select id="list" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
         SELECT metric_key, domain, name, aliases, definition, formula, time_basis,
-        unit, scale, rounding, derived_of, timezone, basis, enabled FROM metric_dictionary ORDER BY metric_key
+        unit, scale, rounding, derived_of, timezone, basis, enabled, updated_at FROM metric_dictionary ORDER BY metric_key
     </select>
 
     <select id="find" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
         SELECT metric_key, domain, name, aliases, definition, formula, time_basis,
-        unit, scale, rounding, derived_of, timezone, basis, enabled FROM metric_dictionary WHERE metric_key = #{metricKey}
+        unit, scale, rounding, derived_of, timezone, basis, enabled, updated_at FROM metric_dictionary WHERE metric_key = #{metricKey}
     </select>
 
     <select id="listUnitConversions" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
@@ -28,12 +28,13 @@
                unit = #{unit}, scale = #{scale}, rounding = #{rounding}, derived_of = #{derivedOf}<if test="jsonbCast">::jsonb</if>, timezone = #{timezone}, basis = #{basis},
                enabled = #{enabled}, updated_at = now()
          WHERE metric_key = #{metricKey}
+        <if test="expected != null">AND updated_at = #{expected}</if>
     </update>
     <update id="insert">
         INSERT INTO metric_dictionary
             (metric_key, domain, name, aliases, definition, formula, time_basis,
-             unit, scale, rounding, derived_of, timezone, basis, enabled)
-        VALUES (#{metricKey}, #{domain}, #{name}, #{aliases}<if test="jsonbCast">::jsonb</if>, #{definition}, #{formula}, #{timeBasis}, #{unit}, #{scale}, #{rounding}, #{derivedOf}<if test="jsonbCast">::jsonb</if>, #{timezone}, #{basis}, #{enabled})
+             unit, scale, rounding, derived_of, timezone, basis, enabled, updated_at)
+        VALUES (#{metricKey}, #{domain}, #{name}, #{aliases}<if test="jsonbCast">::jsonb</if>, #{definition}, #{formula}, #{timeBasis}, #{unit}, #{scale}, #{rounding}, #{derivedOf}<if test="jsonbCast">::jsonb</if>, #{timezone}, #{basis}, #{enabled}, now())
     </update>
     <update id="enable">
         UPDATE metric_dictionary SET enabled = #{enabled}, updated_at = now() WHERE metric_key = #{metricKey}

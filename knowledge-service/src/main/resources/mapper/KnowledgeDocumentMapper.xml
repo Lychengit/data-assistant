@@ -27,32 +27,96 @@
       <arg column="directory_root_path" javaType="string"/>
       <arg column="directory_relative_path" javaType="string"/>
       <arg column="created_at" javaType="java.time.Instant"/>
+      <arg column="relation_searchable" javaType="_boolean"/>
+      <arg column="document_searchable" javaType="_boolean"/>
+      <arg column="can_download" javaType="com.djzy.assistant.knowledge.KnowledgeDocuments$DocumentActions" resultMap="actions"/>
     </constructor>
   </resultMap>
+  <resultMap id="actions" type="com.djzy.assistant.knowledge.KnowledgeDocuments$DocumentActions">
+    <constructor>
+      <arg column="can_download" javaType="_boolean"/>
+      <arg column="can_replace" javaType="_boolean"/>
+      <arg column="can_retry_parse" javaType="_boolean"/>
+      <arg column="can_retry_relation" javaType="_boolean"/>
+      <arg column="can_retry_document" javaType="_boolean"/>
+      <arg column="can_reprocess" javaType="_boolean"/>
+      <arg column="can_rebuild_relation" javaType="_boolean"/>
+      <arg column="can_rebuild_document" javaType="_boolean"/>
+      <arg column="can_resume_reprocess" javaType="_boolean"/>
+      <arg column="can_activate" javaType="_boolean"/>
+      <arg column="can_delete" javaType="_boolean"/>
+      <arg column="can_recheck_cleanup" javaType="_boolean"/>
+    </constructor>
+  </resultMap>
+  <sql id="idleDocument">
+    k.lifecycle='active' AND d.deletion_state='active' AND d.reprocess_state='idle'
+    AND NOT EXISTS(SELECT 1 FROM knowledge_document_task t WHERE t.document_id=d.id AND t.state IN ('queued','running','reconcile'))
+  </sql>
+  <sql id="canReplace">
+    <include refid="idleDocument"/> AND d.version_state='active'
+    AND NOT EXISTS(SELECT 1 FROM knowledge_document v WHERE v.document_group_id=d.document_group_id
+                      AND v.version_state='staged' AND v.deletion_state='active')
+  </sql>
+  <sql id="supportsIndex">
+    (d.content_format IN ('pdf','markdown') OR (d.content_format='xmind' AND d.status='parsed'))
+  </sql>
+  <sql id="retryScope">
+    <include refid="idleDocument"/> AND d.version_state IN ('active','staged')
+  </sql>
+  <sql id="documentActions">
+    (d.deletion_state='active') AS can_download,
+    (<include refid="canReplace"/>) AS can_replace,
+    (<include refid="retryScope"/> AND d.content_format IS NOT DISTINCT FROM 'xmind' AND d.status='failed') AS can_retry_parse,
+    (<include refid="retryScope"/> AND k.enabled AND k.relation_enabled AND COALESCE(<include refid="supportsIndex"/>, FALSE)
+      AND d.relation_status IN ('failed','duplicate') AND NOT d.relation_retry_requested) AS can_retry_relation,
+    (<include refid="retryScope"/> AND k.enabled AND k.document_enabled AND COALESCE(<include refid="supportsIndex"/>, FALSE)
+      AND d.document_index_status='failed') AS can_retry_document,
+    (<include refid="canReplace"/> AND d.content_format IS NOT NULL) AS can_reprocess,
+    (<include refid="canReplace"/> AND k.relation_enabled AND COALESCE(<include refid="supportsIndex"/>, FALSE)) AS can_rebuild_relation,
+    (<include refid="canReplace"/> AND k.document_enabled AND COALESCE(<include refid="supportsIndex"/>, FALSE)) AS can_rebuild_document,
+    (k.lifecycle='active' AND d.deletion_state='active' AND d.version_state='active' AND d.reprocess_state='failed'
+      AND d.reprocess_kind IS NOT NULL AND NOT EXISTS(SELECT 1 FROM knowledge_document_task t
+                    WHERE t.document_id=d.id AND t.state IN ('queued','running','reconcile'))) AS can_resume_reprocess,
+    (<include refid="com.djzy.assistant.knowledge.KnowledgeVersionMapper.versionReady"/>) AS can_activate,
+    (k.lifecycle='active' AND d.deletion_state&lt;&gt;'deleted' AND NOT EXISTS(
+       SELECT 1 FROM knowledge_document v WHERE v.document_group_id=d.document_group_id AND v.deletion_state&lt;&gt;'deleted'
+       AND (v.id=d.id OR d.version_state='active')
+       AND (v.reprocess_state='preparing' OR EXISTS (SELECT 1 FROM knowledge_document_task t
+                WHERE t.document_id=v.id AND t.state IN ('queued','running','reconcile'))))) AS can_delete,
+    (EXISTS(SELECT 1 FROM knowledge_document_task t WHERE t.document_id=d.id AND t.state='reconcile'
+        AND t.kind IN ('delete_document','reprocess_document') AND t.execution_id IS NOT NULL
+        AND t.detail-&gt;&gt;'cleanupStep' IS NOT NULL)) AS can_recheck_cleanup
+  </sql>
   <sql id="documentColumns">
     d.id,d.library_code,d.file_name,d.size_bytes,d.status,d.failure_reason,d.relation_status,d.relation_failure_reason,
     d.document_index_status,d.document_index_failure_reason,d.deletion_state,d.deletion_failure_reason,d.document_group_id,
     d.version_no,d.version_state,d.reprocess_state,d.reprocess_kind,d.reprocess_failure_reason,
     d.historical_index_cleanup_state,d.historical_index_cleanup_error,d.directory_source_id,d.directory_root_path,
-    d.directory_relative_path,d.created_at
+    d.directory_relative_path,d.created_at,
+    (<include refid="com.djzy.assistant.knowledge.KnowledgeSearchMapper.relationSearchable"/>) AS relation_searchable,
+    (<include refid="com.djzy.assistant.knowledge.KnowledgeSearchMapper.documentSearchable"/>) AS document_searchable,
+    <include refid="documentActions"/>
   </sql>
+  <sql id="documentsWithLibrary">FROM knowledge_document d JOIN knowledge_library k ON k.code=d.library_code</sql>
   <select id="libraryExists" resultType="boolean">
     SELECT EXISTS(SELECT 1 FROM knowledge_library WHERE code=#{library})
   </select>
   <select id="list" resultMap="document">
-    SELECT <include refid="documentColumns"/> FROM knowledge_document d
+    SELECT <include refid="documentColumns"/> <include refid="documentsWithLibrary"/>
      WHERE d.library_code=#{library} AND d.deletion_state&lt;&gt;'deleted' ORDER BY d.created_at DESC,d.id
   </select>
   <select id="activeTasks" resultType="map">
-    SELECT t.id,t.document_id,t.kind,t.state,t.error_message FROM knowledge_document_task t JOIN knowledge_document d ON d.id=t.document_id
+    SELECT t.id,t.document_id,t.kind,t.state,t.error_message,t.execution_id,t.detail-&gt;&gt;'cleanupStep' AS cleanup_step,
+           t.detail-&gt;&gt;'cleanupObservation' AS cleanup_observation,t.detail-&gt;&gt;'cleanupCheckedAt' AS cleanup_checked_at,t.updated_at
+      FROM knowledge_document_task t JOIN knowledge_document d ON d.id=t.document_id
      WHERE d.library_code=#{library} AND d.deletion_state&lt;&gt;'deleted' AND t.state IN ('queued','running','reconcile')
      ORDER BY t.id
   </select>
   <select id="find" resultMap="document">
-    SELECT <include refid="documentColumns"/> FROM knowledge_document d WHERE d.library_code=#{library} AND d.id=#{id}
+    SELECT <include refid="documentColumns"/> <include refid="documentsWithLibrary"/> WHERE d.library_code=#{library} AND d.id=#{id}
   </select>
   <select id="registeredUpload" resultMap="document">
-    SELECT <include refid="documentColumns"/> FROM knowledge_document d
+    SELECT <include refid="documentColumns"/> <include refid="documentsWithLibrary"/>
      WHERE d.id=#{upload.documentId} AND d.library_code=#{upload.library} AND d.file_name=#{upload.fileName}
        AND d.size_bytes=#{upload.sizeBytes} AND d.created_by=#{upload.userId} AND d.directory_source_id IS NULL
     <choose>
@@ -65,7 +129,7 @@
     </choose>
   </select>
   <select id="registeredDirectory" resultMap="document">
-    SELECT <include refid="documentColumns"/> FROM knowledge_document d
+    SELECT <include refid="documentColumns"/> <include refid="documentsWithLibrary"/>
      WHERE d.id=#{source.documentId} AND d.library_code=#{source.library} AND d.created_by=#{source.userId}
        AND d.directory_source_id=#{source.sourceId} AND d.directory_relative_path=#{source.relativePath}
     <choose>
@@ -132,7 +196,7 @@
     FROM knowledge_library k
     WHERE k.code=d.library_code AND k.enabled AND d.library_code=#{library} AND d.id=#{id}
       AND d.deletion_state='active' AND d.reprocess_state='idle' AND d.version_state IN ('active','staged')
-      AND (d.content_format IN ('pdf','markdown') OR (d.content_format='xmind' AND d.status='parsed'))
+      AND <include refid="supportsIndex"/>
     <choose>
       <when test="relation">AND k.relation_enabled AND d.relation_status IN ('failed','duplicate') AND NOT d.relation_retry_requested</when>
       <otherwise>AND k.document_enabled AND d.document_index_status='failed'</otherwise>

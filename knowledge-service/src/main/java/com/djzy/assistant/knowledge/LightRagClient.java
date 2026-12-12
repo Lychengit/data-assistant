@@ -86,4 +86,9 @@ public class LightRagClient extends InternalModelClient {
         return invokeWithModel("/internal/delete", Map.of("library", library, "documentId", documentId.toString()),
                 Duration.ofMinutes(30), false);
     }
+
+    public String observeCleanup(String library, UUID document) {
+        return invokeWithoutModel("/internal/cleanup-status", Map.of("library", library, "documentId", document.toString()),
+                Duration.ofSeconds(4)).path("status").asText();
+    }
 }

@@ -8,7 +8,6 @@ import com.djzy.assistant.common.storage.ObjectStorage;
 import com.djzy.assistant.iface.doctor.repo.ArtifactRegistry;
 import com.djzy.assistant.common.endpoint.AgentEndpoint;
 import com.djzy.assistant.common.endpoint.AgentField;
-import com.djzy.assistant.iface.doctor.service.DoctorQueryResult;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -86,8 +85,9 @@ public class DoctorExportUploadApi {
 
     @PostMapping(path = PATH, produces = MediaType.APPLICATION_JSON_VALUE)
     @AgentEndpoint(code = "doctor.export.upload", name = "导出文件上传", summary = "保存生成的文件并返回下载链接。",
-            whenToUse = "用户确认导出已生成的文件时", sideEffect = ApiKind.WRITE)
-    public ApiResult upload(@Valid @RequestBody ApiEnvelope<Args> body) {
+            whenToUse = "用户确认导出已生成的文件时", sideEffect = ApiKind.WRITE,
+            requestType = Args.class, responseType = ExportResult.class)
+    public ExportResult upload(@Valid @RequestBody ApiEnvelope<Args> body) {
         Args args = body.args();
         String fileName = sanitize(args.fileName());
         requireAllowedExtension(fileName);
@@ -111,26 +111,28 @@ public class DoctorExportUploadApi {
         // 而不是回一个指向本机路径的假链接——那会让调用方以为"下载地址就是它"。
         String downloadUrl = objectStorage.presignedGetUrl(storageKey, LINK_TTL).orElse(null);
 
-        Map<String, Object> row = new LinkedHashMap<>();
-        row.put("artifact_id", artifactId);
-        row.put("file_name", fileName);
-        row.put("size_bytes", content.length);
-        row.put("content_sha256", sha256);
-        row.put("storage_key", storageKey);
-        row.put("download_url", downloadUrl);
-        row.put("download_url_expires_at", downloadUrl == null ? null : now.plus(LINK_TTL).toString());
-        row.put("object_expires_at", expiresAt.toString());
-
-        Map<String, Object> provenance = new LinkedHashMap<>();
-        provenance.put("service", "interface-doctor");
-        provenance.put("httpPath", PATH);
-        provenance.put("requestId", body.caller().requestId());
-        provenance.put("artifactId", artifactId);
-        provenance.put("linkTtlSeconds", LINK_TTL.toSeconds());
-
-        // 走同一个 ApiResult 契约：审计切面因此自动记下"这次写操作成功了、产出了一条记录"。
-        return DoctorQueryResult.of(PATH, List.of(row), 1, provenance);
+        var file = new ExportRow(artifactId, fileName, content.length, sha256, storageKey, downloadUrl,
+                downloadUrl == null ? null : now.plus(LINK_TTL).toString(), expiresAt.toString());
+        return new ExportResult(PATH, List.of(file), false,
+                new ExportProvenance("interface-doctor", PATH, body.caller().requestId(), artifactId, LINK_TTL.toSeconds()));
     }
+
+    public record ExportResult(String httpPath, List<ExportRow> rows, boolean truncated, ExportProvenance provenance)
+            implements ApiResult {}
+
+    public record ExportRow(
+            @JsonProperty("artifact_id") String artifactId,
+            @JsonProperty("file_name") String fileName,
+            @JsonProperty("size_bytes") int sizeBytes,
+            @JsonProperty("content_sha256") String contentSha256,
+            @JsonProperty("storage_key") String storageKey,
+            @JsonProperty("download_url") @AgentField(description = "有签名链接才返回，否则为空；保存成功仍有工件号")
+            String downloadUrl,
+            @JsonProperty("download_url_expires_at") String downloadUrlExpiresAt,
+            @JsonProperty("object_expires_at") String objectExpiresAt) {}
+
+    public record ExportProvenance(String service, String httpPath, String requestId, String artifactId,
+            long linkTtlSeconds) {}
 
     /** 文件名净化：去掉任何路径成分，只留放心字符，并限长（§18.6-7「文件名净化」）。 */
     private static String sanitize(String rawName) {

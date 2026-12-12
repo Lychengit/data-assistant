@@ -1,5 +1,8 @@
 package com.djzy.assistant.agentweb.gateway;
 
+import com.djzy.assistant.common.api.EndpointOutcome;
+import com.djzy.assistant.common.web.RequestTracing;
+
 import com.djzy.assistant.common.security.ServiceCredential;
 import com.djzy.assistant.common.security.ServiceSigner;
 import com.djzy.assistant.common.security.SignatureHeaders;
@@ -46,7 +49,11 @@ public final class GatewayClient {
     }
 
     public Response postJson(String path, String jsonBody, String bearerToken, Duration timeout) {
-        return send("POST", path, Map.of(), jsonBody, bearerToken, timeout);
+        return postJson(path, jsonBody, bearerToken, timeout, null);
+    }
+
+    public Response postJson(String path, String jsonBody, String bearerToken, Duration timeout, String traceId) {
+        return send("POST", path, Map.of(), jsonBody, bearerToken, timeout, traceId);
     }
 
     /**
@@ -59,11 +66,11 @@ public final class GatewayClient {
             Map<String, List<String>> query,
             String jsonBody,
             String bearerToken) {
-        return send(method,path,query,jsonBody,bearerToken,readTimeout);
+        return send(method,path,query,jsonBody,bearerToken,readTimeout,null);
     }
 
     private Response send(String method, String path, Map<String, List<String>> query, String jsonBody,
-            String bearerToken, Duration timeout) {
+            String bearerToken, Duration timeout, String traceId) {
         String proof = null;
         if (bearerToken != null && bearerToken.startsWith("scheduled.")) {
             String[] parts = bearerToken.split("\\.", -1);
@@ -86,6 +93,8 @@ public final class GatewayClient {
                 .header(SignatureHeaders.NONCE, headers.get(SignatureHeaders.NONCE))
                 .header(SignatureHeaders.SIGNATURE, headers.get(SignatureHeaders.SIGNATURE))
                 .header("Accept", "application/json");
+        if (traceId != null && traceId.matches("[a-zA-Z0-9._-]{1,64}"))
+            builder.header(RequestTracing.TRACE_HEADER, traceId);
         if (proof != null) {
             builder.header("Authorization", "Scheduled " + proof);
         } else if (bearerToken != null && !bearerToken.isBlank()) {
@@ -100,7 +109,8 @@ public final class GatewayClient {
         try {
             HttpResponse<String> response =
                     http.send(builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            return new Response(response.statusCode(), response.body());
+            return new Response(response.statusCode(), response.body(),
+                    EndpointOutcome.parse(response.headers().firstValue(EndpointOutcome.HEADER).orElse(null)));
         } catch (IOException e) {
             throw new GatewayUnavailableException(timeout.toMillis(), e);
         } catch (InterruptedException e) {
@@ -130,11 +140,14 @@ public final class GatewayClient {
     }
 
     /** 网关应答（原样保留状态码与体，供工具层映射成统一结果）。 */
-    public record Response(int status, String body) {
+    public record Response(int status, String body, EndpointOutcome outcome) {
+        public Response(int status, String body) { this(status, body, null); }
         public boolean ok() {
             return status >= 200 && status < 300;
         }
     }
+
+    java.time.Duration defaultTimeout() { return readTimeout; }
 
     /** 网关不可达 / 超时（§9.2 降级矩阵：LLM 与数据面故障都要给统一措辞，不静默失败）。 */
     public static final class GatewayUnavailableException extends RuntimeException {
@@ -149,6 +162,11 @@ public final class GatewayClient {
 
         public boolean isTimeout() {
             return timeout;
+        }
+
+        public boolean wasNotSent() {
+            return getCause() instanceof java.net.http.HttpConnectTimeoutException
+                    || getCause() instanceof java.net.ConnectException || getCause() instanceof java.net.UnknownHostException;
         }
     }
 }

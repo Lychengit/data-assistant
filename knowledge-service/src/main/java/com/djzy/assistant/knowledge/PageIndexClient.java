@@ -23,15 +23,18 @@ public class PageIndexClient extends InternalModelClient {
     SearchResult search(String library, String query) {
         JsonNode response = invoke("/internal/search", Map.of("library", library, "query", query), Duration.ofMinutes(2));
         SearchPayload payload = SearchPayload.read(response);
-        if (!payload.hasResults()) return new SearchResult(payload, null, false, List.of());
+        if (!payload.hasResults()) return new SearchResult(payload, null, false, List.of(), null);
         JsonNode observed = response.path("observedSources");
         boolean traceComplete = response.path("traceComplete").asBoolean(false) && observed.isArray();
         JsonNode judgment = response.path("judgment");
         String text = judgment.isTextual() && !judgment.asText().isBlank() ? judgment.asText() : null;
-        return new SearchResult(payload, text, traceComplete, SearchPayload.readElements(observed, JsonNode::asText));
+        JsonNode limited = response.path("excerptLimited");
+        return new SearchResult(payload, text, traceComplete, SearchPayload.readElements(observed, JsonNode::asText),
+                limited.isBoolean() ? limited.booleanValue() : null);
     }
 
-    record SearchResult(SearchPayload payload, String judgment, boolean traceComplete, List<String> observedSources) {}
+    record SearchResult(SearchPayload payload, String judgment, boolean traceComplete, List<String> observedSources,
+                        Boolean excerptLimited) {}
 
     public JsonNode findDocument(String library, UUID documentId) {
         return invokeWithoutModel("/internal/lookup", Map.of("library", library, "documentId", documentId.toString()),
@@ -53,6 +56,11 @@ public class PageIndexClient extends InternalModelClient {
     public JsonNode deleteDocument(String library, UUID documentId, String indexId) {
         return invokeWithoutModel("/internal/delete", Map.of("library", library, "documentId", documentId.toString(), "indexId", indexId),
                 Duration.ofMinutes(30));
+    }
+
+    public String observeCleanup(String library, UUID document, String indexId) {
+        return invokeWithoutModel("/internal/cleanup-status", Map.of("library", library, "documentId", document.toString(),
+                "indexId", indexId), Duration.ofSeconds(4)).path("status").asText();
     }
 
     public JsonNode deleteExtraIndex(String library,UUID documentId,String indexId,String keepIndexId) {

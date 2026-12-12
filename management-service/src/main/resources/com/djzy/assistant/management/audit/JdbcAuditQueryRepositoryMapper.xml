@@ -1,11 +1,22 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.djzy.assistant.management.audit.JdbcAuditQueryRepository">
+    <select id="traceForRequest" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        SELECT trace_id FROM tool_call WHERE endpoint_request_id=#{requestId} AND created_at &gt;= #{start} AND created_at &lt; #{end}
+        UNION
+        SELECT trace_id FROM data_access_audit WHERE request_id=#{requestId} AND trace_id IS NOT NULL AND created_at &gt;= #{start} AND created_at &lt; #{end}
+        UNION
+        SELECT trace_id FROM permission_audit WHERE request_id=#{requestId} AND created_at &gt;= #{start} AND created_at &lt; #{end}
+    </select>
     <select id="toolCalls" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
-        SELECT id, trace_id, turn_id, tool_name, args, result_size, status, error, latency_ms, created_at
-          FROM tool_call
-         WHERE trace_id = #{traceId} AND created_at &gt;= #{start} AND created_at &lt; #{end}
-         ORDER BY created_at, id
+        SELECT t.*,
+               (SELECT COUNT(*) FROM data_access_audit a WHERE a.request_id=t.endpoint_request_id AND a.trace_id=t.trace_id
+                 AND a.created_at &gt;= #{start} AND a.created_at &lt; #{end}) AS business_audits,
+               (SELECT COUNT(*) FROM permission_audit p WHERE p.request_id=t.endpoint_request_id AND p.trace_id=t.trace_id
+                 AND p.created_at &gt;= #{start} AND p.created_at &lt; #{end}) AS permission_audits
+          FROM tool_call t
+         WHERE t.trace_id = #{traceId} AND t.created_at &gt;= #{start} AND t.created_at &lt; #{end}
+         ORDER BY t.created_at, t.id
          LIMIT #{limit}
     </select>
 
@@ -38,15 +49,17 @@
         SELECT id, request_id, trace_id, caller_key_id, user_id, service, http_method, http_path, skill_code,
         scope_snapshot, outcome, reason, row_count, truncated, created_at FROM data_access_audit WHERE created_at &gt;= #{start} AND created_at &lt; #{end}
         <if test="requestId != null">AND request_id = #{requestId}</if>
+        <if test="traceId != null">AND trace_id = #{traceId}</if>
         <if test="userId != null">AND user_id = #{userId}</if>
         <if test="httpPath != null">AND http_path = #{httpPath}</if>
         <if test="outcome != null">AND outcome = #{outcome}</if>
          ORDER BY created_at DESC, id DESC LIMIT #{limit}
     </select>
     <select id="permissionAudits" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
-        SELECT id, trace_id, user_id, role_ids, tool_name, decision, reason, scope_snapshot, created_at FROM permission_audit WHERE created_at &gt;= #{start} AND created_at &lt; #{end}
+        SELECT id, trace_id, request_id, user_id, role_ids, tool_name, decision, reason, scope_snapshot, created_at FROM permission_audit WHERE created_at &gt;= #{start} AND created_at &lt; #{end}
         <if test="traceId != null">AND trace_id = #{traceId}</if>
         <if test="userId != null">AND user_id = #{userId}</if>
+        <if test="requestId != null">AND request_id = #{requestId}</if>
         <if test="decision != null">AND decision = #{decision}</if>
          ORDER BY created_at DESC, id DESC LIMIT #{limit}
     </select>
@@ -83,6 +96,7 @@
     </select>
     <select id="countDeniedPermissions" resultType="long">
         SELECT count(*) FROM permission_audit WHERE created_at &gt;= #{start} AND created_at &lt; #{end} AND decision = 'DENY'
+          AND (reason IS NULL OR SUBSTRING(reason, 1, 11) &lt;&gt; 'DOWNSTREAM_')
     </select>
     <select id="countLlmCalls" resultType="long">
         SELECT count(*) FROM llm_call WHERE created_at &gt;= #{start} AND created_at &lt; #{end}
@@ -91,13 +105,17 @@
         SELECT count(*) FROM llm_call WHERE created_at &gt;= #{start} AND created_at &lt; #{end} AND status IS NOT NULL AND status &lt;&gt; 'ok'
     </select>
     <select id="sumPromptTokens" resultType="java.math.BigDecimal">
-        SELECT coalesce(sum(tokens_in), 0) FROM llm_call WHERE created_at &gt;= #{start} AND created_at &lt; #{end}
+        SELECT sum(tokens_in) FROM llm_call WHERE created_at &gt;= #{start} AND created_at &lt; #{end}
     </select>
     <select id="sumCompletionTokens" resultType="java.math.BigDecimal">
-        SELECT coalesce(sum(tokens_out), 0) FROM llm_call WHERE created_at &gt;= #{start} AND created_at &lt; #{end}
+        SELECT sum(tokens_out) FROM llm_call WHERE created_at &gt;= #{start} AND created_at &lt; #{end}
     </select>
     <select id="sumLlmCost" resultType="java.math.BigDecimal">
-        SELECT coalesce(sum(cost), 0) FROM llm_call WHERE created_at &gt;= #{start} AND created_at &lt; #{end}
+        SELECT sum(cost) FROM llm_call WHERE created_at &gt;= #{start} AND created_at &lt; #{end}
+    </select>
+    <select id="llmUsageSamples" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        SELECT count(tokens_in) AS "tokensIn", count(tokens_out) AS "tokensOut", count(cost) AS "cost"
+          FROM llm_call WHERE created_at &gt;= #{start} AND created_at &lt; #{end}
     </select>
     <select id="llmLatencies" resultType="long">
         SELECT latency_ms FROM llm_call WHERE created_at &gt;= #{start} AND created_at &lt; #{end} AND latency_ms IS NOT NULL
@@ -106,10 +124,12 @@
         SELECT count(*) FROM tool_call WHERE created_at &gt;= #{start} AND created_at &lt; #{end}
     </select>
     <select id="countFailedToolCalls" resultType="long">
-        SELECT count(*) FROM tool_call WHERE created_at &gt;= #{start} AND created_at &lt; #{end} AND status IS NOT NULL AND status &lt;&gt; 'ok'
+        SELECT count(*) FROM tool_call WHERE created_at &gt;= #{start} AND created_at &lt; #{end}
+          AND LOWER(status) IN ('error', 'failed', 'failure', 'denied', 'timeout', 'rejected')
     </select>
     <select id="countInterfaceToolCalls" resultType="long">
-        SELECT count(*) FROM tool_call WHERE created_at &gt;= #{start} AND created_at &lt; #{end} AND tool_name LIKE 'iface\_%'
+        SELECT count(*) FROM tool_call WHERE created_at &gt;= #{start} AND created_at &lt; #{end}
+          AND (tool_name = 'call_interface' OR SUBSTRING(tool_name, 1, 6) = 'iface_')
     </select>
     <select id="countConfigChanges" resultType="long">
         SELECT count(*) FROM config_audit WHERE created_at &gt;= #{start} AND created_at &lt; #{end}

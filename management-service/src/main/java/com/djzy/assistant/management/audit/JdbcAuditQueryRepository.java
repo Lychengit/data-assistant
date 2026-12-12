@@ -37,11 +37,17 @@ public final class JdbcAuditQueryRepository implements AuditQueryRepository {
     @Override
     public List<Map<String, Object>> dataAccess(
             AuditWindow window, String requestId, String userId, String httpPath, String outcome) {
+        return dataAccess(window, requestId, null, userId, httpPath, outcome);
+    }
+
+    private List<Map<String, Object>> dataAccess(
+            AuditWindow window, String requestId, String traceId, String userId, String httpPath, String outcome) {
         return sqlMapper.rows("dataAccess", params(
                 "limit", window.limit(),
                 "start", start(window),
                 "end", end(window),
                 "requestId", normalizedFilter(requestId, false),
+                "traceId", traceId,
                 "userId", normalizedFilter(userId, false),
                 "httpPath", normalizedFilter(httpPath, false),
                 "outcome", normalizedFilter(outcome, true)), rs -> {
@@ -67,17 +73,24 @@ public final class JdbcAuditQueryRepository implements AuditQueryRepository {
 
     @Override
     public List<Map<String, Object>> permissionAudits(AuditWindow window, String traceId, String userId, String decision) {
+        return permissionAudits(window, traceId, null, userId, decision);
+    }
+
+    private List<Map<String, Object>> permissionAudits(
+            AuditWindow window, String traceId, String requestId, String userId, String decision) {
         return sqlMapper.rows("permissionAudits", params(
                 "limit", window.limit(),
                 "start", start(window),
                 "end", end(window),
                 "traceId", normalizedFilter(traceId, false),
+                "requestId", requestId,
                 "userId", normalizedFilter(userId, false),
                 "decision", normalizedFilter(decision, true)), rs -> {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("id", rs.getLong("id"));
             row.put("traceId", rs.getString("trace_id"));
             row.put("userId", rs.getString("user_id"));
+            row.put("requestId", rs.getString("request_id"));
             row.put("roleIds", json(rs.getString("role_ids")));
             row.put("toolName", rs.getString("tool_name"));
             row.put("decision", rs.getString("decision"));
@@ -132,50 +145,57 @@ public final class JdbcAuditQueryRepository implements AuditQueryRepository {
     @Override
     public Map<String, Object> trace(String requestId, String traceId, AuditWindow window) {
         Map<String, Object> chain = new LinkedHashMap<>();
-        // 数据访问以 requestId 串联（§20.4）；编排侧其余事实表以 traceId 串联（§8.3）。
-        chain.put("dataAccess", dataAccess(window, requestId, null, null, null));
-        chain.put("permissionAudits", permissionAudits(window, traceId, null, null));
-        chain.put("toolCalls", traceId == null || traceId.isBlank() ? List.of() : toolCalls(traceId, window));
-        chain.put("llmCalls", traceId == null || traceId.isBlank() ? List.of() : llmCalls(traceId, window));
-        chain.put("steps", traceId == null || traceId.isBlank() ? List.of() : steps(traceId, window));
-        chain.put("turns", traceId == null || traceId.isBlank() ? List.of() : turns(traceId, window));
-        chain.put("mismatches", mismatches(chain));
+        String selectedRequest = normalizedFilter(requestId, false);
+        String selectedTrace = normalizedFilter(traceId, false);
+        var traces = selectedRequest == null ? List.<String>of() : sqlMapper.rows("traceForRequest",
+                params("requestId", selectedRequest, "start", start(window), "end", end(window)),
+                row -> row.getString("trace_id"));
+        boolean mismatch = selectedTrace != null && selectedRequest != null && !traces.contains(selectedTrace);
+        if (selectedTrace == null && traces.size() == 1) selectedTrace = traces.getFirst();
+        boolean search = !mismatch && (selectedRequest != null || selectedTrace != null);
+        boolean hasRound = search && selectedTrace != null;
+        chain.put("correlation", mismatch ? "unverified" : selectedRequest != null && hasRound ? "verified" : "partial");
+
+        var access = search ? dataAccess(window, selectedRequest, selectedTrace, null, null, null) : List.<Map<String, Object>>of();
+        var calls = hasRound ? toolCalls(selectedTrace, window) : List.<Map<String, Object>>of();
+        chain.put("dataAccess", access);
+        chain.put("permissionAudits", search ? permissionAudits(window, selectedTrace, selectedRequest, null, null) : List.of());
+        chain.put("toolCalls", calls);
+        chain.put("llmCalls", hasRound ? llmCalls(selectedTrace, window) : List.of());
+        chain.put("steps", hasRound ? steps(selectedTrace, window) : List.of());
+        chain.put("turns", hasRound ? turns(selectedTrace, window) : List.of());
+        chain.put("mismatches", mismatches(calls, access));
         return chain;
     }
 
-    /**
-     * 链路一致性告警（§20.4：两者以 requestId 关联，**不一致即告警**）。
-     *
-     * <p>骨架期判据：agent 侧记了接口类工具调用（{@code iface_*}），接口服务却没有对应的
-     * {@code data_access_audit} 记录 → 告警。反向（接口服务有记录、编排侧没有）多为技能/直连调用，不算异常。
-     */
-    private static List<Map<String, Object>> mismatches(Map<String, Object> chain) {
-        @SuppressWarnings("unchecked")
-        List<Map<String, Object>> toolCalls = (List<Map<String, Object>>) chain.get("toolCalls");
-        @SuppressWarnings("unchecked")
-        List<Map<String, Object>> dataAccess = (List<Map<String, Object>>) chain.get("dataAccess");
-        long ifaceCalls = toolCalls.stream()
-                .map(row -> String.valueOf(row.get("toolName")))
-                .filter(name -> name.startsWith(ApiRoute.TOOL_PREFIX))
-                .count();
+    private static List<Map<String, Object>> mismatches(List<Map<String, Object>> calls, List<Map<String, Object>> access) {
         List<Map<String, Object>> warnings = new ArrayList<>();
-        if (ifaceCalls > dataAccess.size()) {
-            Map<String, Object> warning = new LinkedHashMap<>();
-            warning.put("code", "AGENT_IFACE_CALL_WITHOUT_DATA_ACCESS_AUDIT");
-            warning.put("message", "agent 侧记了接口调用，接口服务没有对应的数据访问审计（§20.4 不一致告警）");
-            warning.put("agentIfaceCalls", ifaceCalls);
-            warning.put("dataAccessRecords", dataAccess.size());
-            warnings.add(warning);
+        for (var call : calls) {
+            if ("missing_business_audit".equals(call.get("correlation"))) {
+                warnings.add(Map.of("code", "AGENT_IFACE_CALL_WITHOUT_DATA_ACCESS_AUDIT",
+                        "message", "本次医生接口已完成，当前时间窗内未找到对应的业务审计",
+                        "requestId", call.get("requestId")));
+            }
         }
-        long denied = dataAccess.stream().filter(row -> !"ALLOW".equals(row.get("outcome"))).count();
-        if (denied > 0) {
-            Map<String, Object> warning = new LinkedHashMap<>();
-            warning.put("code", "DATA_ACCESS_NOT_ALLOWED");
-            warning.put("message", "本链路存在被拒或失败的数据访问");
-            warning.put("count", denied);
-            warnings.add(warning);
-        }
+        long denied = access.stream().filter(row -> !"ALLOW".equals(row.get("outcome"))).count();
+        if (denied > 0) warnings.add(Map.of("code", "DATA_ACCESS_NOT_ALLOWED",
+                "message", "本链路存在被拒或失败的数据访问", "count", denied));
         return warnings;
+    }
+
+    private static String callCorrelation(String requestId, String tool, String endpoint, String outcome,
+            long businessAudits, long permissionAudits) {
+        if (requestId == null) {
+            return tool.startsWith(ApiRoute.TOOL_PREFIX) || "call_interface".equals(tool) ? "legacy_unlinked" : "local_tool";
+        }
+        if (businessAudits > 0) return "business_audit_found";
+        if ("NOT_SENT".equals(outcome)) return "not_sent";
+        if ("REJECTED".equals(outcome)) return "rejected";
+        if ("UNKNOWN".equals(outcome)) return "outcome_unknown";
+        // 当前医生服务负责数据访问审计。知识检索和定时计划没有承诺写这张业务审计表。
+        if ("COMPLETED".equals(outcome) && endpoint != null && endpoint.startsWith("doctor."))
+            return "missing_business_audit";
+        return permissionAudits > 0 ? "gateway_audit_found" : "no_audit_found";
     }
 
     private List<Map<String, Object>> toolCalls(String traceId, AuditWindow window) {
@@ -184,6 +204,18 @@ public final class JdbcAuditQueryRepository implements AuditQueryRepository {
                     row.put("id", rs.getLong("id"));
                     row.put("turnId", rs.getString("turn_id"));
                     row.put("toolName", rs.getString("tool_name"));
+                    var requestId = rs.getString("endpoint_request_id");
+                    var endpoint = rs.getString("endpoint_code");
+                    var outcome = rs.getString("endpoint_outcome");
+                    long businessAudits = rs.getLong("business_audits");
+                    long permissionAudits = rs.getLong("permission_audits");
+                    row.put("requestId", requestId);
+                    row.put("endpointCode", endpoint);
+                    row.put("endpointOutcome", outcome);
+                    row.put("businessAudits", businessAudits);
+                    row.put("permissionAudits", permissionAudits);
+                    row.put("correlation", callCorrelation(requestId, rs.getString("tool_name"), endpoint, outcome,
+                            businessAudits, permissionAudits));
                     row.put("args", json(rs.getString("args")));
                     row.put("resultSize", rs.getObject("result_size"));
                     row.put("status", rs.getString("status"));
@@ -271,6 +303,7 @@ public final class JdbcAuditQueryRepository implements AuditQueryRepository {
         llm.put("tokensIn", decimal("sumPromptTokens", window));
         llm.put("tokensOut", decimal("sumCompletionTokens", window));
         llm.put("cost", decimal("sumLlmCost", window));
+        llm.put("usageSamples", sqlMapper.one("llmUsageSamples", params("start", start(window), "end", end(window))));
         List<Long> latencies = latencies("llmLatencies", window);
         llm.put("latencyP50Ms", percentile(latencies, 50));
         llm.put("latencyP95Ms", percentile(latencies, 95));
@@ -307,8 +340,7 @@ public final class JdbcAuditQueryRepository implements AuditQueryRepository {
     }
 
     private java.math.BigDecimal decimal(String statement, AuditWindow window) {
-        java.math.BigDecimal value = sqlMapper.one(statement, params("start", start(window), "end", end(window)));
-        return value == null ? java.math.BigDecimal.ZERO : value;
+        return sqlMapper.one(statement, params("start", start(window), "end", end(window)));
     }
 
     private List<Long> latencies(String statement, AuditWindow window) {

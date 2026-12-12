@@ -4,6 +4,8 @@ import static com.djzy.assistant.common.persistence.mybatis.SqlMapper.params;
 
 import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
 import java.util.List;
+import java.util.Map;
+import java.util.Locale;
 import java.util.Optional;
 import javax.sql.DataSource;
 
@@ -26,7 +28,15 @@ public final class JdbcMetricDictionary implements MetricDictionary {
                 rs.getString("name"),
                 rs.getString("unit"),
                 rs.getInt("rounding"),
-                rs.getString("basis")));
+                rs.getString("basis"), rs.getString("definition"), rs.getString("time_basis")));
         return rows.stream().findFirst();
+    }
+
+    @Override
+    public List<Map<String, Object>> options(String query, String cursor, int limit) {
+        // 按字面匹配关键词，空关键词浏览全部。游标始终绑定参数。
+        String term = query == null ? "" : query.strip().toLowerCase(Locale.ROOT);
+        String pattern = "%" + term.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
+        return sqlMapper.list("metricOptions", params("pattern", pattern, "cursor", cursor, "limit", limit));
     }
 }

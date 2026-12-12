@@ -108,6 +108,87 @@ public class KnowledgeDocumentMaintenance {
         complete(task, library, deleting, selection);
     }
 
+    public record CleanupCheck(String status, String message) {}
+
+    public CleanupCheck reviewCleanup(String library, UUID document, long taskId, UUID execution, String actor) {
+        if (library == null || document == null || taskId < 1 || execution == null || actor == null || actor.isBlank())
+            throw new IllegalArgumentException("缺少清理任务信息");
+        var record = updates.execute(tx -> taskMapper.lockOwned(taskId, execution, "reconcile"));
+        if (record == null || !library.equals(record.get("library_code")) || !document.equals(record.get("document_id"))
+                || !(record.get("cleanup_step") instanceof String step)
+                || !(KnowledgeTasks.DELETE_DOCUMENT.equals(record.get("kind")) || KnowledgeTasks.REPROCESS_DOCUMENT.equals(record.get("kind"))))
+            throw new KnowledgeDocuments.Conflict("待核实任务已经变化，请刷新资料状态");
+        return checkCleanup(taskId, execution, document, library, KnowledgeTasks.DELETE_DOCUMENT.equals(record.get("kind")), step, actor);
+    }
+
+    /** 自动扫描只登记已完成步骤。管理员可在证实目标仍存在后继续原清理任务。 */
+    String reconcileCleanup(long taskId, UUID execution, UUID document, String library, boolean deleting, String step) {
+        return checkCleanup(taskId, execution, document, library, deleting, step, null).message();
+    }
+
+    private CleanupCheck checkCleanup(long taskId, UUID execution, UUID document, String library, boolean deleting, String step, String actor) {
+        try (var session = sessions.openSession(true)) {
+            var lock = session.getMapper(KnowledgeDeletionMapper.class);
+            if (!lock.tryLock(document)) return recordCheck(taskId, execution, step, "busy", "上一执行者仍持有资料清理锁，请等待", actor);
+            try {
+                var doc = deleting ? deletion.get(library, document) : reprocess.get(library, document);
+                if (doc == null) return new CleanupCheck("changed", "资料状态已变化，请核对维护记录");
+                String outcome;
+                try {
+                    outcome = "files".equals(step) ? observeFiles(doc, deleting) : indexes.observe(step, library, document, doc);
+                } catch (RuntimeException e) {
+                    log.warn("资料清理步骤暂不可核实 taskId={} step={} type={}", taskId, step, e.getClass().getSimpleName());
+                    outcome = "unknown";
+                }
+                if ("busy".equals(outcome))
+                    return recordCheck(taskId, execution, step, outcome, "索引组件仍有操作，请等待本次清理结束", actor);
+                if ("present".equals(outcome)) {
+                    if (actor == null) return recordCheck(taskId, execution, step, outcome, "清理目标仍存在，管理员可核实并继续原清理任务", null);
+                    return updates.execute(tx -> {
+                        if (taskMapper.observeMaintenance(taskId, execution, step, "present", null, actor) != 1)
+                            return new CleanupCheck("changed", "任务状态已变化，请刷新后查看");
+                        requireUpdated(taskMapper.retryMaintenanceAfterCleanup(taskId, execution, step));
+                        return new CleanupCheck("queued", "已确认目标仍存在，原清理任务已重新排队");
+                    });
+                }
+                if (!"deleted".equals(outcome))
+                    return recordCheck(taskId, execution, step, "unknown", "暂无法确定清理目标的状态，请检查对应组件或对象存储后再次核实", actor);
+                return updates.execute(tx -> {
+                    var owned = taskMapper.lockOwned(taskId, execution, "reconcile");
+                    if (owned == null || !step.equals(owned.get("cleanup_step")))
+                        return new CleanupCheck("changed", "任务状态已变化，请刷新后查看");
+                    int updated = switch (step) {
+                        case "relation" -> deleting ? deletion.markRelationDone(document) : reprocess.relationDone(document);
+                        case "document" -> deleting ? deletion.markPageDone(document) : reprocess.pageDone(document);
+                        case "files" -> deleting ? deletion.markFilesDone(document) : reprocess.parsedDone(document);
+                        default -> throw new IllegalStateException("未知清理步骤");
+                    };
+                    requireUpdated(updated);
+                    requireUpdated(taskMapper.observeMaintenance(taskId, execution, step, "deleted", null, actor));
+                    requireUpdated(taskMapper.retryMaintenanceAfterCleanup(taskId, execution, step));
+                    return new CleanupCheck("continued", "已确认这一步清理完成，任务将继续处理后续步骤");
+                });
+            } finally {
+                lock.unlock(document);
+            }
+        }
+    }
+
+    private CleanupCheck recordCheck(long taskId, UUID execution, String step, String observation, String reason, String actor) {
+        return taskMapper.observeMaintenance(taskId, execution, step, observation, reason, actor) == 1
+                ? new CleanupCheck(observation, reason) : new CleanupCheck("changed", "任务状态已变化，请刷新后查看");
+    }
+
+    private String observeFiles(Map<String, Object> doc, boolean deleting) {
+        if (deleting && !(doc.get("storage_key") instanceof String)) return "unknown";
+        return missingOrUnset((String) doc.get("parsed_storage_key"))
+                && (!deleting || missingOrUnset((String) doc.get("storage_key"))) ? "deleted" : "present";
+    }
+
+    private boolean missingOrUnset(String key) {
+        return key == null || !storage.exists(key) && !storage.list(key).contains(key);
+    }
+
     private String pageTarget(KnowledgeTasks.Claimed task, String library, Map<String,Object> doc, boolean deleting) {
         UUID id = task.documentId();
         if (doc.get("pageindex_id") instanceof String existing) return existing;

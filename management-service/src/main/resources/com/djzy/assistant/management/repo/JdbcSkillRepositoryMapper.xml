@@ -39,7 +39,7 @@
     </update>
     <update id="updateSkill">
         UPDATE sys_skill SET name=#{name}, description=#{description}, param_schema=#{schema}<if test="jsonbCast">::jsonb</if>,
-          lifecycle_revision=lifecycle_revision+1, updated_at=#{now} WHERE skill_code=#{code} AND status='active'
+          lifecycle_revision=lifecycle_revision+1, updated_at=#{now} WHERE skill_code=#{code} AND status IN ('active','disabled')
     </update>
     <update id="insertSkill">
         INSERT INTO sys_skill (skill_code,name,description,read_only,param_schema,status,created_at,updated_at) VALUES (#{code},#{name},#{description},TRUE,#{schema}<if test="jsonbCast">::jsonb</if>,'active',#{createdAt},#{updatedAt})

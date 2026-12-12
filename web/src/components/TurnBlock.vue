@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import { Activity, ChartNoAxesCombined, Check, ChevronDown, CircleHelp, Clock3, Copy, Download, ExternalLink, FileText, LibraryBig, ShieldAlert, TriangleAlert } from "lucide-vue-next";
 import { downloadScheduledReport, scheduledReport } from "@/api/agent";
 import AdminDialog from "@/views/admin/AdminDialog.vue";
+import MessageTime from "@/components/MessageTime.vue";
 import { renderChatMarkdown, webLink } from "@/lib/chatMarkdown";
 import type { Card, Turn } from "@/lib/turn";
 
@@ -129,6 +130,7 @@ async function copyAnswer(): Promise<void> {
   <article class="turn">
     <div v-if="!turn.scheduledLabel && turn.question" class="question">
       <span class="sr-only">你</span><div>{{ turn.question }}</div>
+      <MessageTime v-if="turn.questionAtMs" class="question-time" :at-ms="turn.questionAtMs" label="发送" />
     </div>
 
     <div class="reply">
@@ -136,6 +138,10 @@ async function copyAnswer(): Promise<void> {
       <div class="reply-content">
         <div class="reply-title"><strong>数据助手</strong>
           <span v-if="turn.scheduledLabel" class="scheduled"><Clock3 :size="13" /> {{ turn.scheduledLabel }}</span>
+          <MessageTime v-if="turn.scheduledPublishedAtMs" class="scheduled-published-time" :at-ms="turn.scheduledPublishedAtMs"
+            :time-zone="turn.scheduledTimeZone" label="发布" always-visible />
+          <MessageTime v-else-if="!turn.scheduledLabel && answerText && turn.replyAtMs"
+            :at-ms="turn.replyAtMs" label="回复" />
         </div>
 
         <div v-if="turn.status === 'running' && !answerText && !turn.confirm" class="working" role="status">
@@ -246,6 +252,14 @@ async function copyAnswer(): Promise<void> {
 .turn:last-child { margin-bottom: 0; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .question { justify-self: end; max-width: min(82%, 620px); min-width: 0; border: 1px solid #dce9de; border-radius: 14px 14px 3px 14px; padding: 10px 14px; background: #e8f1e9; color: var(--chat-ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.question-time { display: flex; justify-content: flex-end; }
+.scheduled-published-time { flex-basis: 100%; }
+@media (hover: hover) and (pointer: fine) {
+  .question:hover :deep(.message-time-tooltip), .reply:hover :deep(.message-time-tooltip) {
+    visibility: visible;
+  }
+  .question-time :deep(.message-time-tooltip) { inset-inline: auto 0; }
+}
 .reply { display: grid; grid-template-columns: 31px minmax(0, 1fr); gap: 10px; }
 .reply-avatar { display: grid; place-items: center; width: 31px; height: 31px; border-radius: 9px; background: var(--chat-accent); color: #fff; }
 .reply-content { min-width: 0; display: grid; gap: 10px; }

@@ -1,5 +1,7 @@
 package com.djzy.assistant.gateway.web;
 
+import com.djzy.assistant.common.api.EndpointOutcome;
+
 import com.djzy.assistant.gateway.scheduled.ScheduledGatewayIdentity;
 import org.springframework.web.bind.annotation.RequestAttribute;
 
@@ -109,7 +111,7 @@ public class GatewayDataController {
             throw e;
         } catch (RuntimeException e) {
             audit.deny("ENDPOINT_CATALOG_UNAVAILABLE");
-            return error(HttpStatus.SERVICE_UNAVAILABLE, UnifiedErrors.SERVICE_UNAVAILABLE);
+            return notSent(HttpStatus.SERVICE_UNAVAILABLE, UnifiedErrors.SERVICE_UNAVAILABLE);
         }
         if (metadata == null) {
             audit.deny("ENDPOINT_NOT_FOUND_OR_FORBIDDEN");
@@ -133,7 +135,16 @@ public class GatewayDataController {
     }
 
     public record CodeCallRequest(String endpointCode, String skillCode, String requestId, Map<String, Object> args,
-            String sessionId, String confirmId) {}
+            String sessionId, String confirmId, String expectedMetadataVersion, Long deadlineEpochMs) {
+        public CodeCallRequest(String endpointCode, String skillCode, String requestId, Map<String, Object> args,
+                String sessionId, String confirmId) {
+            this(endpointCode, skillCode, requestId, args, sessionId, confirmId, null, null);
+        }
+        public CodeCallRequest(String endpointCode, String skillCode, String requestId, Map<String, Object> args,
+                String sessionId, String confirmId, String expectedMetadataVersion) {
+            this(endpointCode, skillCode, requestId, args, sessionId, confirmId, expectedMetadataVersion, null);
+        }
+    }
 
     private ResponseEntity<String> performCall(CodeCallRequest request, UserContext userContext,
             PermissionAuditRecorder audit, InterfaceMetadata metadata, ApiDescriptor descriptor,
@@ -149,7 +160,7 @@ public class GatewayDataController {
             // 计数存储不可用 = 算不出配额。不静默放行（等于把限速整条丢掉），也不退化成「本实例自己数」，
             // 如实报服务不可用——调用方看到的应当是 503，而不是「你太快了」。
             log.error("用户限速计数不可用，拒绝放行：userId={}", userId, e);
-            return error(HttpStatus.SERVICE_UNAVAILABLE, UnifiedErrors.SERVICE_UNAVAILABLE);
+            return notSent(HttpStatus.SERVICE_UNAVAILABLE, UnifiedErrors.SERVICE_UNAVAILABLE);
         }
         if (!withinQuota) {
             return error(HttpStatus.TOO_MANY_REQUESTS, UnifiedErrors.RATE_LIMITED);
@@ -173,11 +184,24 @@ public class GatewayDataController {
             return error(HttpStatus.FORBIDDEN, UnifiedErrors.FORBIDDEN);
         }
 
+        if (!isBlank(request.expectedMetadataVersion()) && !metadata.metadataVersion().equals(request.expectedMetadataVersion())) {
+            audit.deny("ENDPOINT_CONTRACT_CHANGED");
+            // 详情变更时先引导刷新，确认还未消费，请求也未送往业务服务。
+            return ResponseEntity.status(HttpStatus.CONFLICT).contentType(MediaType.APPLICATION_JSON)
+                    .header(EndpointOutcome.HEADER, EndpointOutcome.NOT_SENT.name())
+                    .body("{\"code\":\"ENDPOINT_CONTRACT_CHANGED\",\"error\":\"接口说明已更新，请重新读取详情后填写参数\"}");
+        }
+
+        if (request.deadlineEpochMs() != null && request.deadlineEpochMs() - System.currentTimeMillis() <= 200) {
+            audit.deny("CALL_BUDGET_EXPIRED");
+            return notSent(HttpStatus.REQUEST_TIMEOUT, "本次调用的剩余时间不足");
+        }
+
         // G4：熔断（按接口隔离，不是按服务——一个接口拖垮整个服务的转发没有道理）
         CircuitBreakerRegistry.Breaker breaker = breakers.forKey(descriptor.route().toString());
         if (!breaker.allowRequest()) {
             audit.deny("CIRCUIT_OPEN");
-            return error(HttpStatus.SERVICE_UNAVAILABLE, UnifiedErrors.SERVICE_UNAVAILABLE);
+            return notSent(HttpStatus.SERVICE_UNAVAILABLE, UnifiedErrors.SERVICE_UNAVAILABLE);
         }
 
         // 只在授权及熔断检查通过后消费凭据，避免无权或不可执行的请求浪费确认。
@@ -194,7 +218,7 @@ public class GatewayDataController {
         boolean trackedWrite = scheduled != null && descriptor.kind().isWrite();
         if (trackedWrite && !scheduled.beginWrite()) {
             audit.deny("SCHEDULED_WRITE_NOT_AVAILABLE");
-            return error(HttpStatus.CONFLICT, UnifiedErrors.SERVICE_UNAVAILABLE);
+            return notSent(HttpStatus.CONFLICT, UnifiedErrors.SERVICE_UNAVAILABLE);
         }
 
         // G5：放行也记账（谁 / 哪个接口 / 什么时候）
@@ -209,9 +233,10 @@ public class GatewayDataController {
         ApiEnvelope<Map<String, Object>> envelope = new ApiEnvelope<>(caller, request.args());
         boolean uncertain = true;
         try {
-            DownstreamResponse response = downstream.send(envelope, descriptor);
+            DownstreamResponse response = request.deadlineEpochMs() == null ? downstream.send(envelope, descriptor)
+                    : downstream.send(envelope, descriptor, request.deadlineEpochMs());
             // 收到 5xx 也可能已发生业务写入，保留待核实状态。
-            uncertain = response.status() >= 500;
+            uncertain = response.status() == 408 || response.status() >= 500;
             if (HttpStatusCode.valueOf(response.status()).is5xxServerError()) {
                 breaker.recordFailure();
             } else {
@@ -220,22 +245,34 @@ public class GatewayDataController {
             int status = response.isSuccess() ? HttpStatus.OK.value() : response.status();
             return ResponseEntity.status(status)
                     .contentType(MediaType.APPLICATION_JSON)
+                    .header(EndpointOutcome.HEADER, (uncertain ? EndpointOutcome.UNKNOWN
+                            : response.isSuccess() ? EndpointOutcome.COMPLETED : EndpointOutcome.REJECTED).name())
                     .body(response.body());
         } catch (DownstreamUnavailableException e) {
             breaker.recordFailure();
             audit.deny(e.isTimeout() ? "DOWNSTREAM_TIMEOUT" : "DOWNSTREAM_UNAVAILABLE");
             log.warn("接口服务不可用 endpointCode={} timeout={} message={}", endpointCode, e.isTimeout(), e.getMessage());
-            return error(
+            uncertain = !e.wasNotSent();
+            return problem(
                     e.isTimeout() ? HttpStatus.GATEWAY_TIMEOUT : HttpStatus.BAD_GATEWAY,
-                    UnifiedErrors.SERVICE_UNAVAILABLE);
+                    UnifiedErrors.SERVICE_UNAVAILABLE, uncertain ? EndpointOutcome.UNKNOWN : EndpointOutcome.NOT_SENT);
         } finally {
             if (trackedWrite) scheduled.endWrite(uncertain);
         }
     }
 
     private static ResponseEntity<String> error(HttpStatus status, String message) {
+        return problem(status, message, EndpointOutcome.REJECTED);
+    }
+
+    private static ResponseEntity<String> notSent(HttpStatus status, String message) {
+        return problem(status, message, EndpointOutcome.NOT_SENT);
+    }
+
+    private static ResponseEntity<String> problem(HttpStatus status, String message, EndpointOutcome outcome) {
         return ResponseEntity.status(status)
                 .contentType(MediaType.APPLICATION_JSON)
+                .header(EndpointOutcome.HEADER, outcome.name())
                 .body("{\"error\":\"" + message + "\"}");
     }
 

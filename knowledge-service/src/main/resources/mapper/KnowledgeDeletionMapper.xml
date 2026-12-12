@@ -11,6 +11,9 @@
   <select id="findGroup" resultType="string">
     SELECT CAST(document_group_id AS text) FROM knowledge_document WHERE library_code=#{library} AND id=#{id}
   </select>
+  <select id="lockLibrary" resultType="string">
+    SELECT lifecycle FROM knowledge_library WHERE code=#{library} FOR UPDATE
+  </select>
   <sql id="targetScope">
     d.library_code=#{library} AND d.deletion_state&lt;&gt;'deleted'
     <choose>

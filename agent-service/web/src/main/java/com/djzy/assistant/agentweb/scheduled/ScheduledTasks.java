@@ -2,6 +2,8 @@ package com.djzy.assistant.agentweb.scheduled;
 
 import com.djzy.assistant.agentweb.scheduled.ScheduledTaskMapper.Run;
 import com.djzy.assistant.agentweb.scheduled.ScheduledTaskMapper.Task;
+import com.djzy.assistant.common.api.CallerInfo;
+import com.djzy.assistant.common.api.ScheduledTaskCapability;
 import com.djzy.assistant.common.security.Hmac;
 import com.djzy.assistant.common.identity.UserStatusPort;
 import java.nio.charset.StandardCharsets;
@@ -49,6 +51,31 @@ public class ScheduledTasks {
     public long budgetMs() { return budgetMs; }
 
     List<Map<String, Object>> list(String owner) { return mapper.list(owner); }
+
+    ScheduledTaskMapper.OperationReceipt receipt(String owner, String operationId) {
+        return mapper.receipt(owner, operationId);
+    }
+
+    /** 计划变更和对应回执在同一个 PostgreSQL 事务提交。旧调用方继续使用原有入口。 */
+    <T> T withReceipt(CallerInfo caller, java.util.function.Supplier<T> operation, java.util.function.Function<T, String> target) {
+        if (!ScheduledTaskCapability.isOperationId(caller.requestId())) return operation.get();
+        return transaction.execute(status -> {
+            T result = operation.get();
+            if (mapper.insertReceipt(caller.userId(), caller.requestId(), caller.endpointCode(), target.apply(result)) != 1)
+                throw new IllegalStateException("计划操作回执登记失败");
+            return result;
+        });
+    }
+
+    ScheduledTaskEndpoints.History history(String owner, ScheduledTaskEndpoints.HistoryArgs args) {
+        int limit = args.limit() == null ? 20 : args.limit();
+        var before = args.beforeRunId() == null ? null : mapper.historyCursor(owner, args.beforeRunId(), args.planId());
+        if (args.beforeRunId() != null && before == null) throw new InvalidPlan("请沿用上一页返回的 nextBeforeRunId");
+        var entries = mapper.historyPage(owner, args.planId(), before, limit + 1);
+        var page = entries.size() <= limit ? entries : List.copyOf(entries.subList(0, limit));
+        return new ScheduledTaskEndpoints.History(page.stream().map(ScheduledTaskEndpoints.ExecutionSummary::from).toList(),
+                entries.size() > limit ? page.getLast().runId() : null);
+    }
 
     /** The two management commands share scheduling fields; null leaves an existing value intact. */
     interface PlanFields {
@@ -126,8 +153,9 @@ public class ScheduledTasks {
         String timezone = value(args.timezone(), old == null ? "Asia/Shanghai" : old.timezone());
         String catchUp = value(args.catchUp(), old == null ? "latest" : old.catchUp());
         boolean paused = args.paused() == null ? old != null && old.paused() : args.paused();
-        // 只有时间规则或时区变化时重新计算下次时间。改名称、暂停等操作复用原时间。
-        boolean reschedule = old == null || args.cron() != null || args.at() != null || args.timezone() != null;
+        // 只改时区时，一次性计划保留原执行时刻，周期计划按新时区重新计算。
+        boolean reschedule = old == null || args.cron() != null || args.at() != null
+                || (args.timezone() != null && old.cron() != null);
         String cron = args.at() != null ? "" : value(args.cron(), old == null || old.cron() == null ? "" : old.cron());
         String at = value(args.at(), "");
         if (args.cron() != null && args.at() != null) throw new InvalidPlan("一次性时间 at 和周期规则 cron 只需填写一项");
@@ -141,7 +169,8 @@ public class ScheduledTasks {
         catch (DateTimeException e) { throw new InvalidPlan("请填写有效的 timezone 时区名称，例如 Asia/Shanghai"); }
         OffsetDateTime next = reschedule ? schedule(expression, at, zone, mapper.now()) : old.next();
         return new Task(id, owner, session, name, instruction, zone.getId(),
-                expression == null ? null : expression.toString(), catchUp, next, paused);
+                expression == null ? null : expression.toString(), catchUp, next, paused,
+                old == null ? 1 : old.configRevision() + 1);
     }
 
     private static OffsetDateTime schedule(CronExpression cron, String at, ZoneId zone, OffsetDateTime now) {
@@ -246,6 +275,7 @@ public class ScheduledTasks {
     public List<Map<String, Object>> chat(String owner, String session) { return mapper.chat(owner, session); }
     public String revision(String owner, String session) { return mapper.revision(owner, session); }
     public boolean attach(Run run, String id, String name) { return mapper.attach(run, id, name) == 1; }
+    public boolean hasCurrentReport(Run run) { return mapper.hasCurrentReport(run); }
     public String artifactName(String owner, String id) { return mapper.artifactName(id, owner); }
 
     public void settle(Run run, String state, String reason, String confirmId, String summary) {

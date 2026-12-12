@@ -72,8 +72,9 @@ public final class JdbcAgentEventFactWriter implements AgentEventFactWriter {
                 }
             } else if (event.type() == com.djzy.assistant.spi.AgentEventType.TEXT) {
                 answer.put(event.turnId(), str(event, "text", "content"));
-            } else if (event.type() == com.djzy.assistant.spi.AgentEventType.TOOL_CALL_END) {
-                toolArgs.put(toolKey(event.turnId(), str(event, "toolName")), json(event, "arguments", "args"));
+            } else if (event.type() == com.djzy.assistant.spi.AgentEventType.TOOL_CALL_END
+                    && toolKey(event) != null) {
+                toolArgs.put(toolKey(event), json(event, "arguments", "args"));
             }
         }
         int rows = 0;
@@ -82,7 +83,7 @@ public final class JdbcAgentEventFactWriter implements AgentEventFactWriter {
                     event,
                     userText.get(event.turnId()),
                     answer.get(event.turnId()),
-                    toolArgs.get(toolKey(event.turnId(), str(event, "toolName"))));
+                    toolArgs.get(toolKey(event)));
         }
         return rows;
     }
@@ -100,9 +101,10 @@ public final class JdbcAgentEventFactWriter implements AgentEventFactWriter {
         };
     }
 
-    /** 工具调用的身份：一轮里同一个工具可能被调多次，用 轮次 + 工具名 兜住常见情形。 */
-    private static String toolKey(String turnId, String toolName) {
-        return turnId + "|" + toolName;
+    /** 只用稳定调用编号关联，同轮多次使用同名工具时仍能定位。 */
+    private static String toolKey(AgentEvent event) {
+        String id = str(event, "toolCallId");
+        return blank(id) ? null : event.turnId() + "|" + id;
     }
 
     private int turnRow(AgentEvent event, String userInput, String fallbackAnswer, Timestamp at) {
@@ -137,6 +139,9 @@ public final class JdbcAgentEventFactWriter implements AgentEventFactWriter {
                 "traceId", event.traceId(),
                 "turnId", event.turnId(),
                 "toolName", str(event, "toolName"),
+                "endpointRequestId", str(event, "endpointRequestId"),
+                "endpointCode", str(event, "endpointCode"),
+                "endpointOutcome", str(event, "endpointOutcome"),
                 "args", firstNonBlank(json(event, "arguments", "args"), callArgs),
                 "resultSize", resultSize(event),
                 "status", str(event, "status"),

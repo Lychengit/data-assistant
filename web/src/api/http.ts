@@ -30,15 +30,18 @@ export interface RequestOptions {
 
 let accessToken: string | null = null;
 let refresher: (() => Promise<boolean>) | null = null;
+let currentAuthGeneration = () => 0;
 const authListeners = new Set<(token: string | null) => void>();
 
 /** 由 auth store 注入：怎么刷新、刷不到怎么登出，都由它决定。 */
 export function configureAuth(options: {
   getToken: () => string | null;
   refresh: () => Promise<boolean>;
+  getGeneration?: () => number;
 }): void {
   accessToken = options.getToken();
   refresher = options.refresh;
+  if (options.getGeneration) currentAuthGeneration = options.getGeneration;
 }
 
 /** 令牌换了要同步给 HTTP 层（登录、刷新、登出都会走这里）。 */
@@ -53,19 +56,31 @@ export function onAccessTokenChanged(listener: (token: string | null) => void): 
 }
 
 export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  return parse<T>(await requestResponse(path, options));
+  const generation = currentAuthGeneration();
+  const result = await parse<T>(await requestResponse(path, options, generation));
+  requireSameLogin(generation);
+  return result;
 }
 
 export async function requestBlob(path: string): Promise<Blob> {
-  const response = await requestResponse(path, {});
+  const generation = currentAuthGeneration();
+  const response = await requestResponse(path, {}, generation);
   if (!response.ok) await parse(response);
-  return response.blob();
+  const blob = await response.blob();
+  requireSameLogin(generation);
+  return blob;
 }
 
-async function requestResponse(path: string, options: RequestOptions): Promise<Response> {
+function requireSameLogin(generation: number): void {
+  if (generation !== currentAuthGeneration()) throw new DOMException("登录状态已切换", "AbortError");
+}
+
+async function requestResponse(path: string, options: RequestOptions, generation: number): Promise<Response> {
   const response = await send(path, options);
+  requireSameLogin(generation);
   if (response.status === 401 && options.retryOnUnauthorized !== false && refresher) {
     if (await refresher()) {
+      requireSameLogin(generation);
       return send(path, { ...options, retryOnUnauthorized: false });
     }
   }

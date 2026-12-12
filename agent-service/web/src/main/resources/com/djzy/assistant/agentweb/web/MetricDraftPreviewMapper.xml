@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.agentweb.web.MetricDraftPreview">
+    <sql id="candidateColumns">
+        metric_key, name, domain, CAST(aliases AS VARCHAR) AS aliases, definition, basis,
+        unit, formula, time_basis, scale, rounding, timezone, enabled
+    </sql>
+    <select id="candidates" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        SELECT <include refid="candidateColumns"/>
+          FROM metric_dictionary
+         ORDER BY
+         <if test="!keys.isEmpty()">
+            CASE WHEN metric_key IN
+            <foreach collection="keys" item="key" open="(" separator="," close=")">#{key}</foreach>
+            THEN 0 ELSE 1 END,
+         </if>
+         metric_key
+         LIMIT #{limit}
+    </select>
+    <select id="findCandidate" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
+        SELECT <include refid="candidateColumns"/> FROM metric_dictionary WHERE metric_key=#{key}
+    </select>
+</mapper>

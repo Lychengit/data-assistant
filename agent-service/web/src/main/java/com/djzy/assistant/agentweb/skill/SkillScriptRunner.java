@@ -39,6 +39,14 @@ public final class SkillScriptRunner {
     private final int timeoutSeconds;
     private final ObjectMapper mapper = new ObjectMapper();
 
+    public record ScriptEntry(String path, String interpreter) {}
+
+    public static final class ScriptRejected extends IllegalArgumentException {
+        private final String code;
+        ScriptRejected(String code, String message) { super(message); this.code = code; }
+        public String code() { return code; }
+    }
+
     public SkillScriptRunner(SkillAttachmentReader reader, String image) {
         this(reader, image, DEFAULT_TIMEOUT);
     }
@@ -54,16 +62,29 @@ public final class SkillScriptRunner {
     }
 
     public String run(String token, String code, String script, List<String> args) throws Exception {
+        return run(token, code, script, args, null);
+    }
+
+    public List<ScriptEntry> entries(String token, String code, long revision) {
+        var attachment = reader.read(token, code, revision);
+        return new SkillScriptArchive().inspect(attachment.filename(), attachment.bytes()).files().keySet().stream()
+                .sorted().flatMap(path -> SkillScriptArchive.interpreterFor(path).stream()
+                        .map(interpreter -> new ScriptEntry(path, interpreter))).toList();
+    }
+
+    public String run(String token, String code, String script, List<String> args, Long revision) throws Exception {
         if (script == null || args == null || args.size() > 50 || args.stream().anyMatch(a -> a == null || a.length() > 4000))
-            throw new IllegalArgumentException("脚本参数无效");
+            throw new ScriptRejected("SCRIPT_ARGUMENTS_INVALID", "脚本最多接收 50 个字符串参数，每项最多 4000 个字符");
         // 下载前通过网关复核用户可用技能和最新发布附件。
-        var attachment = reader.read(token, code);
+        var attachment = revision == null ? reader.read(token, code) : reader.read(token, code, revision);
         // 按档案规则检查内容。只有当前附件内的文件能成为本次执行入口。
         var contents = new SkillScriptArchive().inspect(attachment.filename(), attachment.bytes()).files();
         if (!contents.containsKey(script))
-            throw new IllegalArgumentException("脚本不属于当前技能附件");
+            throw new ScriptRejected("SCRIPT_ENTRY_INVALID", "请从当前技能详情提供的脚本入口中选择");
         String interpreter = SkillScriptArchive.interpreterFor(script)
-                .orElseThrow(() -> new IllegalArgumentException("脚本类型不受支持"));
+                .orElseThrow(() -> new ScriptRejected("SCRIPT_ENTRY_INVALID", "脚本类型不受支持"));
+        String encoded = Base64.getEncoder().encodeToString(mapper.writeValueAsBytes(Map.of("script", script, "args", args)));
+        if (encoded.length() > 16000) throw new ScriptRejected("SCRIPT_ARGUMENTS_INVALID", "参数编码后超过 16000 字符，请减少输入");
         // 每次执行使用独立暂存目录，容器只挂入本次准备的工作区。
         Path stage = Files.createTempDirectory("data-assistant-skill-");
         try {
@@ -77,8 +98,6 @@ public final class SkillScriptRunner {
                 Files.write(target, entry.getValue());
             }
             Files.writeString(skills.resolve("__launcher__.py"), LAUNCHER, StandardCharsets.UTF_8);
-            String encoded = Base64.getEncoder().encodeToString(mapper.writeValueAsBytes(Map.of("script", script, "args", args)));
-            if (encoded.length() > 16000) throw new IllegalArgumentException("脚本参数过长");
             var settings = new SandboxSettings(true, image, "/workspace", 512L * 1024 * 1024, 1L, null, List.of("skills/"), null);
             var context = settings.toProjectingFilesystemSpec().toSandboxContext(stage);
             // 工具被实际调用才创建容器。普通聊天及知识检索不会经过这里。
@@ -90,7 +109,7 @@ public final class SkillScriptRunner {
                         "python3 /workspace/skills/__launcher__.py " + encoded + " " + interpreter, timeoutSeconds);
                 if (!result.ok()) throw new IllegalStateException("脚本执行失败");
                 // 输出被截断时明确返回失败，避免把缺少末尾内容的结果交给模型当作完整输出。
-                if (result.truncated()) throw new IllegalStateException("脚本输出被沙箱截断，请缩小结果范围");
+                if (result.truncated()) throw new ScriptRejected("SCRIPT_OUTPUT_TRUNCATED", "脚本输出被沙箱截断，请缩小结果范围");
                 return result.combinedOutput();
             }
         } finally {

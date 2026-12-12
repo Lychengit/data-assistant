@@ -45,7 +45,8 @@ class ScheduledEndpointConfiguration {
         String service = ScheduledTaskCapability.SERVICE;
         var filter = new SignatureVerificationFilter(verifier, new LoggingSecurityAuditLog(service), service, "");
         var registration = new FilterRegistrationBean<>(filter);
-        registration.addUrlPatterns(PREFIX + "/*", EndpointCatalogProtocol.CATALOG_PATH);
+        registration.addUrlPatterns(PREFIX + "/*",
+                EndpointCatalogProtocol.SUMMARIES_PATH, EndpointCatalogProtocol.DETAILS_PATH + "/*");
         registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 10);
         return registration;
     }

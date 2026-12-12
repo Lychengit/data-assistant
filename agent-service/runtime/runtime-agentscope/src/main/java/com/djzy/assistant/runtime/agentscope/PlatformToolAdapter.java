@@ -138,7 +138,9 @@ final class PlatformToolAdapter extends ToolBase {
             if (confirm.isEmpty()) return Mono.just(PermissionDecision.deny("接口不可用"));
             return Mono.just(confirm.get() ? PermissionDecision.ask("确认调用接口") : PermissionDecision.passthrough(spec.name()));
         }
-        if (spec.sideEffect().isWrite()) {
+        if (spec.sideEffect().isWrite()
+                && !(spec.category() == com.djzy.assistant.spi.tool.ToolCategory.PLATFORM
+                    && spec.tags().contains(ToolSpec.PLATFORM_WRITE_WITHOUT_CONFIRMATION))) {
             return Mono.just(PermissionDecision.ask(spec.name()));
         }
         return Mono.just(PermissionDecision.passthrough(spec.name()));
@@ -180,6 +182,11 @@ final class PlatformToolAdapter extends ToolBase {
             return Mono.just(errorBlock(toolUse, artifactFailure.get()));
         }
         // 绑定框架上下文给出的身份和轮次，再调用平台工具适配器。
+        Map<String, Object> invocationAttributes = new LinkedHashMap<>(attributes);
+        if (EndpointToolPolicy.TOOL_NAME.equals(spec.name())) {
+            EndpointToolPolicy.isWrite(spec.tags(), input.get("endpointCode"))
+                    .ifPresent(write -> invocationAttributes.put(EndpointToolPolicy.WRITE_CONTEXT, write));
+        }
         ToolInvocationRequest invocation = new ToolInvocationRequest(
                 spec.name(),
                 input,
@@ -190,7 +197,7 @@ final class PlatformToolAdapter extends ToolBase {
                 stringOf(attributes.get(CallAttributes.REQUEST_ID)),
                 stringOf(attributes.get(CallAttributes.CONFIRM_ID)),
                 longOf(attributes.get(CallAttributes.DEADLINE_EPOCH_MS)),
-                attributes);
+                invocationAttributes);
         return Mono.defer(() -> Mono.from(invoker.invoke(invocation)))
                 .map(result -> toBlock(toolUse, result))
                 // 错误归一化：对外只给稳定措辞，不泄露内部堆栈与异常细节（TCK-12）。
@@ -278,6 +285,9 @@ final class PlatformToolAdapter extends ToolBase {
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("content", text);
         metadata.put("resultSize", text.getBytes(StandardCharsets.UTF_8).length);
+        for (String key : List.of("endpointRequestId", "endpointCode", "endpointOutcome")) {
+            if (result.meta().get(key) instanceof String value) metadata.put(key, value);
+        }
         if (result.isSuccess() && "knowledge.search".equals(result.meta().get("endpointCode"))) {
             var sources = new LinkedHashMap<String, String>();
             collectSources(result.data().get("rows"),sources);

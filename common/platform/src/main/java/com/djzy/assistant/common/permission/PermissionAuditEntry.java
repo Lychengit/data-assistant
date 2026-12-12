@@ -17,7 +17,13 @@ public record PermissionAuditEntry(
         PermissionDecision decision,
         String reason,
         Map<String, Object> scopeSnapshot,
-        Instant createdAt) {
+        Instant createdAt,
+        String requestId) {
+
+    public PermissionAuditEntry(String traceId, String userId, List<String> roleIds, String toolName,
+            PermissionDecision decision, String reason, Map<String, Object> scopeSnapshot, Instant createdAt) {
+        this(traceId, userId, roleIds, toolName, decision, reason, scopeSnapshot, createdAt, null);
+    }
 
     public PermissionAuditEntry {
         roleIds = roleIds == null ? List.of() : List.copyOf(roleIds);

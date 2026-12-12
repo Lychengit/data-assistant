@@ -37,7 +37,8 @@ public class KnowledgeApi {
 
     @PostMapping("/knowledge/libraries")
     @AgentEndpoint(code="knowledge.libraries", name="可访问的知识库", summary="查询当前用户有权限访问的知识库及其已配置检索能力。",
-            whenToUse="需要选择知识库或了解其配置的检索能力时", sideEffect=ApiKind.READ)
+            whenToUse="需要选择知识库或了解其配置的检索能力时", sideEffect=ApiKind.READ,
+            requestType=Args.class, responseType=LibraryResult.class)
     public LibraryResult list(@Valid @RequestBody ApiEnvelope<Args> request) {
         // 通过当前身份查询角色能访问的知识库，再组装模型可选择的能力编码。
         List<Library> libraries = search.listLibraries(request.caller().userId()).stream().map(row -> {
@@ -50,17 +51,27 @@ public class KnowledgeApi {
     }
     @PostMapping("/knowledge/search")
     @AgentEndpoint(code="knowledge.search", name="知识库资料检索", summary="在有权访问的知识库中检索带原文件来源的证据。",
-            whenToUse="需要根据已入库资料查找相关证据时", sideEffect=ApiKind.READ)
+            whenToUse="需要根据已入库资料查找相关证据时", sideEffect=ApiKind.READ,
+            requestType=SearchArgs.class, responseType=SearchResult.class)
     public SearchResult search(@Valid @RequestBody ApiEnvelope<SearchArgs> request) {
         SearchArgs args=request.args();
         if(args==null || args.libraryCode()==null || args.libraryCode().isBlank() || args.query()==null || args.query().isBlank())
             throw new IllegalArgumentException("缺少知识库或查询内容");
-        // 文档定位和关系检索分别调用对应组件，两个路径共用来源和权限核验。
-        String capability=args.capability()==null || args.capability().isBlank() ? "relation" : args.capability();
-        if (!"relation".equals(capability) && !"document".equals(capability))
-            throw new IllegalArgumentException("该检索能力尚未接入");
         String user = request.caller().userId();
         String library = args.libraryCode();
+        String capability = args.capability();
+        if (capability == null || capability.isBlank()) {
+            var configuration = search.visibleLibrary(user, library);
+            if (configuration == null) throw forbidden();
+            // 单能力库使用已配置的能力，双能力库沿用旧的关系检索默认值。
+            if (configuration.relationEnabled()) capability = "relation";
+            else if (configuration.documentEnabled()) capability = "document";
+            else return new SearchResult("capability_unavailable", "unavailable", List.of(),
+                    "该知识库尚未启用检索能力", null, 0, List.of(), List.of(), null, null, null);
+        }
+        if (!"relation".equals(capability) && !"document".equals(capability))
+            throw new IllegalArgumentException("该检索能力尚未接入");
+        // 文档定位和关系检索分别调用对应组件，两个路径共用来源和权限核验。
         requireAccess(user, library, capability);
         PageIndexClient.SearchResult document = null;
         LightRagClient.SearchResult relation = null;
@@ -79,8 +90,9 @@ public class KnowledgeApi {
         // 远程检索后再次核对授权，接下来只给模型提供已经过核对的证据。
         SearchPayload payload = document != null ? document.payload() : relation.payload();
         JsonNode retrieval = relation != null ? relation.retrieval() : null;
+        Boolean excerptLimited = document == null ? null : document.excerptLimited();
         if (!payload.hasResults()) return new SearchResult("no_results","none",List.of(),
-                "本次检索没有找到可核对的原文",null,0,List.of(),List.of(),retrieval);
+                "本次检索没有找到可核对的原文",null,0,List.of(),List.of(),retrieval,capability,excerptLimited);
         Map<String,Optional<Source>> sourceCache=new HashMap<>();
         Set<Evidence> evidence = new LinkedHashSet<>();
         Map<String,Evidence> chunksById = new HashMap<>();
@@ -137,7 +149,8 @@ public class KnowledgeApi {
             }
         }
         boolean hasResult=judgment!=null || !evidence.isEmpty();
-        String status=missingSource ? (hasResult?"partial":"source_unavailable") : (hasResult?"success":"no_results");
+        String status = hasResult ? (missingSource || Boolean.TRUE.equals(excerptLimited) ? "partial" : "success")
+                : (missingSource ? "source_unavailable" : "no_results");
         // 区分有正文、仅组件判断、来源无法核对和无结果，供外层 Agent 决定是否继续检索。
         String evidenceStatus = !evidence.isEmpty() ? "available"
                 : judgment != null ? "judgment_only"
@@ -149,10 +162,14 @@ public class KnowledgeApi {
             case "unavailable" -> "本次未取得可核对的原文，部分来源或对应片段无法验证";
             default -> "本次检索没有找到可核对的原文";
         };
-        return new SearchResult(status,evidenceStatus,List.copyOf(evidence),note,judgment,observedCount,entities,relations,retrieval);
+        if (Boolean.TRUE.equals(excerptLimited)) note += "。部分片段达到本次摘录预算，完整内容可由已核对的来源 URL 查看";
+        return new SearchResult(status,evidenceStatus,List.copyOf(evidence),note,judgment,observedCount,entities,relations,retrieval,capability,excerptLimited);
     }
     private void requireAccess(String user,String library,String capability) {
-        if(!search.allowed(user,library,capability)) throw new ResponseStatusException(HttpStatus.FORBIDDEN,"知识库不可用或无权访问");
+        if(!search.allowed(user,library,capability)) throw forbidden();
+    }
+    private static ResponseStatusException forbidden() {
+        return new ResponseStatusException(HttpStatus.FORBIDDEN,"知识库不可用或无权访问");
     }
     private Optional<Source> source(String raw,String library,String capability,Map<String,Optional<Source>> cache) {
         if(!raw.matches("doc_[a-f0-9]{32}")) return Optional.empty();
@@ -197,18 +214,32 @@ public class KnowledgeApi {
         List<String> evidenceIds() { return excerpts.stream().map(Evidence::evidenceId).toList(); }
     }
     public record SearchArgs(
-            @NotBlank @AgentField(description="当前用户有权访问并已启用所选能力的知识库编码") String libraryCode,
+            @NotBlank @AgentField(description="当前用户有权访问并已启用所选能力的知识库编码", source="knowledge.libraries.rows[].code") String libraryCode,
             @NotBlank @Size(max=4000) @AgentField(description="需要查找的自然语言问题") String query,
-            @AgentField(description="从知识库启用的能力中选择 relation（实体关系）或 document（文档结构）；省略时使用 relation") String capability) {}
+            @AgentField(description="选择目标库启用的 relation（实体关系）或 document（文档结构）。省略时单能力库使用该能力，双能力库默认 relation",
+                    source="knowledge.libraries.rows[].configuredCapabilities（与 libraryCode 取自同一行）") String capability) {}
     public record Source(UUID documentId,String fileName,String sourceUrl) {}
     public record Evidence(String content,String libraryCode,UUID documentId,String fileName,String sourceUrl,Integer page,
                            String referenceId,String evidenceId) {}
     public record GraphEntity(String name,String entityType,String description,List<Source> sources,List<String> evidenceIds) {}
     public record GraphRelation(String sourceEntity,String targetEntity,String description,String keywords,Double weight,
                                 List<Source> sources,List<String> evidenceIds) {}
-    public record SearchResult(String status,String evidenceStatus,List<Evidence> rows,String note,String judgment,int observedCount,
-                               List<GraphEntity> entities,List<GraphRelation> relations,JsonNode retrieval) {}
+    public record SearchResult(
+            @AgentField(description="检索执行结果：success、partial、no_results、source_unavailable 或 capability_unavailable") String status,
+            @AgentField(description="证据状态：available 有原文；judgment_only 仅组件判断；none 未找到；unavailable 无法核对")
+            String evidenceStatus,
+            @AgentField(description="通过当前授权及资料版本校验的原文片段，引用其中的 sourceUrl") List<Evidence> rows,
+            String note,
+            @AgentField(description="检索组件的判断，须结合原文核对") String judgment,
+            @AgentField(description="PageIndex 查阅后通过核验的文档数，包括目录浏览") int observedCount,
+            @AgentField(description="关系检索的实体，按 evidenceIds 核对原文") List<GraphEntity> entities,
+            @AgentField(description="关系检索的关联，按 evidenceIds 核对原文") List<GraphRelation> relations,
+            @AgentField(description="检索组件的扩展元数据，字段随组件版本变化") JsonNode retrieval,
+            @AgentField(description="实际采用的检索能力；未启用任何检索能力时为空") String usedCapability,
+            @AgentField(description="是否因 PageIndex 摘录预算而裁剪了原文。空值表示组件未报告这个信息") Boolean excerptLimited) {}
     public record LibraryResult(List<Library> rows) {}
     public record Args() {}
-    public record Library(String code, String name, String description, List<String> configuredCapabilities, List<String> implementedCapabilities) {}
+    public record Library(String code, String name, String description,
+            @AgentField(description="管理员为此知识库配置的能力，实际检索时仍需检查索引和证据") List<String> configuredCapabilities,
+            @AgentField(description="已在服务接入的检索能力，索引和证据可用性以查询结果为准") List<String> implementedCapabilities) {}
 }

@@ -36,4 +36,13 @@ public class KnowledgeIndexCleanup {
         var result=page.deleteDocument(library,id,pageId);
         if(!"deleted".equals(result.path("status").asText())) throw new IllegalStateException("文档索引清理失败");
     }
+
+    String observe(String step, String library, UUID id, Map<String,Object> doc) {
+        return switch (step) {
+            case "relation" -> relation.observeCleanup(library, id);
+            case "document" -> doc.get("pageindex_id") instanceof String pageId
+                    ? page.observeCleanup(library, id, pageId) : "unknown";
+            default -> "unknown";
+        };
+    }
 }

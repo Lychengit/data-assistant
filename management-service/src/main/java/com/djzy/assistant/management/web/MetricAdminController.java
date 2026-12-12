@@ -60,6 +60,8 @@ public class MetricAdminController {
     @PutMapping
     public ResponseEntity<Map<String, Object>> upsert(
             @RequestBody(required = false) MetricDefinitionRequest request,
+            @RequestParam(name = "mode", required = false) String mode,
+            @RequestParam(name = "expected", required = false) String expected,
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
             @RequestHeader(value = "X-Request-Id", required = false) String requestId) {
         UserIdentity admin = currentUserService.requireAdmin(authorization);
@@ -79,7 +81,16 @@ public class MetricAdminController {
                 safe.timezone(),
                 safe.basis(),
                 safe.enabled() == null || safe.enabled());
-        return ResponseEntity.ok(toBody(adminService.upsert(metric, admin.userId(), requestIdOf(requestId))));
+        String auditId = requestIdOf(requestId);
+        if (mode == null) return ResponseEntity.ok(toBody(adminService.upsert(metric, admin.userId(), auditId)));
+        if (!"create".equals(mode) && !"edit".equals(mode)) throw new IllegalArgumentException("未知指标保存方式");
+        java.time.Instant version;
+        try {
+            version = expected == null ? null : java.time.Instant.parse(expected);
+        } catch (java.time.format.DateTimeParseException e) {
+            throw new IllegalArgumentException("指标版本无效");
+        }
+        return ResponseEntity.ok(toBody(adminService.save(metric, "create".equals(mode), version, admin.userId(), auditId)));
     }
 
     @PutMapping("/{metricKey}/enabled")
@@ -138,6 +149,7 @@ public class MetricAdminController {
         body.put("timezone", metric.timezone());
         body.put("basis", metric.basis());
         body.put("enabled", metric.enabled());
+        if (metric.updatedAt() != null) body.put("updatedAt", metric.updatedAt().toString());
         return body;
     }
 

@@ -52,7 +52,21 @@ public final class JdbcMetricAdminRepository implements MetricAdminRepository {
 
     @Override
     public void upsert(MetricDefinitionView metric) {
-        int updated = sqlMapper.write("update", params(
+        if (!update(metric, null)) insert(metric);
+    }
+
+    @Override
+    public void insert(MetricDefinitionView metric) {
+        sqlMapper.write("insert", metricParams(metric, null));
+    }
+
+    @Override
+    public boolean update(MetricDefinitionView metric, java.time.Instant expected) {
+        return sqlMapper.write("update", metricParams(metric, expected)) == 1;
+    }
+
+    private Map<String, Object> metricParams(MetricDefinitionView metric, java.time.Instant expected) {
+        return params(
                 "jsonbCast", jsonbCast,
                 "domain", metric.domain(),
                 "name", metric.name(),
@@ -67,25 +81,7 @@ public final class JdbcMetricAdminRepository implements MetricAdminRepository {
                 "timezone", metric.timezone(),
                 "basis", metric.basis(),
                 "enabled", metric.enabled(),
-                "metricKey", metric.metricKey()));
-        if (updated == 0) {
-            sqlMapper.write("insert", params(
-                    "jsonbCast", jsonbCast,
-                    "metricKey", metric.metricKey(),
-                    "domain", metric.domain(),
-                    "name", metric.name(),
-                    "aliases", json(metric.aliases()),
-                    "definition", metric.definition(),
-                    "formula", metric.formula(),
-                    "timeBasis", metric.timeBasis(),
-                    "unit", metric.unit(),
-                    "scale", metric.scale(),
-                    "rounding", metric.rounding(),
-                    "derivedOf", json(metric.derivedOf()),
-                    "timezone", metric.timezone(),
-                    "basis", metric.basis(),
-                    "enabled", metric.enabled()));
-        }
+                "metricKey", metric.metricKey(), "expected", expected == null ? null : java.sql.Timestamp.from(expected));
     }
 
     @Override
@@ -119,6 +115,7 @@ public final class JdbcMetricAdminRepository implements MetricAdminRepository {
     }
 
     private static MetricDefinitionView toView(SqlRow rs) {
+        var updated = rs.getTimestamp("updated_at");
         return new MetricDefinitionView(
                 rs.getString("metric_key"),
                 rs.getString("domain"),
@@ -133,7 +130,7 @@ public final class JdbcMetricAdminRepository implements MetricAdminRepository {
                 readMap(rs.getString("derived_of")),
                 rs.getString("timezone"),
                 rs.getString("basis"),
-                rs.getBoolean("enabled"));
+                rs.getBoolean("enabled"), updated == null ? null : updated.toInstant());
     }
 
     private static Map<String, Object> readMap(String json) {

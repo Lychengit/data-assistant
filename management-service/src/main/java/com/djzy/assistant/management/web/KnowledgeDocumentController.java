@@ -30,13 +30,26 @@ public class KnowledgeDocumentController {
             @RequestHeader(value=HttpHeaders.AUTHORIZATION,required=false) String auth) {
         users.requireAdmin(auth); return knowledge.activeTasks(code);
     }
+
+    public record CleanupRequest(long taskId, UUID executionId) {}
+
+    @PostMapping("/{id}/recheck-cleanup")
+    public JsonNode recheckCleanup(@PathVariable String code, @PathVariable UUID id, @RequestBody CleanupRequest request,
+            @RequestHeader(value=HttpHeaders.AUTHORIZATION,required=false) String auth) {
+        var user = users.requireAdmin(auth);
+        if (request.taskId() < 1 || request.executionId() == null) throw new IllegalArgumentException("请选择待核实任务");
+        return knowledge.recheckCleanup(code, id, request.taskId(), request.executionId(), user.userId());
+    }
     @PostMapping(consumes=MediaType.MULTIPART_FORM_DATA_VALUE) public JsonNode upload(@PathVariable String code,
-            @RequestPart("file") MultipartFile file, @RequestHeader(value=HttpHeaders.AUTHORIZATION,required=false) String auth) throws IOException {
-        return documents.upload(code,null,file,users.requireAdmin(auth).userId());
+            @RequestPart("file") MultipartFile file, @RequestHeader(value=HttpHeaders.AUTHORIZATION,required=false) String auth,
+            @org.springframework.web.bind.annotation.RequestParam(required=false) UUID operationId) throws IOException {
+        return documents.upload(code,null,file,users.requireAdmin(auth).userId(),operationId);
     }
     @PostMapping(value="/{id}/replace",consumes=MediaType.MULTIPART_FORM_DATA_VALUE) public java.util.Map<String,Object> replace(@PathVariable String code,
-            @PathVariable UUID id,@RequestPart("file") MultipartFile file,@RequestHeader(value=HttpHeaders.AUTHORIZATION,required=false) String auth) throws IOException {
-        var document=documents.upload(code,id,file,users.requireAdmin(auth).userId());
+            @PathVariable UUID id,@RequestPart("file") MultipartFile file,@RequestHeader(value=HttpHeaders.AUTHORIZATION,required=false) String auth,
+            @org.springframework.web.bind.annotation.RequestParam(required=false) UUID operationId,
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue="false") boolean acceptArchiveOnly) throws IOException {
+        var document=documents.upload(code,id,file,users.requireAdmin(auth).userId(),operationId,acceptArchiveOnly);
         return java.util.Map.of("document",document);
     }
     @PostMapping("/{id}/activate-version") public java.util.Map<String,Boolean> activateVersion(@PathVariable String code,@PathVariable UUID id,

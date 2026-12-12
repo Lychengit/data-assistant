@@ -157,7 +157,8 @@ def inspected_sources(client, messages):
     complete = True
     for message in messages:
         if not isinstance(message, dict):
-            return [], False
+            complete = False
+            continue
         for call in message.get("tool_calls") or []:
             try:
                 fn = call["function"]
@@ -291,6 +292,7 @@ async def lookup_document(request: Request):
         return JSONResponse({"error": "lookup_failed"}, status_code=500)
 
 
+@app.post("/internal/cleanup-status")
 @app.post("/internal/delete")
 async def delete_document(request: Request):
     raw = await request.body()
@@ -298,6 +300,7 @@ async def delete_document(request: Request):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     try:
         body = await request.json()
+        check_only = request.url.path == "/internal/cleanup-status"
         library = library_for(body)
         document_id = str(uuid.UUID(str(body.get("documentId", ""))))
         index_id = body.get("indexId")
@@ -310,7 +313,7 @@ async def delete_document(request: Request):
         # files. The caller must persist the trusted index ID before deletion so
         # retries can find the same local SDK directory even without metadata.
         directory = library_directory(library) / "docs" / index_id
-        if body.get("ifIdle") is True and app.state.lock.locked():
+        if (check_only or body.get("ifIdle") is True) and app.state.lock.locked():
             return {"status": "busy"}
         async with app.state.lock:
             client = PageIndexLocalClient(storage_path=str(library_directory(library)))
@@ -331,6 +334,12 @@ async def delete_document(request: Request):
             else:
                 if (indexed.get("metadata") or {}).get("document_id") != document_id:
                     raise RuntimeError("PageIndex document belongs to another source")
+            if check_only:
+                try:
+                    directory.lstat()
+                    return {"status": "present"}
+                except FileNotFoundError:
+                    return {"status": "deleted"}
             try:
                 await asyncio.to_thread(client.delete_document, index_id)
             except PageIndexAPIError as e:
@@ -411,10 +420,12 @@ async def search(request: Request):
                 citations = client.get_citations(answer)
                 chunks = []
                 remaining = 10000
+                excerpt_limited = False
                 has_structured_source = False
                 for citation in citations:
                     if remaining <= 0:
                         trace_complete = False
+                        excerpt_limited = True
                         break
                     index_id, page = citation.get("doc_id"), citation.get("page")
                     if not isinstance(index_id, str) or not re.fullmatch(r"pi-[a-f0-9]{32}", index_id) or not isinstance(page, int) or page < 1:
@@ -431,8 +442,12 @@ async def search(request: Request):
                         content = record.get("markdown", "")
                         if isinstance(content, str) and content.strip():
                             has_content = True
+                            if remaining <= 0:
+                                excerpt_limited = True
+                                break
                             excerpt = content[:remaining]
                             if len(content) > remaining:
+                                excerpt_limited = True
                                 excerpt += "\n（片段已截取，完整内容见原文件）"
                             chunk = {"source": "doc_" + uuid.UUID(doc).hex, "content": excerpt}
                             if source_format == "pdf":
@@ -444,7 +459,7 @@ async def search(request: Request):
                 if has_structured_source:
                     answer = re.sub(r"<doc=[^<>]+;page=\d+[^<>]*>|<cite\s[^<>]*>(?:[^<>]*</cite>)?", "", answer)
                 return {"status": "success", "chunks": chunks, "judgment": answer,
-                        "observedSources": observed, "traceComplete": trace_complete}
+                        "observedSources": observed, "traceComplete": trace_complete, "excerptLimited": excerpt_limited}
             result = await asyncio.to_thread(retrieve)
         return result
     except Exception as e:

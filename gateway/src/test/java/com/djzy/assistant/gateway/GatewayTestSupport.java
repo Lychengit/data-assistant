@@ -196,12 +196,25 @@ public final class GatewayTestSupport {
         }
     }
 
+    public static InterfaceCatalogClient catalogFrom(
+            java.util.function.Function<ApiDescriptor, Map<String, InterfaceMetadata>> metadata) {
+        return new InterfaceCatalogClient() {
+            @Override public Map<String, InterfaceMetadata> summaries(ApiDescriptor route) {
+                return metadata.apply(route);
+            }
+
+            @Override public InterfaceMetadata detail(ApiDescriptor route) {
+                return metadata.apply(route).get(route.endpointCode());
+            }
+        };
+    }
+
     public static class RecordingCatalog implements InterfaceCatalogClient {
         volatile boolean mismatch;
         volatile boolean unavailable;
         volatile Map<String, Object> schemaOverride;
         volatile String version = "a".repeat(64);
-        @Override public Map<String, InterfaceMetadata> snapshot(ApiDescriptor api) {
+        @Override public Map<String, InterfaceMetadata> summaries(ApiDescriptor api) {
             if (unavailable) throw new IllegalStateException("模拟接口目录不可用");
             Map<String, InterfaceMetadata> snapshot = new java.util.LinkedHashMap<>();
             for (ApiDescriptor endpoint : standardApiRegistry().findByIds(List.of(ID_PERFORMANCE, ID_LIST, ID_EXPORT))) {
@@ -212,6 +225,10 @@ public final class GatewayTestSupport {
                         schemaOverride != null ? schemaOverride : Map.of("type", "object", "properties", Map.of()), version));
             }
             return snapshot;
+        }
+
+        @Override public InterfaceMetadata detail(ApiDescriptor api) {
+            return summaries(api).get(api.endpointCode());
         }
     }
 

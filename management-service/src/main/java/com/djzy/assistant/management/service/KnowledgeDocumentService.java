@@ -43,26 +43,41 @@ public class KnowledgeDocumentService {
     }
 
     public JsonNode upload(String library, UUID replacesDocumentId, MultipartFile file, String user) throws IOException {
+        return upload(library, replacesDocumentId, file, user, null);
+    }
+
+    public JsonNode upload(String library, UUID replacesDocumentId, MultipartFile file, String user, UUID operation) throws IOException {
+        return upload(library, replacesDocumentId, file, user, operation, false);
+    }
+
+    public JsonNode upload(String library, UUID replacesDocumentId, MultipartFile file, String user, UUID operation,
+            boolean acceptArchiveOnly) throws IOException {
         if (library == null || library.isBlank() || file == null || file.isEmpty())
             throw new IllegalArgumentException("请选择知识库和非空文件");
-        var upload = new KnowledgeUpload(library, UUID.randomUUID(), replacesDocumentId,
-                KnowledgeUpload.fileName(file.getOriginalFilename()), file.getSize(), user);
-        // 先以新资料编号写入对象存储。此过程不占用旧版本的数据库行锁。
-        String key = KnowledgeUpload.storageKey(upload.documentId());
-        boolean stored = false;
+        String name = KnowledgeUpload.fileName(file.getOriginalFilename());
+        if (replacesDocumentId != null && !acceptArchiveOnly && !KnowledgeUpload.supportsIndex(name)) {
+            var previous = activeFile(library, replacesDocumentId);
+            if (KnowledgeUpload.supportsIndex(previous.fileName()))
+                throw new KnowledgeBusyException("新版只支持存档，确认旧版索引将清理后再替换");
+        }
+        UUID id = operation == null ? UUID.randomUUID() : uploadId(library, replacesDocumentId, file, name, user, operation);
+        var upload = new KnowledgeUpload(library, id, replacesDocumentId, name, file.getSize(), user,
+                acceptArchiveOnly, UUID.randomUUID());
+        if (operation != null) {
+            var prior = knowledge.findRegistration(upload);
+            if (prior != null) return prior;
+        }
+        // 同一次操作共用资料编号。每次传输各用自己的对象路径，失败重试不会改写已登记原件。
+        knowledge.beginUpload(upload);
         try (var stream = file.getInputStream()) {
-            stored = storage.putStreamIfAbsent(key, stream, upload.sizeBytes());
-            if (!stored) throw new IllegalStateException("文件存储冲突");
-        } catch (IOException | RuntimeException e) {
-            if (stored) discard(key, upload.documentId());
-            throw e;
+            if (!storage.putStreamIfAbsent(upload.objectKey(), stream, upload.sizeBytes()))
+                throw new IllegalStateException("文件存储冲突");
         }
 
         try {
             // 文件落存储后，交给知识库服务登记版本和后续任务。
             return knowledge.register(upload);
         } catch (KnowledgeSourceAccess.RegistrationRejected e) {
-            discard(key, upload.documentId());
             if (e.status == 409) throw new KnowledgeBusyException(e.getMessage());
             throw new IllegalArgumentException(e.getMessage(), e);
         } catch (RuntimeException e) {
@@ -79,9 +94,22 @@ public class KnowledgeDocumentService {
         }
     }
 
-    private void discard(String key, UUID id) {
-        try { storage.delete(key); }
-        catch (RuntimeException e) { log.warn("未登记原件清理失败 documentId={}", id, e); }
+    private static UUID uploadId(String library, UUID replaces, MultipartFile file, String name, String user, UUID operation)
+            throws IOException {
+        final java.security.MessageDigest digest;
+        try {
+            digest = java.security.MessageDigest.getInstance("SHA-256");
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("缺少 SHA-256", e);
+        }
+        // 操作号与用户、库、替换目标、文件名和真实内容共同确定对象 ID。
+        try (var input = new java.security.DigestInputStream(file.getInputStream(), digest)) {
+            input.transferTo(java.io.OutputStream.nullOutputStream());
+        }
+        String contentHash = java.util.HexFormat.of().formatHex(digest.digest());
+        String identity = String.join("\u0000", operation.toString(), user, library, String.valueOf(replaces), name,
+                Long.toString(file.getSize()), contentHash);
+        return UUID.nameUUIDFromBytes(identity.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     public SourceFile findById(UUID id) {

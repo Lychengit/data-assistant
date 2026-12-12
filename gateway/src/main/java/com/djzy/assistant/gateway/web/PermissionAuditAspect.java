@@ -83,14 +83,14 @@ public class PermissionAuditAspect {
             PermissionAuditRecorder.Decision decision) {
         try {
             auditWriter.write(new PermissionAuditEntry(
-                    requestId == null ? traceId : requestId,
+                    traceId,
                     userId,
                     safeRoles(userId),
                     routeLabel,
                     decision.decision(),
                     decision.reason(),
                     null,
-                    Instant.now()));
+                    Instant.now(), requestId));
         } catch (RuntimeException e) {
             log.error(
                     "权限审计写入失败（§0.3-3 必须告警）：userId={} route={} decision={}",

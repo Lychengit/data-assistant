@@ -38,6 +38,8 @@ Get-Content -Raw document-maintenance-job.sql | docker compose exec -T mysql sh 
 
 知识库解析与建索引不再由 Spring 定时注解触发；未开启 XXL-JOB 执行器或调度中心不可用时，相关任务不会自动执行。旧 MySQL 数据卷不会重新运行初始化脚本，升级已有环境时须在调度中心补建上述解析、索引及失联检查任务并启用。
 
+V48 起，现有的 `knowledgeTaskRecoveryScan` 也清理明确拒绝且没有资料引用的上传对象，清理失败会随扫描重试。仍待确认的上传尝试需要核对业务记录和对象状态，扫描不会按文件年龄删除。此项沿用已有的执行器组和任务配置。
+
 LightRAG 中断后的主动恢复复用已有的 `knowledgeRelationIndex`，无需额外登记调度任务。失联检查继续按资料核对已完成结果。主动恢复与建索引、删除共用 LightRAG 进程内的知识库写锁，适用于同一个 workspace 由单个 LightRAG 进程写入的部署。多台知识库 Java 执行器连接同一个 LightRAG 时仍由该进程协调写入；多个独立 LightRAG 进程对同一个 workspace 写入需要另行处理写入归属和交接。
 
 ## 迁移调度配置

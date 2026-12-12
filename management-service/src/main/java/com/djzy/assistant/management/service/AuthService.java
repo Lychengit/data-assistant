@@ -68,7 +68,7 @@ public class AuthService {
             log.warn("登录失败：username={}（原因不对外区分，§4.5）", username);
             throw new UnauthorizedException();
         }
-        return issue(account);
+        return issue(account, null);
     }
 
     /** 刷新令牌轮换：旧的立即作废，换一对新的（§19.4）。 */
@@ -77,17 +77,18 @@ public class AuthService {
         if (refreshToken == null || refreshToken.isBlank()) {
             throw new UnauthorizedException();
         }
-        String userId = refreshTokenStore
-                .consume(hash(refreshToken), Instant.now())
+        var rotation = refreshTokenStore
+                .consumeForRotation(hash(refreshToken), Instant.now())
                 .orElseThrow(UnauthorizedException::new);
         UserAccount account = accountPort
-                .findById(userId)
+                .findById(rotation.userId())
                 .filter(UserAccount::active)
                 .orElseThrow(UnauthorizedException::new);
-        return issue(account);
+        return issue(account, rotation.familyHash());
     }
 
-    /** 登出：作废刷新令牌（幂等；访问令牌是短效的，不引入黑名单）。 */
+    /** 登出和轮换用同一把数据库行锁，作废该次登录的刷新凭据。 */
+    @Transactional
     public void logout(String refreshToken) {
         if (refreshToken != null && !refreshToken.isBlank()) {
             refreshTokenStore.revoke(hash(refreshToken), Instant.now());
@@ -95,12 +96,13 @@ public class AuthService {
     }
 
     // 从数据库读取当前角色，再签发访问令牌，并单独登记刷新令牌摘要。
-    private AuthResult issue(UserAccount account) {
+    private AuthResult issue(UserAccount account, String familyHash) {
         List<String> roles = authorizationService.rolesOf(account.userId());
         String accessToken = tokenIssuer.issue(
                 account.userId(), Map.of("name", account.displayName(), "roles", roles));
         String refreshToken = newRefreshToken();
-        refreshTokenStore.save(hash(refreshToken), account.userId(), Instant.now().plus(refreshTtl));
+        String hash = hash(refreshToken);
+        refreshTokenStore.save(hash, account.userId(), Instant.now().plus(refreshTtl), familyHash == null ? hash : familyHash);
         return new AuthResult(
                 accessToken,
                 "Bearer",

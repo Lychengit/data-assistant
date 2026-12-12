@@ -16,6 +16,8 @@ public @interface AgentEndpoint {
     String summary();
     String[] whenToUse() default {};
     String[] whenNotToUse() default {};
+    Class<?> requestType() default Void.class;
+    Class<?> responseType() default Void.class;
     /** 必须由接口开发者显式声明，不能将未声明的副作用默认为只读。 */
     ApiKind sideEffect();
     /** 默认按副作用决定是否需要确认，只有接口开发者可在此覆盖。 */

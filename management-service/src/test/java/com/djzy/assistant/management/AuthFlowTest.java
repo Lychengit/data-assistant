@@ -112,6 +112,12 @@ class AuthFlowTest {
     void logoutRevokesRefreshToken() throws Exception {
         String refreshToken =
                 String.valueOf(login(ManagementTestSupport.ADMIN, ManagementTestSupport.ADMIN_PASSWORD).get("refreshToken"));
+        String independentToken = String.valueOf(login(ManagementTestSupport.ADMIN, ManagementTestSupport.ADMIN_PASSWORD).get("refreshToken"));
+        String newerToken = (String) read(mvc.perform(post("/v1/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(MAPPER.writeValueAsString(Map.of("refreshToken", refreshToken))))
+                .andReturn()).get("refreshToken");
+        assertNotNull(newerToken);
 
         mvc.perform(post("/v1/auth/logout")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -119,6 +125,8 @@ class AuthFlowTest {
                 .andReturn();
 
         assertEquals(401, refreshStatus(refreshToken));
+        assertEquals(401, refreshStatus(newerToken));
+        assertEquals(200, refreshStatus(independentToken));
     }
 
     private Map<String, Object> login(String username, String password) throws Exception {

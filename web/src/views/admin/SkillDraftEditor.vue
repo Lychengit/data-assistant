@@ -93,7 +93,11 @@ function lines(value: string): string[] {
 }
 function textFields(input: SkillDraftInput): string {
   return JSON.stringify([input.name.trim(), input.description.trim(), input.content.trim(), input.whenToUse,
-    input.whenNotToUse, input.examples, [...input.endpointCodes].sort()]);
+    input.whenNotToUse, input.examples, [...input.endpointCodes].sort(), input.scriptEntries ?? null]);
+}
+function copyDraft(draft: SkillDraft): SkillDraftInput {
+  return { ...draft, scriptEntries: draft.scriptEntries?.map(entry => ({ ...entry,
+    parameters: entry.parameters?.map(parameter => ({ ...parameter })) ?? null })) ?? null };
 }
 function fail(e: unknown): void { error.value = e instanceof ApiError ? e.message : String(e); }
 async function open(selected: string): Promise<void> {
@@ -103,7 +107,7 @@ async function open(selected: string): Promise<void> {
     const draft = await getSkillDraft(selected);
     code.value = draft.skillCode;
     savedDraft = draft;
-    form.value = { ...draft };
+    form.value = copyDraft(draft);
     attachmentName.value = draft.attachmentName ?? null;
     selectedFile.value = null;
     removeAttachment.value = false;
@@ -127,7 +131,7 @@ async function save(): Promise<SkillDraft | undefined> {
       emit("saved");
     }
     code.value = draft.skillCode;
-    form.value = { ...draft };
+    form.value = copyDraft(draft);
     if (selectedFile.value) {
       draft = await uploadSkillAttachment(draft.skillCode, draft.revision, selectedFile.value);
       selectedFile.value = null;
@@ -135,7 +139,7 @@ async function save(): Promise<SkillDraft | undefined> {
       draft = await removeSkillAttachment(draft.skillCode, draft.revision);
     }
     savedDraft = draft;
-    form.value = { ...draft };
+    form.value = copyDraft(draft);
     attachmentName.value = draft.attachmentName ?? null;
     removeAttachment.value = false;
     message.value = "草稿已保存；尚未发布，也未授予任何权限。";
@@ -213,6 +217,28 @@ onBeforeUnmount(() => generation?.abort());
       </label>
       <p v-if="attachmentName && !removeAttachment">当前附件：{{ attachmentName }} <button type="button" :disabled="busy" @click="removeAttachment = true; selectedFile = null">移除附件</button></p>
       <p v-if="removeAttachment" class="muted">保存草稿后移除附件。</p>
+      <p v-if="selectedFile" class="muted">先保存新附件，系统会识别脚本入口。随后可以逐个补充参数和输出说明。</p>
+      <details v-if="!selectedFile && !removeAttachment && form.scriptEntries?.length" class="skill-options" open>
+        <summary>脚本参数和输出</summary>
+        <details v-for="entry in form.scriptEntries" :key="entry.path" class="skill-options">
+          <summary>{{ entry.path }} · {{ entry.interpreter }}</summary>
+          <label class="admin-field">输出说明 <textarea v-model="entry.outputDescription" rows="2" maxlength="500" placeholder="例如：标准输出为汇总 JSON，文件另由报告工具交付" /></label>
+          <div v-if="entry.parameters" class="admin-form">
+            <p v-if="!entry.parameters.length" class="muted">当前声明无需参数。</p>
+            <div v-for="(parameter, index) in entry.parameters" :key="index" class="admin-field-grid">
+              <label class="admin-field">参数 {{ index + 1 }} <input v-model.trim="parameter.name" maxlength="64" required /></label>
+              <label class="admin-field">用途 <input v-model.trim="parameter.description" maxlength="500" required /></label>
+              <label class="admin-check"><input v-model="parameter.required" type="checkbox" /> 必填</label>
+              <button type="button" @click="entry.parameters.splice(index, 1)">移除参数</button>
+            </div>
+            <div class="admin-actions">
+              <button type="button" :disabled="entry.parameters.length >= 50" @click="entry.parameters.push({name: '', description: '', required: true})">添加位置参数</button>
+              <button type="button" @click="entry.parameters = null">清除参数声明</button>
+            </div>
+          </div>
+          <button v-else type="button" @click="entry.parameters = []">配置位置参数</button>
+        </details>
+      </details>
       <details class="skill-options">
         <summary>补充适用场景和示例（可选，每行一项）</summary>
         <p><label>适用场景 <textarea v-model="useText" rows="3" /></label></p>
@@ -241,6 +267,9 @@ onBeforeUnmount(() => generation?.abort());
       <p><strong>{{ publication.draft.name }}</strong> · 将发布修订 {{ publication.draft.revision }}</p>
       <p>接口　{{ publication.draft.endpointCodes.map(code => metadata[code]?.name || code).join('、') || '无' }}</p>
       <p>附件　{{ publication.draft.attachmentName || '无' }}</p>
+      <ul v-if="publication.draft.scriptEntries?.length">
+        <li v-for="entry in publication.draft.scriptEntries" :key="entry.path">{{ entry.path }} · {{ entry.parameters === null ? '参数待补充' : `${entry.parameters.length} 个参数` }}</li>
+      </ul>
       <template v-if="publication.previous">
         <p>当前角色　{{ publication.previous.roles.join('、') || '无' }}</p>
         <p v-if="publication.previous.endpoints.some(code => !publication?.draft.endpointCodes.includes(code))">将移除　{{ publication.previous.endpoints.filter(code => !publication?.draft.endpointCodes.includes(code)).join('、') }}</p>

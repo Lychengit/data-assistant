@@ -39,6 +39,7 @@ public final class JdbcPermissionAuditWriter implements PermissionAuditWriter {
         sqlMapper.write("insertAudit", params(
                 "postgres", postgres,
                 "traceId", entry.traceId(),
+                "requestId", entry.requestId(),
                 "userId", entry.userId(),
                 "roleIds", json(entry.roleIds()),
                 "toolName", entry.toolName(),

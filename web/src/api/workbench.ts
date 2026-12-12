@@ -8,6 +8,10 @@ export interface EndpointMetadata {
   write: boolean;
   confirmation: string;
   paramSchema?: unknown;
+  resultSchema?: unknown;
+  metadataVersion?: string;
+  whenToUse?: string[];
+  whenNotToUse?: string[];
   requiredSkillCode?: string;
 }
 
@@ -29,6 +33,32 @@ export function previewSkill(input: { requirement: string; endpointCodes: string
 
 export function testModel(providerId: string): Promise<{ requestId: string; latencyMs: number }> {
   return request(`/v1/agent/workbench/model-probe/${encodeURIComponent(providerId)}`, { method: "POST" });
+}
+
+export interface MetricDraftChange {
+  field: string;
+  value: unknown;
+  source: "input" | "dictionary" | "endpoint" | "suggestion";
+  note: string;
+  excerpt?: string | null;
+}
+
+export interface MetricDraftPreview {
+  action: "create" | "update" | "clarify";
+  targetKey: string | null;
+  candidates: { metric_key: string; name: string; definition?: string }[];
+  changes: MetricDraftChange[];
+  questions: string[];
+  evidence: Record<string, unknown>;
+  businessSupport: string;
+  candidatesComplete: boolean;
+}
+
+export function previewMetric(input: {
+  requirement: string; targetKey?: string; endpointCodes: string[]; fields: string[];
+  existing: Record<string, unknown>; fillEmpty: boolean; candidateKeys: string[];
+}, signal: AbortSignal): Promise<MetricDraftPreview> {
+  return request("/v1/agent/workbench/metric-draft-preview", { method: "POST", body: input, signal });
 }
 
 export function testUnsavedModel(input: { adapter: string; baseUrl: string; model: string; apiKey: string }): Promise<{ requestId: string; latencyMs: number }> {

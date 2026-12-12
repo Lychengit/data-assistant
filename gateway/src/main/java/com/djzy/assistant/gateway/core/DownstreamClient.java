@@ -13,4 +13,8 @@ public interface DownstreamClient {
      * @throws DownstreamUnavailableException 超时 / 连接失败 / 下游 5xx（调用方据此熔断并降级）
      */
     DownstreamResponse send(ApiEnvelope<Map<String, Object>> envelope, ApiDescriptor descriptor);
+
+    default DownstreamResponse send(ApiEnvelope<Map<String, Object>> envelope, ApiDescriptor descriptor, long deadlineEpochMs) {
+        return send(envelope, descriptor);
+    }
 }

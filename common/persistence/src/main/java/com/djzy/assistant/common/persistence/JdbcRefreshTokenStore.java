@@ -20,15 +20,18 @@ public final class JdbcRefreshTokenStore implements RefreshTokenStore {
     }
 
     @Override
-    public void save(String tokenHash, String userId, Instant expiresAt) {
-        sqlMapper.write("insert", params("tokenHash", tokenHash, "userId", userId, "expiresAt", Timestamp.from(expiresAt)));
+    public void save(String tokenHash, String userId, Instant expiresAt, String familyHash) {
+        sqlMapper.write("insert", params("tokenHash", tokenHash, "userId", userId, "expiresAt", Timestamp.from(expiresAt),
+                "familyHash", familyHash));
     }
 
     @Override
-    public Optional<String> consume(String tokenHash, Instant now) {
+    public Optional<Rotation> consumeForRotation(String tokenHash, Instant now) {
         if (tokenHash == null || tokenHash.isBlank()) {
             return Optional.empty();
         }
+        String family = lockFamily(tokenHash);
+        if (family == null) return Optional.empty();
         Timestamp nowTs = Timestamp.from(now);
         List<String> owners = sqlMapper.rows("findUser", params("tokenHash", tokenHash, "nowTs", nowTs), rs -> rs.getString("user_id"));
         if (owners.isEmpty()) {
@@ -36,7 +39,7 @@ public final class JdbcRefreshTokenStore implements RefreshTokenStore {
         }
         // 条件更新保证「一次性」：并发重放只能有一方把 revoked_at 从 NULL 改掉。
         int updated = sqlMapper.write("consume", params("revokedAt", nowTs, "tokenHash", tokenHash, "validAfter", nowTs));
-        return updated == 1 ? Optional.of(owners.get(0)) : Optional.empty();
+        return updated == 1 ? Optional.of(new Rotation(owners.getFirst(), family)) : Optional.empty();
     }
 
     @Override
@@ -44,6 +47,11 @@ public final class JdbcRefreshTokenStore implements RefreshTokenStore {
         if (tokenHash == null || tokenHash.isBlank()) {
             return;
         }
-        sqlMapper.write("revoke", params("revokedAt", Timestamp.from(now), "tokenHash", tokenHash));
+        String family = lockFamily(tokenHash);
+        if (family != null) sqlMapper.write("revoke", params("revokedAt", Timestamp.from(now), "familyHash", family));
+    }
+
+    private String lockFamily(String tokenHash) {
+        return sqlMapper.<String>list("lockFamily", params("tokenHash", tokenHash)).stream().findFirst().orElse(null);
     }
 }

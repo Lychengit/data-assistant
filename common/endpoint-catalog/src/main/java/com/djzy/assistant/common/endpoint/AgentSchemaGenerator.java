@@ -52,6 +52,9 @@ public final class AgentSchemaGenerator {
         }
         if (!(type instanceof Class<?> cls)) throw unsupported(type);
         if (cls == String.class || cls == Character.class || cls == char.class) return Map.of("type", "string");
+        if (cls == java.util.UUID.class) return Map.of("type", "string", "format", "uuid");
+        if (!input && cls == com.fasterxml.jackson.databind.JsonNode.class)
+            return Map.of("type", List.of("object", "array", "string", "number", "boolean", "null"));
         if (cls == boolean.class || cls == Boolean.class) return Map.of("type", "boolean");
         if (cls == byte.class || cls == short.class || cls == int.class || cls == long.class
                 || cls == Byte.class || cls == Short.class || cls == Integer.class || cls == Long.class
@@ -105,8 +108,10 @@ public final class AgentSchemaGenerator {
                 } else {
                     if (annotation(component, com.fasterxml.jackson.annotation.JsonUnwrapped.class) != null
                             || annotation(component, com.fasterxml.jackson.databind.annotation.JsonSerialize.class) != null
-                            || annotation(component, com.fasterxml.jackson.annotation.JsonFormat.class) != null
-                            || annotation(component, com.fasterxml.jackson.annotation.JsonInclude.class) != null) throw unsupported(type);
+                            || annotation(component, com.fasterxml.jackson.annotation.JsonFormat.class) != null) throw unsupported(type);
+                    var include = annotation(component, com.fasterxml.jackson.annotation.JsonInclude.class);
+                    if (include != null && include.value() != com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                        throw unsupported(type);
                 }
                 JsonIgnore ignored = annotation(component, JsonIgnore.class);
                 if (ignored != null && ignored.value()) continue;
@@ -125,6 +130,7 @@ public final class AgentSchemaGenerator {
                     field.put("description", info.description());
                     if (!info.example().isBlank()) field.put("example", info.example());
                     if (!info.source().isBlank()) field.put("x-source", info.source());
+                    if (info.options()) field.put("x-field-options", true);
                 }
                 if (!input) {
                     if (!component.getType().isPrimitive()) field = new LinkedHashMap<>(nullable(field));
@@ -139,7 +145,8 @@ public final class AgentSchemaGenerator {
                         throw new IllegalArgumentException("@Pattern 仅支持字符串: " + name);
                     }
                     if (pattern.flags().length != 0) throw new IllegalArgumentException("暂不支持带 flags 的正则约束: " + name);
-                    field.put("pattern", pattern.regexp());
+                    // Bean Validation 校验整个字符串，JSON Schema 的 pattern 默认查找子串。
+                    field.put("pattern", "^(?:" + pattern.regexp() + ")$(?![\\s\\S])");
                 }
                 Size size = annotation(component, Size.class);
                 if (size != null) {
@@ -168,6 +175,10 @@ public final class AgentSchemaGenerator {
                 if (notBlank && !"string".equals(field.get("type"))) {
                     throw new IllegalArgumentException("@NotBlank 仅支持字符串: " + name);
                 }
+                if (notBlank) {
+                    if (pattern == null) field.put("pattern", "\\S");
+                    else field.put("allOf", List.of(Map.of("pattern", "\\S")));
+                }
                 if (notEmpty || notBlank) {
                     String kind = (String) field.get("type");
                     String key = "string".equals(kind) ? "minLength" : "array".equals(kind) ? "minItems"
@@ -189,6 +200,20 @@ public final class AgentSchemaGenerator {
             result.put("properties", Map.copyOf(properties));
             if (!required.isEmpty()) result.put("required", List.copyOf(required));
             result.put("additionalProperties", !input);
+            AgentFieldChoice choice = input ? cls.getAnnotation(AgentFieldChoice.class) : null;
+            if (choice != null) {
+                List<String> names = List.of(choice.fields());
+                if (names.size() < 2 || Set.copyOf(names).size() != names.size() || !properties.keySet().containsAll(names)) {
+                    throw new IllegalArgumentException("互斥字段必须引用不同的请求属性: " + cls.getSimpleName());
+                }
+                List<Object> alternatives = new ArrayList<>();
+                for (String name : names) {
+                    // JSON null 等价于未设置。一个有效分支代表该参数有值。
+                    alternatives.add(Map.of("required", List.of(name), "properties", Map.of(name, Map.of("not", Map.of("type", "null")))));
+                }
+                if (!choice.required()) alternatives.add(Map.of("not", Map.of("anyOf", List.copyOf(alternatives))));
+                result.put("oneOf", List.copyOf(alternatives));
+            }
             return Map.copyOf(result);
         } finally {
             ancestors.remove(cls);
@@ -235,7 +260,11 @@ public final class AgentSchemaGenerator {
 
     private static Map<String, Object> nullable(Map<String, Object> schema) {
         Map<String, Object> result = new LinkedHashMap<>(schema);
-        result.put("type", List.of(schema.get("type"), "null"));
+        if (schema.get("type") instanceof List<?> types) {
+            var nullableTypes = new LinkedHashSet<Object>(types);
+            nullableTypes.add("null");
+            result.put("type", List.copyOf(nullableTypes));
+        } else result.put("type", List.of(schema.get("type"), "null"));
         if (schema.get("enum") instanceof List<?> values) {
             List<Object> alternatives = new ArrayList<>(values);
             alternatives.add(null);

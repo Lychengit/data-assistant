@@ -2,7 +2,6 @@ package com.djzy.assistant.management.service;
 
 import com.djzy.assistant.common.config.ConfigAuditEntry;
 import com.djzy.assistant.common.config.ConfigAuditWriter;
-import com.djzy.assistant.common.llm.LlmAdapter;
 import com.djzy.assistant.common.llm.LlmProviderConfig;
 import com.djzy.assistant.common.persistence.JdbcLlmProviderStore;
 import java.util.List;
@@ -27,8 +26,6 @@ public class LlmProviderAdminService {
 
     private static final String TARGET = "llm_provider";
     private static final Pattern PROVIDER_ID = Pattern.compile("^[a-z][a-z0-9_-]{0,63}$");
-    private static final int MAX_URL = 255;
-    private static final int MAX_MODEL = 128;
 
     private final JdbcLlmProviderStore store;
     private final ConfigAuditWriter configAuditWriter;
@@ -57,8 +54,12 @@ public class LlmProviderAdminService {
     public LlmProviderConfig upsert(LlmProviderConfig config, String who, String requestId) {
         LlmProviderConfig valid = validate(config);
         LlmProviderConfig before = store.find(valid.providerId()).orElse(null);
+        if (before != null && !before.baseUrl().equals(valid.baseUrl()) && valid.apiKey() == null)
+            throw new IllegalArgumentException("修改接口地址时请填写该地址使用的密钥");
+        var priorActive = valid.enabled() ? store.list().stream().filter(LlmProviderConfig::enabled).findFirst().orElse(null) : null;
         store.upsert(valid);
         LlmProviderConfig after = store.find(valid.providerId()).orElseThrow();
+        auditDisplaced(priorActive, valid.providerId(), who, requestId);
         audit(who, field(valid.providerId()), before == null ? null : before.toAuditMap(), after.toAuditMap(), requestId);
         return after;
     }
@@ -78,12 +79,20 @@ public class LlmProviderAdminService {
         if (before.enabled() == enabled) {
             return before;
         }
+        var priorActive = enabled ? store.list().stream().filter(LlmProviderConfig::enabled).findFirst().orElse(null) : null;
         if (!store.setEnabled(id, enabled)) {
             throw new IllegalArgumentException("供应商未配置：" + id);
         }
         LlmProviderConfig after = store.find(id).orElseThrow();
+        auditDisplaced(priorActive, id, who, requestId);
         audit(who, field(id), before.toAuditMap(), after.toAuditMap(), requestId);
         return after;
+    }
+
+    private void auditDisplaced(LlmProviderConfig priorActive, String selected, String who, String requestId) {
+        if (priorActive == null || priorActive.providerId().equals(selected)) return;
+        store.find(priorActive.providerId()).ifPresent(after ->
+                audit(who, field(after.providerId()), priorActive.toAuditMap(), after.toAuditMap(), requestId));
     }
 
     @Transactional
@@ -120,42 +129,8 @@ public class LlmProviderAdminService {
         if (!PROVIDER_ID.matcher(providerId).matches()) {
             throw new IllegalArgumentException("供应商标识只能是小写字母/数字/下划线/连字符，且以字母开头：" + providerId);
         }
-        String adapterId = requireText(config.adapter(), "适配器").toLowerCase(java.util.Locale.ROOT);
-        if (LlmAdapter.byId(adapterId).isEmpty()) {
-            throw new IllegalArgumentException("不支持的适配器：" + adapterId + "（可选 " + java.util.Arrays.stream(LlmAdapter.values())
-                    .map(LlmAdapter::id)
-                    .toList() + "）");
-        }
-        String baseUrl = requireText(config.baseUrl(), "接口地址");
-        if (baseUrl.length() > MAX_URL) {
-            throw new IllegalArgumentException("接口地址过长（上限 " + MAX_URL + "）");
-        }
-        if (!baseUrl.startsWith("http://") && !baseUrl.startsWith("https://")) {
-            throw new IllegalArgumentException("接口地址必须以 http:// 或 https:// 开头：" + baseUrl);
-        }
-        String model = requireText(config.model(), "模型名");
-        if (model.length() > MAX_MODEL) {
-            throw new IllegalArgumentException("模型名过长（上限 " + MAX_MODEL + "）");
-        }
-        if (model.contains(":")) {
-            // 运行时按「适配器:模型」拼接引用串，模型名里再带冒号会把前缀解析歪
-            throw new IllegalArgumentException("模型名不能包含冒号：" + model);
-        }
-        String apiKey = config.apiKey();
-        if (apiKey != null) {
-            String trimmed = apiKey.trim();
-            if (trimmed.isEmpty()) {
-                throw new IllegalArgumentException("API Key 不能是空白");
-            }
-            if (!trimmed.equals(apiKey)) {
-                // 粘贴时常带首尾空白/换行；这里顺手归一，而不是存下一个「看起来对但发出去 401」的 Key
-                apiKey = trimmed;
-            }
-            if (apiKey.chars().anyMatch(Character::isWhitespace)) {
-                throw new IllegalArgumentException("API Key 中不能包含空白字符");
-            }
-        }
-        return new LlmProviderConfig(providerId, adapterId, baseUrl, model, apiKey, config.keyHint(), config.enabled());
+        return new LlmProviderConfig(providerId, config.adapter(), config.baseUrl(), config.model(),
+                config.apiKey(), config.keyHint(), config.enabled()).normalizedConnection();
     }
 
     private void audit(

@@ -24,6 +24,10 @@ CREATE TABLE metric_dictionary (
     unit       VARCHAR(32),
     rounding   INT NOT NULL DEFAULT 1,
     basis      VARCHAR(255),
+    domain     VARCHAR(64),
+    definition TEXT,
+    time_basis VARCHAR(32),
+    aliases    VARCHAR(4096),
     enabled    BOOLEAN NOT NULL DEFAULT TRUE
 );
 

@@ -42,7 +42,8 @@ export function useKnowledgeDirectory(
     if(!code || busy.value || sourceRemoved.value) return;
     busy.value=true; message.value="";
     try {
-      if(sourceId.value) await request(`/v1/admin/knowledge/${encodeURIComponent(code)}/sources/${encodeURIComponent(sourceId.value)}`,{method:"PUT",body:{...sourceForm}});
+      if(sourceId.value) await request(`/v1/admin/knowledge/${encodeURIComponent(code)}/sources/${encodeURIComponent(sourceId.value)}`,
+        {method:"PUT",body:{...sourceForm,revision:directories.value.find(item=>item.id===sourceId.value)?.revision}});
       else {
         const created=await request<{id:string}>(`/v1/admin/knowledge/${encodeURIComponent(code)}/sources`,{method:"POST",body:{...sourceForm}});
         sourceId.value=created.id;
@@ -71,8 +72,10 @@ export function useKnowledgeDirectory(
     try {
       for(const relativePath of paths) {
         importProgress.value=`正在导入 ${imported+1} / ${paths.length}：${relativePath}`;
-        const doc=await request<DocumentItem>(`/v1/admin/knowledge/${encodeURIComponent(code)}/sources/${encodeURIComponent(source)}/import`,{method:"POST",body:{relativePath,revision}});
         const entry=directoryEntries.value.find(item=>item.relativePath===relativePath);
+        if (!entry) throw new Error("查不到扫描结果，请重新扫描");
+        const doc=await request<DocumentItem>(`/v1/admin/knowledge/${encodeURIComponent(code)}/sources/${encodeURIComponent(source)}/import`,
+          {method:"POST",body:{relativePath,revision,sizeBytes:entry.sizeBytes,modifiedMillis:entry.modifiedMillis}});
         if(entry) { entry.state='imported'; entry.documentId=doc.id; }
         imported++;
         selectedPaths.value=selectedPaths.value.filter(path=>path!==relativePath);
@@ -89,7 +92,8 @@ export function useKnowledgeDirectory(
     busy.value=true; message.value="";
     try {
       const result=await request<{document:DocumentItem}>(`/v1/admin/knowledge/${encodeURIComponent(selectedLibrary.value)}/sources/${encodeURIComponent(sourceId.value)}/replace`,
-        {method:"POST",body:{relativePath:entry.relativePath,revision:scanRevision.value,documentId:entry.documentId}});
+        {method:"POST",body:{relativePath:entry.relativePath,revision:scanRevision.value,documentId:entry.documentId,
+          sizeBytes:entry.sizeBytes,modifiedMillis:entry.modifiedMillis}});
       entry.state='pending'; openDocument(result.document.id); await refreshDocuments();
       message.value=result.document.versionState === "active" ? "已切换到新版本" : "新版本已保存，处理完成后切换";
     } catch(e) { message.value=e instanceof Error ? e.message : "目录文件替换失败"; }

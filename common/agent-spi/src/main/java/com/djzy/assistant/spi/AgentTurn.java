@@ -34,6 +34,10 @@ public record AgentTurn(
      */
     public static final String ATTR_CONTEXT_REMINDER = "contextReminder";
     public static final String ATTR_SCHEDULED_RUN = "scheduledRunId";
+    /** 界面提问的时间，由服务端受理时确定。 */
+    public static final String ATTR_QUESTION_AT = "questionAtMs";
+    /** 关联原始提问和回复时间，写确认换执行编号时仍使用原值。 */
+    public static final String ATTR_MESSAGE_TURN = "messageTurnId";
 
     public AgentTurn {
         Objects.requireNonNull(turnId, "turnId");

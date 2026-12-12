@@ -6,6 +6,7 @@ import java.util.Set;
 /** 统一调用工具使用的受信接口副作用及确认策略。 */
 public final class EndpointToolPolicy {
     public static final String TOOL_NAME = "call_interface";
+    public static final String WRITE_CONTEXT = "platform.endpoint.write";
     private static final String READ = "endpoint-read:";
     private static final String WRITE = "endpoint-write:";
     private static final String NO_CONFIRMATION = "endpoint-no-confirmation:";

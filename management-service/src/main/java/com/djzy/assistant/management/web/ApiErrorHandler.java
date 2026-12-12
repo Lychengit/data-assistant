@@ -65,6 +65,11 @@ public class ApiErrorHandler {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("error", UnifiedErrors.INVALID_REQUEST));
     }
 
+    @ExceptionHandler(com.djzy.assistant.management.service.MetricAdminService.Conflict.class)
+    public ResponseEntity<Map<String, String>> metricConflict(com.djzy.assistant.management.service.MetricAdminService.Conflict e) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", e.getMessage()));
+    }
+
     /**
      * 参数缺失 / 类型不对（如 {@code ?enabled=abc}、漏传 {@code from}）→ 400。
      *

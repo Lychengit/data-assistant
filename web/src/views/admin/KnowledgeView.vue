@@ -42,10 +42,14 @@ const pageState = { selectedLibrary, busy, message };
 const {
   documentQuery, documentFilter, includeHistorical, documentLoadFailed, detailId, deletingId, processingId, replacementFile,
   selectedDocument, visibleDocuments, selectedFiles, fileInput, uploadProgress, documents, documentTasks,
-  taskLabel, groupBusy, parseLabel, indexLabel, supportsIndex, documentNote,
+  taskLabel, groupBusy, parseLabel, indexLabel, supportsIndex, searchableWith, documentNote, cleanupTask, recheckCleanup,
   refreshDocuments, resetDocuments, downloadDocument, deleteDocument, replaceDocument,
   activateVersion, reprocessDocument, retryDocument, retryDocumentIndex, retryRelationIndex, uploadDocument,
 } = useKnowledgeDocuments(pageState, library);
+const replacementCapabilities = computed(() => [
+  library.value?.relationEnabled ? "实体关系检索" : "",
+  library.value?.documentEnabled ? "文档结构检索" : "",
+].filter(Boolean));
 const {
   directories, sourceId, sourceForm, sourceDirty, sourceRemoved, directoryEntries, selectedPaths, scanRevision, importProgress,
   loadDirectories, resetDirectories, selectDirectory, saveDirectory, scanDirectory, importDirectory,
@@ -270,7 +274,7 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer); });
           <div class="admin-actions"><button :disabled="!canOperateDocuments">保存来源</button><button type="button" :disabled="!canOperateDocuments || !sourceId || !sourceForm.enabled || sourceDirty" @click="scanDirectory">扫描文件</button><button v-if="sourceId" class="danger" type="button" :disabled="!canOperateDocuments" @click="removeDirectory">移除来源</button></div>
         </form>
         <template v-if="directoryEntries.length">
-          <p>默认选中尚未导入的非空 PDF 和 XMind；其他新文件可自行选择，仅保存原文。大小和时间只能提示变化，不能证明内容相同。</p>
+          <p>默认选中尚未导入的非空 PDF、XMind 和 Markdown。其他新文件可自行选择保存原文。大小和时间只能提示变化，不能证明内容相同。</p>
           <div v-for="entry in directoryEntries" :key="entry.relativePath">
             <label><input v-model="selectedPaths" type="checkbox" :value="entry.relativePath" :disabled="busy || entry.sizeBytes === 0 || entry.state !== 'new'" /> {{ entry.relativePath }}（{{ entry.sizeBytes }} 字节{{ entry.supported ? '' : '，暂未接入解析' }}；{{ directoryState(entry.state) }}）</label>
             <button v-if="entry.documentId && (entry.state === 'observed' || entry.state === 'changed') && entry.sizeBytes > 0" type="button" :disabled="busy || sourceDirty || scanRevision === null" @click="replaceDirectoryFile(entry)">作为新版本导入</button>
@@ -282,7 +286,7 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer); });
       <template v-if="section === 'documents'">
       <div class="admin-toolbar">
         <label class="grow">文件名 <input v-model.trim="documentQuery" type="search" placeholder="搜索文件名" /></label>
-        <label>处理状态 <select v-model="documentFilter"><option value="all">全部</option><option value="processing">处理中或待核实</option><option value="failed">包含失败</option><option value="indexed">已满足检索配置</option><option value="unindexed">尚未满足检索配置</option></select></label>
+        <label>处理状态 <select v-model="documentFilter"><option value="all">全部</option><option value="processing">处理中或待核实</option><option value="failed">包含失败</option><option value="indexed">当前可检索</option><option value="unindexed">当前不可检索</option></select></label>
         <label class="admin-check"><input v-model="includeHistorical" type="checkbox" /> 显示历史版本</label>
       </div>
       <p v-if="loadingDocuments" class="admin-empty" role="status">正在读取资料…</p>
@@ -295,7 +299,7 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer); });
             <td data-label="解析状态"><span class="tag" :class="doc.status === 'parsed' ? 'ok' : doc.status === 'failed' ? 'danger' : ''">{{ doc.status === 'parsed' ? '已解析' : doc.status === 'failed' ? '解析失败' : '已保存' }}</span></td>
             <td data-label="关系索引"><span class="tag" :class="doc.relationStatus === 'indexed' ? 'ok' : doc.relationStatus === 'failed' ? 'danger' : ''">{{ indexLabel(doc.relationStatus) }}</span></td>
             <td data-label="文档索引"><span class="tag" :class="doc.documentIndexStatus === 'indexed' ? 'ok' : doc.documentIndexStatus === 'failed' ? 'danger' : ''">{{ indexLabel(doc.documentIndexStatus) }}</span></td>
-            <td class="muted" :class="{ 'empty-note': !documentNote(doc) }">{{ documentNote(doc) || '—' }}</td>
+            <td><span>{{ searchableWith(doc).join('、') || '当前不可检索' }}</span><span v-if="documentNote(doc)" class="admin-cell-sub">{{ documentNote(doc) }}</span></td>
           </tr>
         </tbody>
       </table></div>
@@ -320,35 +324,49 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer); });
         <p>解析：{{ parseLabel(selectedDocument.status) }}<span v-if="selectedDocument.failureReason">（{{ selectedDocument.failureReason }}）</span></p>
         <p>关系索引：{{ indexLabel(selectedDocument.relationStatus) }}<span v-if="selectedDocument.relationFailureReason">（{{ selectedDocument.relationFailureReason }}）</span></p>
         <p>文档索引：{{ indexLabel(selectedDocument.documentIndexStatus) }}<span v-if="selectedDocument.documentIndexFailureReason">（{{ selectedDocument.documentIndexFailureReason }}）</span></p>
+        <p>当前可检索能力：{{ searchableWith(selectedDocument).join('、') || '无' }}</p>
         <p v-if="taskLabel(selectedDocument)">当前任务：{{ taskLabel(selectedDocument) }}</p>
+        <div v-if="selectedDocument.actions?.recheckCleanup && cleanupTask(selectedDocument)" class="admin-actions">
+          <button type="button" :disabled="busy" @click="recheckCleanup(selectedDocument)">核实并继续清理</button>
+          <span v-if="cleanupTask(selectedDocument)?.cleanup_checked_at" class="muted">最近核实 {{ new Date(cleanupTask(selectedDocument)!.cleanup_checked_at!).toLocaleString() }}</span>
+        </div>
         <p v-if="groupBusy(selectedDocument)">资料处理中或结果待核实，相关操作暂不可用。</p>
         <p v-if="selectedDocument.reprocessState === 'failed'">重建失败，可重试<span v-if="selectedDocument.reprocessFailureReason">（{{ selectedDocument.reprocessFailureReason }}）</span></p>
         <p v-else-if="selectedDocument.reprocessState === 'preparing' && !taskLabel(selectedDocument)">重建结果待核实</p>
         <p v-if="selectedDocument.deletionState === 'failed'">删除失败，可重试<span v-if="selectedDocument.deletionFailureReason">（{{ selectedDocument.deletionFailureReason }}）</span></p>
         <p v-else-if="selectedDocument.deletionState === 'deleting' && !taskLabel(selectedDocument)">删除结果待核实</p>
         <div class="admin-actions">
-          <button v-if="selectedDocument.deletionState === 'active'" type="button" @click="downloadDocument(selectedDocument)">下载原文件</button>
-          <template v-if="writable && selectedDocument.deletionState === 'active' && selectedDocument.reprocessState === 'idle' && selectedDocument.versionState !== 'historical' && !taskLabel(selectedDocument)">
-            <button v-if="selectedDocument.status === 'failed'" type="button" @click="retryDocument(selectedDocument.id)">重试解析</button>
-            <button v-if="library?.relationEnabled && (selectedDocument.relationStatus === 'failed' || selectedDocument.relationStatus === 'duplicate')" type="button" @click="retryRelationIndex(selectedDocument.id)">{{ selectedDocument.relationStatus === 'duplicate' ? '建立关系索引' : '重试关系索引' }}</button>
-            <button v-if="library?.documentEnabled && selectedDocument.documentIndexStatus === 'failed'" type="button" @click="retryDocumentIndex(selectedDocument.id)">重试文档索引</button>
+          <button v-if="selectedDocument.actions?.download" type="button" @click="downloadDocument(selectedDocument)">下载原文件</button>
+          <template v-if="selectedDocument.actions">
+            <button v-if="selectedDocument.actions.retryParse" type="button" @click="retryDocument(selectedDocument.id)">重试解析</button>
+            <button v-if="selectedDocument.actions.retryRelation" type="button" @click="retryRelationIndex(selectedDocument.id)">{{ selectedDocument.relationStatus === 'duplicate' ? '建立关系索引' : '重试关系索引' }}</button>
+            <button v-if="selectedDocument.actions.retryDocument" type="button" @click="retryDocumentIndex(selectedDocument.id)">重试文档索引</button>
           </template>
         </div>
-        <template v-if="writable && selectedDocument.deletionState === 'active' && selectedDocument.versionState === 'active' && selectedDocument.reprocessState === 'idle'">
-          <fieldset class="admin-form"><legend>上传替换版本</legend>
+        <template v-if="selectedDocument.actions">
+          <fieldset v-if="selectedDocument.actions.replace" class="admin-form"><legend>上传替换版本</legend>
             <input :key="selectedDocument.id" type="file" aria-label="选择替换文件" @change="replacementFile=($event.target as HTMLInputElement).files?.[0] ?? null" />
-            <div><button type="button" :disabled="!replacementFile || busy || !!taskLabel(selectedDocument)" @click="replaceDocument(selectedDocument)">上传替换版本</button></div>
+            <template v-if="replacementFile">
+              <p v-if="!supportsIndex(replacementFile.name) && supportsIndex(selectedDocument.fileName)" class="muted">
+                新版仅存档。确认替换并切换版本后，旧版索引将进入清理。
+              </p>
+              <p v-else-if="supportsIndex(replacementFile.name) && replacementCapabilities.length" class="muted">
+                按当前配置建立{{ replacementCapabilities.join("、") }}索引，所需索引就绪后切换版本。
+              </p>
+              <p v-else class="muted">当前配置下新版仅保存原件，不建立检索索引。</p>
+            </template>
+            <div><button type="button" :disabled="!replacementFile || busy" @click="replaceDocument(selectedDocument)">上传替换版本</button></div>
           </fieldset>
           <div class="admin-actions">
-          <button v-if="supportsIndex(selectedDocument.fileName)" type="button" :disabled="processingId === selectedDocument.id || !!taskLabel(selectedDocument)" @click="reprocessDocument(selectedDocument,'full')">重新处理</button>
-          <button v-if="library?.relationEnabled && supportsIndex(selectedDocument.fileName) && (!/\.xmind$/i.test(selectedDocument.fileName) || selectedDocument.status === 'parsed')" type="button" :disabled="processingId === selectedDocument.id || !!taskLabel(selectedDocument)" @click="reprocessDocument(selectedDocument,'relation')">重建关系索引</button>
-          <button v-if="library?.documentEnabled && supportsIndex(selectedDocument.fileName) && (!/\.xmind$/i.test(selectedDocument.fileName) || selectedDocument.status === 'parsed')" type="button" :disabled="processingId === selectedDocument.id || !!taskLabel(selectedDocument)" @click="reprocessDocument(selectedDocument,'document')">重建文档索引</button>
+          <button v-if="selectedDocument.actions.reprocess" type="button" :disabled="processingId === selectedDocument.id" @click="reprocessDocument(selectedDocument,'full')">重新处理</button>
+          <button v-if="selectedDocument.actions.rebuildRelation" type="button" :disabled="processingId === selectedDocument.id" @click="reprocessDocument(selectedDocument,'relation')">重建关系索引</button>
+          <button v-if="selectedDocument.actions.rebuildDocument" type="button" :disabled="processingId === selectedDocument.id" @click="reprocessDocument(selectedDocument,'document')">重建文档索引</button>
           </div>
         </template>
         <div v-if="writable" class="admin-actions">
-          <button v-if="selectedDocument.deletionState === 'active' && selectedDocument.reprocessState === 'failed' && selectedDocument.reprocessKind" type="button" :disabled="processingId === selectedDocument.id || !!taskLabel(selectedDocument)" @click="reprocessDocument(selectedDocument,selectedDocument.reprocessKind)">重试重新处理</button>
-          <button v-if="selectedDocument.deletionState === 'active' && selectedDocument.versionState === 'staged'" type="button" @click="activateVersion(selectedDocument)">检查是否可以切换</button>
-          <button type="button" class="danger" :disabled="deletingId === selectedDocument.id || selectedDocument.reprocessState === 'preparing' || (selectedDocument.versionState === 'active' ? groupBusy(selectedDocument) : !!taskLabel(selectedDocument))" @click="deleteDocument(selectedDocument)">{{ selectedDocument.deletionState === 'failed' ? '重试删除' : selectedDocument.versionState === 'active' ? '删除资料及全部版本' : '删除此版本' }}</button>
+          <button v-if="selectedDocument.actions?.resumeReprocess && selectedDocument.reprocessKind" type="button" :disabled="processingId === selectedDocument.id" @click="reprocessDocument(selectedDocument,selectedDocument.reprocessKind)">重试重新处理</button>
+          <button v-if="selectedDocument.actions?.activate" type="button" @click="activateVersion(selectedDocument)">检查是否可以切换</button>
+          <button v-if="selectedDocument.actions?.delete" type="button" class="danger" :disabled="deletingId === selectedDocument.id" @click="deleteDocument(selectedDocument)">{{ selectedDocument.deletionState === 'failed' ? '重试删除' : selectedDocument.versionState === 'active' ? '删除资料及全部版本' : '删除此版本' }}</button>
         </div>
       </div>
     </AdminDialog>

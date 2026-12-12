@@ -5,7 +5,7 @@
   <insert id="insert">INSERT INTO knowledge_directory_source(id,library_code,name,root_path,enabled,created_by) VALUES(#{id},#{library},#{name},#{root},#{enabled},#{user})</insert>
   <select id="lockLibrary" resultType="string">SELECT lifecycle FROM knowledge_library WHERE code=#{library} FOR UPDATE</select>
   <update id="updateLibraryRevision">UPDATE knowledge_library SET revision=revision+1,updated_at=now() WHERE code=#{library}</update>
-  <update id="update">UPDATE knowledge_directory_source SET name=#{name},root_path=#{root},enabled=#{enabled},revision=revision+1,updated_at=now() WHERE id=#{id} AND library_code=#{library} AND removed=FALSE</update>
+  <update id="update">UPDATE knowledge_directory_source SET name=#{name},root_path=#{root},enabled=#{enabled},revision=revision+1,updated_at=now() WHERE id=#{id} AND library_code=#{library} AND revision=#{revision} AND removed=FALSE</update>
   <update id="remove">UPDATE knowledge_directory_source SET enabled=FALSE,removed=TRUE,revision=revision+1,updated_at=now() WHERE id=#{id} AND library_code=#{library} AND revision=#{revision} AND removed=FALSE</update>
   <update id="restore">UPDATE knowledge_directory_source SET removed=FALSE,revision=revision+1,updated_at=now() WHERE id=#{id} AND library_code=#{library} AND revision=#{revision} AND removed=TRUE</update>
   <select id="list" resultType="map">

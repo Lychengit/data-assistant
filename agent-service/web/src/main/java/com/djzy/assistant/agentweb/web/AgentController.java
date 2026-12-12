@@ -144,8 +144,9 @@ public class AgentController {
      */
     @PostMapping(path = "/sessions/{sessionId}/stop", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<Map<String, Object>> stop(
-            @CurrentUser String userId, @PathVariable String sessionId) {
-        return ResponseEntity.ok(chatService.stop(userId, sessionId));
+            @CurrentUser String userId, @PathVariable String sessionId,
+            @org.springframework.web.bind.annotation.RequestParam(required = false) String turnId) {
+        return ResponseEntity.ok(chatService.stop(userId, sessionId, turnId));
     }
 
     /**
@@ -160,8 +161,9 @@ public class AgentController {
      */
     @PostMapping(path = "/sessions/{sessionId}/tickets", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<Map<String, Object>> resumeTicket(
-            @CurrentUser String userId, @PathVariable String sessionId) {
-        EntryTicketService.IssuedTicket issued = chatService.resumeTicket(userId, sessionId);
+            @CurrentUser String userId, @PathVariable String sessionId,
+            @org.springframework.web.bind.annotation.RequestParam(required = false) String turnId) {
+        EntryTicketService.IssuedTicket issued = chatService.resumeTicket(userId, sessionId, turnId);
         return ResponseEntity.ok(ticketBody(issued));
     }
 

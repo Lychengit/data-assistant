@@ -18,6 +18,7 @@ public record ToolSpec(
         SideEffect sideEffect,
         ToolCategory category,
         Set<String> tags) {
+    public static final String PLATFORM_WRITE_WITHOUT_CONFIRMATION = "platform-write-without-confirmation";
 
     public ToolSpec {
         Objects.requireNonNull(name, "name");
@@ -30,5 +31,10 @@ public record ToolSpec(
 
     public static ToolSpec read(String name, String description, Map<String, Object> schema, ToolCategory category) {
         return new ToolSpec(name, description, schema, SideEffect.READ, category, Set.of());
+    }
+
+    public static ToolSpec platformWriteWithoutConfirmation(String name, String description, Map<String, Object> schema) {
+        return new ToolSpec(name, description, schema, SideEffect.WRITE, ToolCategory.PLATFORM,
+                Set.of(PLATFORM_WRITE_WITHOUT_CONFIRMATION));
     }
 }

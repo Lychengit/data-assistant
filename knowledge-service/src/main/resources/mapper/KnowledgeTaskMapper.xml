@@ -44,12 +44,12 @@
   </select>
   <select id="uncertainTasks" resultType="map">
     SELECT t.id,t.document_id,t.execution_id,t.kind,t.detail-&gt;&gt;'parsedKey' AS parsed_key,d.library_code,d.pageindex_id,
+           t.detail-&gt;&gt;'cleanupStep' AS cleanup_step,
            (t.detail-&gt;'pageTaskScoped' = 'true'::jsonb) AS page_task_scoped
       FROM knowledge_document_task t
       JOIN knowledge_document d ON d.id=t.document_id
      WHERE t.kind IN ('parse','document_index','relation_index','pageindex_duplicate_cleanup','delete_document','reprocess_document')
        AND t.state='reconcile'
-       AND (t.kind NOT IN ('delete_document','reprocess_document') OR (t.detail-&gt;&gt;'cleanupStep') IS NULL)
      ORDER BY t.updated_at,t.id LIMIT 10
   </select>
   <!-- Track recovery selection separately from the lightweight status scanner. -->
@@ -96,6 +96,20 @@
            updated_at=CURRENT_TIMESTAMP
      WHERE id=#{id} AND execution_id=#{reconciliationId} AND state='reconcile'
        AND kind IN ('delete_document','reprocess_document') AND (detail-&gt;&gt;'cleanupStep') IS NULL
+  </update>
+  <update id="retryMaintenanceAfterCleanup">
+    UPDATE knowledge_document_task SET state='queued',execution_id=NULL,worker_id=NULL,error_message=NULL,
+           detail=detail-'cleanupStep',updated_at=CURRENT_TIMESTAMP
+     WHERE id=#{id} AND execution_id=#{reconciliationId} AND state='reconcile'
+       AND kind IN ('delete_document','reprocess_document') AND detail-&gt;&gt;'cleanupStep'=#{step}
+  </update>
+  <update id="observeMaintenance">
+    UPDATE knowledge_document_task SET
+        detail=detail || jsonb_build_object('cleanupObservation', CAST(#{observation} AS text),
+               'cleanupCheckedAt', clock_timestamp(), 'cleanupCheckedBy', CAST(#{actor,jdbcType=VARCHAR} AS text)),
+        updated_at=CURRENT_TIMESTAMP,error_message=#{reason,jdbcType=VARCHAR}
+    WHERE id=#{id} AND execution_id=#{executionId} AND state='reconcile' AND detail-&gt;&gt;'cleanupStep'=#{step}
+      AND kind IN ('delete_document','reprocess_document')
   </update>
   <select id="parseSource" resultType="map">
     SELECT d.storage_key FROM knowledge_document_task t JOIN knowledge_document d ON d.id=t.document_id

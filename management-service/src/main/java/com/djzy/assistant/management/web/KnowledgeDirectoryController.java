@@ -48,20 +48,20 @@ public class KnowledgeDirectoryController {
         users.requireAdmin(auth); if(input==null || input.revision()<1) throw new IllegalArgumentException("缺少来源配置版本");
         return Map.of("entries",directories.compare(code,sourceId,input.revision(),knowledge.scanDirectory(code,sourceId,input.revision())));
     }
-    public record ImportRequest(String relativePath,long revision) {}
+    public record ImportRequest(String relativePath,long revision,Long sizeBytes,Long modifiedMillis) {}
     @PostMapping("/{sourceId}/import") public JsonNode importFile(@PathVariable String code,@PathVariable UUID sourceId,
             @RequestBody ImportRequest input,@RequestHeader(value=HttpHeaders.AUTHORIZATION,required=false) String auth) {
         String user=users.requireAdmin(auth).userId();
         if(input==null || input.revision()<1 || input.relativePath()==null || input.relativePath().isBlank()) throw new IllegalArgumentException("缺少文件路径或来源配置版本");
-        return knowledge.importDirectory(code,sourceId,input.revision(),input.relativePath().replace('\\','/'),null,user);
+        return knowledge.importDirectory(code,sourceId,input.revision(),input.relativePath().replace('\\','/'),null,user,input.sizeBytes(),input.modifiedMillis());
     }
-    public record ReplaceRequest(String relativePath,long revision,UUID documentId) {}
+    public record ReplaceRequest(String relativePath,long revision,UUID documentId,Long sizeBytes,Long modifiedMillis) {}
     @PostMapping("/{sourceId}/replace") public Map<String,Object> replaceFromDirectory(@PathVariable String code,@PathVariable UUID sourceId,
             @RequestBody ReplaceRequest input,@RequestHeader(value=HttpHeaders.AUTHORIZATION,required=false) String auth) {
         String user=users.requireAdmin(auth).userId();
         if(input==null || input.revision()<1 || input.relativePath()==null || input.relativePath().isBlank() || input.documentId()==null)
             throw new IllegalArgumentException("缺少文件、资料或来源配置版本");
-        var document=knowledge.importDirectory(code,sourceId,input.revision(),input.relativePath().replace('\\','/'),input.documentId(),user);
+        var document=knowledge.importDirectory(code,sourceId,input.revision(),input.relativePath().replace('\\','/'),input.documentId(),user,input.sizeBytes(),input.modifiedMillis());
         return Map.of("document",document);
     }
 }

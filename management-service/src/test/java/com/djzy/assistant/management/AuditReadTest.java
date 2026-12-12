@@ -157,7 +157,14 @@ class AuditReadTest {
         assertEquals(1, ((List<?>) chain.get("turns")).size());
 
         List<Map<String, Object>> mismatches = (List<Map<String, Object>>) chain.get("mismatches");
-        assertTrue(mismatches.stream().anyMatch(m -> "AGENT_IFACE_CALL_WITHOUT_DATA_ACCESS_AUDIT".equals(m.get("code"))));
+        assertEquals(List.of("req-missing"), mismatches.stream()
+                .filter(m -> "AGENT_IFACE_CALL_WITHOUT_DATA_ACCESS_AUDIT".equals(m.get("code")))
+                .map(m -> m.get("requestId")).toList());
+        List<Map<String, Object>> calls = (List<Map<String, Object>>) chain.get("toolCalls");
+        assertTrue(calls.stream().anyMatch(call -> REQUEST.equals(call.get("requestId"))
+                && "business_audit_found".equals(call.get("correlation"))
+                && intOf(call.get("businessAudits")) == 2));
+        assertTrue(calls.stream().anyMatch(call -> "legacy_unlinked".equals(call.get("correlation"))));
         assertTrue(mismatches.stream().anyMatch(m -> "DATA_ACCESS_NOT_ALLOWED".equals(m.get("code"))));
 
         // 回放本身也是一次审计读
@@ -211,17 +218,19 @@ class AuditReadTest {
                 "{\"depts\":[\"心内科\"]}", "DENY", "授权范围推导失败（fail-closed）", 0, true);
         insert("""
                 INSERT INTO permission_audit
-                    (trace_id, user_id, role_ids, tool_name, decision, reason, scope_snapshot, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    (trace_id, request_id, user_id, role_ids, tool_name, decision, reason, scope_snapshot, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                TRACE, "alice", "[2]", "iface_doctor_performance", "DENY", "无授权", null);
-        for (String tool : List.of("iface_doctor_performance", "iface_doctor_list", "iface_doctor_performance")) {
+                TRACE, REQUEST, "alice", "[2]", "iface_doctor_performance", "DENY", "无授权", null);
+        for (String id : List.of(REQUEST, "req-missing", "legacy")) {
             insert("""
                     INSERT INTO tool_call
-                        (event_id, trace_id, turn_id, tool_name, args, result_size, status, error, latency_ms, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        (event_id, trace_id, turn_id, tool_name, endpoint_request_id, endpoint_code, endpoint_outcome,
+                         args, result_size, status, error, latency_ms, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    "evt-" + tool + "-" + now.toEpochMilli(), TRACE, "turn-1", tool, "{}", 10L, "ok", null, 20L);
+                    "evt-" + id, TRACE, "turn-1", "iface_doctor_performance", "legacy".equals(id) ? null : id,
+                    "doctor.performance", "COMPLETED", "{}", 10L, "ok", null, 20L);
         }
         insert("""
                 INSERT INTO llm_call

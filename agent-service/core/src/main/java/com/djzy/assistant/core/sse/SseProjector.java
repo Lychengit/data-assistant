@@ -39,9 +39,12 @@ public final class SseProjector {
         return switch (event.type()) {
             case TURN_START -> Optional.empty();
             // 用户提问不是模型事件，但同样要进回放位：切换历史会话时靠它把「问了什么」还原出来。
-            case USER_MESSAGE -> Optional.of(SseEvent.of(
-                    SseEventType.USER,
-                    Map.of("text", str(p, "text", ""), "turnId", event.turnId())));
+            case USER_MESSAGE -> {
+                Map<String, Object> message = new LinkedHashMap<>(Map.of(
+                        "text", str(p, "text", ""), "turnId", event.turnId()));
+                if (p.get("questionAtMs") instanceof Number time) message.put("questionAtMs", time.longValue());
+                yield Optional.of(SseEvent.of(SseEventType.USER, message));
+            }
             // 归档是会话级状态：前端拿它刷新列表，不参与某个轮次的气泡
             case SESSION_ARCHIVED -> Optional.of(SseEvent.of(
                     SseEventType.ARCHIVED, Map.of("archived", Boolean.TRUE.equals(p.get("archived")))));

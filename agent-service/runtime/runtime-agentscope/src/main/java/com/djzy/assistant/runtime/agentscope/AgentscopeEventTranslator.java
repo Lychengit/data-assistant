@@ -74,6 +74,7 @@ final class AgentscopeEventTranslator {
         } else if (event instanceof ToolCallEndEvent e) {
             // 事实表把入参记在 TOOL_CALL_END 上（§8.3 tool_call.args）：此刻参数已吐完
             payload.put("arguments", peekToolArguments(e.getToolCallId()));
+            payload.put("toolCallId", e.getToolCallId());
             // 工具名也要带上：`agent_step` 的 action 行取的是这个字段，漏了就变成「有入参、不知道调的是谁」——
             // 实测 admin 那一轮 action 行 tool_name 为空，只能从紧随其后的 observation 行反推。
             payload.put("toolName", e.getToolCallName());

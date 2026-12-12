@@ -44,7 +44,7 @@ class UnifiedReadToolTest {
         server.createContext(GatewayToolPlane.SKILLS_PATH, exchange -> {
             if (exchange.getRequestURI().getPath().equals(GatewayToolPlane.SKILL_DETAILS_PATH)) {
                 record(exchange);
-                respond(exchange, callStatus, "{\"skillCode\":\"skill_0123456789abcdef0123456789abcdef\",\"content\":\"查询接口并汇总\"}");
+                respond(exchange, callStatus, "{\"skillCode\":\"skill_0123456789abcdef0123456789abcdef\",\"content\":\"查询接口并汇总\",\"revision\":2,\"hasAttachment\":true}");
             } else respond(exchange, 200, skillDirectory);
         });
         server.createContext(GatewayToolPlane.DETAILS_PATH, exchange -> {
@@ -97,14 +97,20 @@ class UnifiedReadToolTest {
         skillDirectory = "{\"skills\":[{\"skillCode\":\"" + code + "\",\"name\":\"分析\",\"description\":\"分析\","
                 + "\"whenToUse\":[],\"whenNotToUse\":[],\"hasAttachment\":true}]}";
         var runner = mock(SkillScriptRunner.class);
-        when(runner.run("user-token", code, "scripts/main.py", List.of("hello world"))).thenReturn("完成");
+        when(runner.entries("user-token", code, 2)).thenReturn(List.of(new SkillScriptRunner.ScriptEntry("scripts/main.py", "python3")));
+        when(runner.run("user-token", code, "scripts/main.py", List.of("hello world"), 2L)).thenReturn("完成");
         plane = new GatewayToolPlane(new GatewayClient("http://127.0.0.1:" + server.getAddress().getPort(),
                 new ServiceCredential("agent-service", "test-secret"), Duration.ofSeconds(2), Duration.ofSeconds(5)), runner);
         assertThat(plane.catalogFor("user-token").find(GatewayToolPlane.SCRIPT_TOOL)).isPresent();
-        var result = invoke(GatewayToolPlane.SCRIPT_TOOL, Map.of("skillCode", code, "script", "scripts/main.py", "args", List.of("hello world")));
+        var turn = plane.invokerFor("user-token");
+        var execution = request(GatewayToolPlane.SCRIPT_TOOL, Map.of("skillCode", code, "script", "scripts/main.py", "args", List.of("hello world")));
+        assertThat(Mono.from(turn.invoke(execution)).block(Duration.ofSeconds(5)).status()).isEqualTo(ToolInvocationStatus.DENIED);
+        assertThat(Mono.from(turn.invoke(request(GatewayToolPlane.SKILL_DETAILS_TOOL, Map.of("skillCode", code)))).block(Duration.ofSeconds(5)).content())
+                .contains("scripts/main.py", "python3");
+        var result = Mono.from(turn.invoke(execution)).block(Duration.ofSeconds(5));
         assertThat(result.status()).isEqualTo(ToolInvocationStatus.OK);
         assertThat(result.content()).isEqualTo("完成");
-        verify(runner).run("user-token", code, "scripts/main.py", List.of("hello world"));
+        verify(runner).run("user-token", code, "scripts/main.py", List.of("hello world"), 2L);
     }
 
     @Test
@@ -151,8 +157,11 @@ class UnifiedReadToolTest {
     }
 
     private ToolInvocationResult invoke(String tool, Map<String, Object> args) {
-        return Mono.from(plane.invokerFor("user-token").invoke(new ToolInvocationRequest(
-                tool, args, "alice", "s1", "t1", "trace", "req", null, 0, Map.of()))).block(Duration.ofSeconds(5));
+        return Mono.from(plane.invokerFor("user-token").invoke(request(tool, args))).block(Duration.ofSeconds(5));
+    }
+
+    private static ToolInvocationRequest request(String tool, Map<String, Object> args) {
+        return new ToolInvocationRequest(tool, args, "alice", "s1", "t1", "trace", "req", null, 0, Map.of());
     }
 
     private void record(HttpExchange exchange) throws IOException {

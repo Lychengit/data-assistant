@@ -1,6 +1,8 @@
 package com.djzy.assistant.gateway.web;
 
 import com.djzy.assistant.common.api.ScheduledTaskCapability;
+import com.djzy.assistant.common.api.EndpointCatalogProtocol;
+import com.djzy.assistant.common.api.EndpointCatalogProtocol.FieldOptions;
 import com.djzy.assistant.common.error.UnifiedErrors;
 import com.djzy.assistant.common.web.auth.CurrentUser;
 import com.djzy.assistant.common.web.auth.UserContext;
@@ -46,9 +48,21 @@ public final class EndpointDetailsController {
             body.put("whenNotToUse", item.whenNotToUse() == null ? List.of() : item.whenNotToUse());
             body.put("write", item.write());
             body.put("confirmation", item.confirmation().name());
+            body.put("metadataVersion", item.metadataVersion());
             addRequiredSkill(body, item.code());
             body.put("paramSchema", item.paramSchema());
             if (item.resultSchema() != null) body.put("resultSchema", item.resultSchema());
+            // 即使动态选项的字段填错，仍交付已授权的完整契约和可以查选项的字段名。
+            var optionFields = EndpointCatalogProtocol.optionFields(item.paramSchema());
+            if (!optionFields.isEmpty()) body.put("optionFields", optionFields);
+            var options = request.options();
+            if (options != null) {
+                if (!options.valid() || !optionFields.contains(options.field())) {
+                    body.put("optionsError", "字段选项参数不匹配，请使用 optionFields 中的字段名和合法的搜索或分页参数");
+                } else {
+                    addOptions(body, user, item.code(), options);
+                }
+            }
             return ResponseEntity.ok(body);
         } catch (DataAccessException e) {
             throw e;
@@ -56,6 +70,18 @@ public final class EndpointDetailsController {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                     .body(Map.of("error", UnifiedErrors.SERVICE_UNAVAILABLE));
         }
+    }
+
+    private void addOptions(Map<String, Object> body, UserContext user, String code, FieldOptions options) {
+        Map<String, Object> page;
+        try {
+            page = catalogs.fieldOptions(user, code, options);
+        } catch (IllegalStateException e) {
+            // 下游选项读取失败时仍可交付已核对的契约，模型需要区分故障与空结果。
+            page = null;
+        }
+        if (page == null) body.put("optionsError", "字段选项暂无法核实，请勿猜测编码");
+        else body.put("options", page);
     }
 
     /** 按用户返回精简目录，不返回完整 Schema 或内部路由。 */
@@ -84,6 +110,7 @@ public final class EndpointDetailsController {
             summary.put("whenNotToUse", item.whenNotToUse() == null ? List.of() : item.whenNotToUse());
             summary.put("write", item.write());
             summary.put("confirmation", item.confirmation().name());
+            if (!item.optionFields().isEmpty()) summary.put("optionFields", item.optionFields());
             addRequiredSkill(summary, item.code());
             endpoints.add(summary);
         }
@@ -91,7 +118,9 @@ public final class EndpointDetailsController {
                 "skillEndpoints", catalog.skillEndpoints(), "unavailableEndpoints", catalog.unavailableEndpoints()));
     }
 
-    public record Request(String endpointCode) {}
+    public record Request(String endpointCode, FieldOptions options) {
+        public Request(String endpointCode) { this(endpointCode, null); }
+    }
 
     public record MetadataRequest(List<String> codes) {}
 
@@ -109,7 +138,11 @@ public final class EndpointDetailsController {
             row.put("summary", item.summary());
             row.put("write", item.write());
             row.put("confirmation", item.confirmation().name());
+            row.put("metadataVersion", item.metadataVersion());
             row.put("paramSchema", item.paramSchema());
+            row.put("resultSchema", item.resultSchema());
+            row.put("whenToUse", item.whenToUse());
+            row.put("whenNotToUse", item.whenNotToUse());
             addRequiredSkill(row, item.code());
             return row;
         }).toList());

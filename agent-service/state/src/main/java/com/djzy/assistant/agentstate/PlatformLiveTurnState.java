@@ -31,6 +31,10 @@ public final class PlatformLiveTurnState implements State {
     /** 开跑时刻（epoch 毫秒）。 */
     private long startedAtMs;
 
+    /** 原始提问的标识和时间，确认续跑时复制。 */
+    private String messageTurnId;
+    private Long questionAtMs;
+
     public PlatformLiveTurnState() {}
 
     public PlatformLiveTurnState(String turnId, String instanceId, String text, long startedAtMs) {
@@ -38,6 +42,22 @@ public final class PlatformLiveTurnState implements State {
         this.instanceId = instanceId;
         this.text = text;
         this.startedAtMs = startedAtMs;
+    }
+
+    public String getMessageTurnId() {
+        return messageTurnId;
+    }
+
+    public void setMessageTurnId(String messageTurnId) {
+        this.messageTurnId = messageTurnId;
+    }
+
+    public Long getQuestionAtMs() {
+        return questionAtMs;
+    }
+
+    public void setQuestionAtMs(Long questionAtMs) {
+        this.questionAtMs = questionAtMs;
     }
 
     public String getTurnId() {

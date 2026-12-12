@@ -29,9 +29,12 @@ export interface ClarifyPrompt {
 export type TurnStatus = "running" | "awaiting" | "done" | "error" | "blocked" | "stopped";
 
 export interface Turn {
+  runtimeTurnId?: string;
   /** 服务端轮次 id；续跑（HITL 确认）会换一个新的，但界面上仍是同一条回答 */
   id: string;
   question: string;
+  questionAtMs?: number;
+  replyAtMs?: number;
   cards: Card[];
   /** 思考原文（§20.6：用户可选展示；默认只显示步骤卡） */
   reasoning: string[];
@@ -44,6 +47,8 @@ export interface Turn {
   statusHint: string | null;
   status: TurnStatus;
   scheduledLabel?: string;
+  scheduledTimeZone?: string;
+  scheduledPublishedAtMs?: number;
   scheduledReport?: { id: string; filename: string };
 }
 
@@ -66,6 +71,10 @@ export function newTurn(id: string, question: string): Turn {
 
 let cardCounter = 0;
 
+function messageTime(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
 // 实时 SSE 和回放历史共用这一套事件映射，相同的确认、附件和执行状态得到同样的展示。
 export function applyEvent(turn: Turn, event: StreamEvent): void {
   const data = event.data ?? {};
@@ -77,6 +86,7 @@ export function applyEvent(turn: Turn, event: StreamEvent): void {
       if (typeof data.text === "string" && data.text) {
         turn.question = data.text;
       }
+      turn.questionAtMs ??= messageTime(data.questionAtMs);
       return;
     case "archived":
       // 归档是会话级状态，不是这一轮的内容：不落气泡，左侧列表由 ChatView 自己刷新
@@ -132,12 +142,14 @@ export function applyEvent(turn: Turn, event: StreamEvent): void {
       return;
     // 后台投递用任务元数据标注轮次来源，页面展示计划名与计划触发时刻。
     case "scheduled": {
+      turn.scheduledTimeZone = String(data.timezone ?? "Asia/Shanghai");
+      turn.scheduledPublishedAtMs = messageTime(data.publishedAtMs);
       const format = new Intl.DateTimeFormat("zh-CN", {
-        dateStyle: "short", timeStyle: "short", timeZone: String(data.timezone ?? "Asia/Shanghai")
+        dateStyle: "short", timeStyle: "short", timeZone: turn.scheduledTimeZone
       });
       const date = new Date(String(data.scheduledAt));
       const time = Number.isNaN(date.getTime()) ? "" : format.format(date);
-      turn.scheduledLabel = [String(data.name ?? "定时任务"), time].filter(Boolean).join(" · ");
+      turn.scheduledLabel = [String(data.name ?? "定时任务"), time ? `计划 ${time}` : ""].filter(Boolean).join(" · ");
       const skipped = new Date(String(data.skippedFrom));
       if (!Number.isNaN(skipped.getTime())) turn.statusHint = `已补跑最近一期，跳过 ${format.format(skipped)} 至本期前的计划`;
       return;
@@ -175,6 +187,7 @@ export function applyEvent(turn: Turn, event: StreamEvent): void {
       const delta = text(data.delta ?? data.text ?? data.content);
       if (delta) {
         turn.answer += delta;
+        turn.replyAtMs ??= messageTime(data.replyAtMs);
       }
       if (data.reasoning) {
         pushReasoning(turn, String(data.reasoning));
@@ -185,6 +198,7 @@ export function applyEvent(turn: Turn, event: StreamEvent): void {
       turn.final = data;
       if (typeof data.answer === "string" && data.answer) {
         turn.answer = data.answer;
+        turn.replyAtMs ??= messageTime(data.replyAtMs);
       }
       return;
     case "error":

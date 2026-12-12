@@ -4,6 +4,7 @@ import com.djzy.assistant.common.api.ApiDescriptor;
 import com.djzy.assistant.common.api.InternalCallCodec;
 import com.djzy.assistant.common.api.ApiEnvelope;
 import com.djzy.assistant.common.api.EndpointCatalogProtocol;
+import com.djzy.assistant.common.api.EndpointCallTiming;
 import com.djzy.assistant.common.security.ServiceCredential;
 import com.djzy.assistant.common.security.ServiceSigner;
 import com.djzy.assistant.gateway.config.GatewayProperties;
@@ -61,16 +62,25 @@ public final class HttpDownstreamClient implements DownstreamClient {
     @Override
     // 使用网关核验过的目标和签名信封转发。重试规则以登记的接口读写属性为准。
     public DownstreamResponse send(ApiEnvelope<Map<String, Object>> envelope, ApiDescriptor descriptor) {
-        String body = InternalCallCodec.toJson(envelope);
+        return send(envelope, descriptor, 0);
+    }
+
+    @Override
+    public DownstreamResponse send(ApiEnvelope<Map<String, Object>> envelope, ApiDescriptor descriptor, long deadlineEpochMs) {
+        String body;
         boolean write = descriptor.kind().isWrite();
         // Knowledge search calls a model and can take longer; retrying it may duplicate expensive work.
-        boolean knowledgeSearch = !write && "knowledge.search".equals(descriptor.endpointCode());
+        boolean knowledgeSearch = !write && EndpointCallTiming.isKnowledgeSearch(descriptor.endpointCode());
         int attempts = write || knowledgeSearch ? 1 : readRetries + 1;
-        Duration timeout = knowledgeSearch ? Duration.ofSeconds(130) : write ? writeTimeout : readTimeout;
-        URI uri = router.uriFor(descriptor);
+        Duration timeout = knowledgeSearch ? EndpointCallTiming.KNOWLEDGE_DOWNSTREAM_TIMEOUT : write ? writeTimeout : readTimeout;
+        URI uri;
         String method = descriptor.httpMethod();
-        if (!EndpointCatalogProtocol.supportsMethod(method)) {
-            throw new IllegalArgumentException("不支持的接口 HTTP 方法");
+        try {
+            body = InternalCallCodec.toJson(envelope);
+            uri = router.uriFor(descriptor);
+            if (!EndpointCatalogProtocol.supportsMethod(method)) throw new IllegalArgumentException("不支持的接口 HTTP 方法");
+        } catch (RuntimeException e) {
+            throw new DownstreamUnavailableException(false, "转发请求未生成", e, true);
         }
 
         DownstreamUnavailableException last = null;
@@ -78,10 +88,16 @@ public final class HttpDownstreamClient implements DownstreamClient {
             if (attempt > 0) {
                 sleepQuietly(100L << (attempt - 1));
             }
+            // 为网关保留整理回执的时间，重试也只能使用同一次调用的剩余预算。
+            Duration attemptTimeout = EndpointCallTiming.limit(timeout, deadlineEpochMs > 0 ? deadlineEpochMs - 200 : 0);
+            if (attemptTimeout.isZero()) {
+                if (last != null) throw last;
+                throw new DownstreamUnavailableException(true, "调用预算已耗尽", null, true);
+            }
             try {
                 Map<String, String> signature = ServiceSigner.sign(credential, method, uri.getPath(), Map.of(), body);
                 HttpRequest.Builder builder = HttpRequest.newBuilder(uri)
-                        .timeout(timeout)
+                        .timeout(attemptTimeout)
                         .header("Content-Type", "application/json;charset=UTF-8")
                         .method(method, HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
                 signature.forEach(builder::header);
@@ -94,6 +110,10 @@ public final class HttpDownstreamClient implements DownstreamClient {
                     continue;
                 }
                 return new DownstreamResponse(response.statusCode(), response.body());
+            } catch (java.net.http.HttpConnectTimeoutException e) {
+                last = new DownstreamUnavailableException(true, "未建立接口服务连接", e, write);
+            } catch (java.net.ConnectException | java.net.UnknownHostException e) {
+                last = new DownstreamUnavailableException(false, "未建立接口服务连接", e, write);
             } catch (java.net.http.HttpTimeoutException e) {
                 last = new DownstreamUnavailableException(true, "接口服务超时：" + uri, e);
             } catch (java.io.IOException e) {

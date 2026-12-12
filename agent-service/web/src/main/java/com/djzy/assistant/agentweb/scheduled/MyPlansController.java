@@ -39,7 +39,7 @@ public final class MyPlansController {
     @GetMapping
     public ScheduledTaskEndpoints.Plans list(@CurrentUser String owner) {
         require(owner, "list", false);
-        return new ScheduledTaskEndpoints.Plans(tasks.list(owner));
+        return ScheduledTaskEndpoints.Plans.from(tasks.list(owner));
     }
 
     @GetMapping("/{id}/history")

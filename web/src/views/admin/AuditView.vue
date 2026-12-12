@@ -56,6 +56,16 @@ const fields = {
 const rows = ref<Record<string, any>[]>([]);
 const overview = ref<Record<string, any> | null>(null);
 const trace = ref<Record<string, any> | null>(null);
+const auditCorrelation: Record<string, string> = {
+  business_audit_found: "已匹配业务审计",
+  gateway_audit_found: "已匹配网关审计",
+  missing_business_audit: "当前时间窗缺少业务审计",
+  legacy_unlinked: "缺少逐次请求编号",
+  not_sent: "未送达",
+  rejected: "调用被拒绝",
+  outcome_unknown: "结果待核实",
+  no_audit_found: "当前时间窗未找到审计"
+};
 const error = ref<string | null>(null);
 const loading = ref(false);
 const route = useRoute();
@@ -213,7 +223,18 @@ onMounted(() => {
 
     <div v-if="trace" class="panel section">
       <h2>链路回放</h2>
-      <pre class="mono">{{ JSON.stringify(trace, null, 2) }}</pre>
+      <p v-if="trace.correlation === 'partial'">当前仅按输入编号显示可关联的记录。</p>
+      <p v-if="trace.correlation === 'unverified'">无法证实请求编号与链路编号的关联，请核对后再查。</p>
+      <ul v-if="trace.toolCalls?.some((call: any) => auditCorrelation[call.correlation])">
+        <template v-for="call in trace.toolCalls" :key="call.id">
+          <li v-if="auditCorrelation[call.correlation]">
+            {{ call.endpointCode || call.toolName }} · {{ auditCorrelation[call.correlation] }}
+            <code v-if="call.requestId">{{ call.requestId }}</code>
+            <small v-if="call.endpointOutcome"> · 执行状态 {{ call.endpointOutcome }}</small>
+          </li>
+        </template>
+      </ul>
+      <details><summary>详细审计记录</summary><pre class="mono">{{ JSON.stringify(trace, null, 2) }}</pre></details>
     </div>
 
     <div v-if="rows.length" class="panel">

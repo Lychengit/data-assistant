@@ -21,7 +21,7 @@ import AdminDialog from "./AdminDialog.vue";
  *  - **Key 只写不回读**：列表里显示的是 `keyHint`（`sk-****1234`），任何一个响应都不含明文，
  *    所以这个页面拿不到「能拿去调模型」的字符串，也不可能把它泄进浏览器存储或前端日志；
  *  - **同一时刻至多一个生效**：启用一个会自动关掉其它（服务端同事务处理，库里另有唯一索引兜底）；
- *  - 编辑时 `apiKey` 留空 = **密钥不改**（只改端点/模型/开关），不必为了换个 baseUrl 把 Key 重贴一遍。
+ *  - 编辑时保留原地址可沿用已保存密钥。修改地址须填写该地址使用的密钥。
  */
 const providers = ref<LlmProvider[]>([]);
 const adapters = ref<LlmAdapterInfo[]>([]);
@@ -41,7 +41,7 @@ async function probe(provider: LlmProvider): Promise<void> {
   error.value = message.value = null;
   try {
     const result = await testModel(provider.providerId);
-    message.value = `「${provider.providerId}」连接成功，耗时 ${result.latencyMs} 毫秒。请求编号 ${result.requestId}`;
+    message.value = `「${provider.providerId}」已保存配置连接成功，耗时 ${result.latencyMs} 毫秒。请求编号 ${result.requestId}`;
   } catch (e) { error.value = text(e); }
   finally { testing.value = ""; }
 }
@@ -53,7 +53,7 @@ async function probeDraft(): Promise<void> {
   editorMessage.value = "";
   try {
     const result = await testUnsavedModel({ adapter: form.adapter, baseUrl: form.baseUrl.trim(), model: form.model.trim(), apiKey: form.apiKey.trim() });
-    editorMessage.value = `连接成功，耗时 ${result.latencyMs} 毫秒。请求编号 ${result.requestId}`;
+    editorMessage.value = `当前表单输入连接成功，耗时 ${result.latencyMs} 毫秒。请求编号 ${result.requestId}`;
   } catch (e) { error.value = text(e); }
   finally { testing.value = ""; }
 }

@@ -25,7 +25,42 @@ public record LlmProviderConfig(
         String model,
         String apiKey,
         String keyHint,
-        boolean enabled) {
+        boolean enabled,
+        java.time.Instant updatedAt) {
+
+    public LlmProviderConfig(String providerId, String adapter, String baseUrl, String model,
+            String apiKey, String keyHint, boolean enabled) {
+        this(providerId, adapter, baseUrl, model, apiKey, keyHint, enabled, null);
+    }
+
+    /** 统一保存和临时连通性测试对地址、适配器、模型与凭据的解释。 */
+    public LlmProviderConfig normalizedConnection() {
+        String adapterId = required(adapter, "适配器").toLowerCase(java.util.Locale.ROOT);
+        if (LlmAdapter.byId(adapterId).isEmpty()) throw new IllegalArgumentException("不支持的适配器：" + adapterId);
+        String endpoint = required(baseUrl, "接口地址");
+        if (endpoint.length() > 255) throw new IllegalArgumentException("接口地址过长（上限 255）");
+        java.net.URI uri;
+        try {
+            uri = java.net.URI.create(endpoint);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("接口地址必须为有效的 HTTP(S) 地址");
+        }
+        if (!("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
+                || uri.getHost() == null || uri.getUserInfo() != null || uri.getFragment() != null || uri.getQuery() != null)
+            throw new IllegalArgumentException("接口地址必须为有效的 HTTP(S) 地址");
+        String modelName = required(model, "模型名");
+        if (modelName.length() > 128) throw new IllegalArgumentException("模型名过长（上限 128）");
+        if (modelName.contains(":")) throw new IllegalArgumentException("模型名不能包含冒号");
+        String key = apiKey == null ? null : required(apiKey, "API Key");
+        if (key != null && (key.length() > 4096 || key.chars().anyMatch(Character::isWhitespace)))
+            throw new IllegalArgumentException("API Key 太长或包含空白字符");
+        return new LlmProviderConfig(providerId, adapterId, endpoint, modelName, key, keyHint, enabled, updatedAt);
+    }
+
+    private static String required(String value, String label) {
+        if (value == null || value.isBlank()) throw new IllegalArgumentException(label + "不能为空");
+        return value.strip();
+    }
 
     /**
      * 对外视图（界面 / 接口响应 / 审计快照共用）：**不含明文 Key**。
@@ -41,6 +76,7 @@ public record LlmProviderConfig(
         view.put("model", model);
         view.put("keyHint", keyHint);
         view.put("enabled", enabled);
+        if (updatedAt != null) view.put("updatedAt", updatedAt.toString());
         return view;
     }
 

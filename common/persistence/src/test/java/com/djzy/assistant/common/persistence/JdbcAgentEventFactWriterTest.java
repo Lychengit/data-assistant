@@ -27,10 +27,12 @@ class JdbcAgentEventFactWriterTest {
                 base(AgentEventType.TEXT_DELTA, "e-1", 1).put("delta", "已完成").build(),
                 base(AgentEventType.THOUGHT, "e-2", 2).put("content", "先看权限再看数据").build(),
                 base(AgentEventType.TOOL_CALL_END, "e-3", 3)
+                        .put("toolCallId", "call-1")
                         .put("toolName", "iface_doctor_performance")
                         .put("arguments", Map.of("month", "2026-08"))
                         .build(),
                 base(AgentEventType.TOOL_RESULT, "e-4", 4)
+                        .put("toolCallId", "call-1")
                         .put("toolName", "iface_doctor_performance")
                         .put("status", "ok")
                         .put("data", Map.of("rows", List.of(Map.of("doctorId", "d-1"))))

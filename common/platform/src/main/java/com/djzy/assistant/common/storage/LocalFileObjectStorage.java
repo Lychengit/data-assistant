@@ -96,7 +96,13 @@ public final class LocalFileObjectStorage implements ObjectStorage {
 
     @Override
     public boolean exists(String key) {
-        return Files.isRegularFile(resolve(key));
+        try {
+            return Files.readAttributes(resolve(key), java.nio.file.attribute.BasicFileAttributes.class).isRegularFile();
+        } catch (java.nio.file.NoSuchFileException e) {
+            return false;
+        } catch (IOException e) {
+            throw new UnavailableException("无法核实对象是否存在：" + key, e);
+        }
     }
 
     @Override

@@ -51,11 +51,13 @@ public final class WorkbenchController {
     private final ConfiguredModelProvider provider;
     private final ObjectMapper json;
     private final AuthorizationService authorization;
+    private final MetricDraftPreview metricDrafts;
 
     public WorkbenchController(AgentServiceProperties config, ConfiguredModelProvider provider, ObjectMapper json, DataSource source) {
         this.provider = provider;
         this.json = json;
         this.authorization = new AuthorizationService(new JdbcPermissionRepository(source));
+        this.metricDrafts = new MetricDraftPreview(source, json);
         this.gateway = config.gatewayConfigured() ? new GatewayClient(config.getGatewayUrl(), new ServiceCredential(
                 config.getGatewayKeyId(), config.getSecrets().getOrDefault(config.getGatewayKeyId(), "")),
                 Duration.ofSeconds(2), Duration.ofSeconds(8)) : null;
@@ -115,6 +117,25 @@ public final class WorkbenchController {
             return unavailable("尚无启用的模型供应商，可以继续手工编辑");
         } catch (Exception failure) {
             return unavailable("生成未完成，输入已保留，可以重试或手工编辑");
+        }
+    }
+
+    @PostMapping("/metric-draft-preview")
+    public ResponseEntity<?> metricDraft(@CurrentUser UserContext user, @RequestBody MetricDraftPreview.Input request) {
+        if (!isAdmin(user)) return forbidden();
+        if (!metricDrafts.valid(request)) return invalid("请填写业务需求并选择有效的指标字段");
+        try {
+            var interfaces = request.endpointCodes().isEmpty() ? json.createArrayNode() : metadata(user, request.endpointCodes());
+            if (interfaces.size() != request.endpointCodes().stream().distinct().count())
+                return unavailable("部分接口说明暂不可读取，已保留输入");
+            var draft = metricDrafts.generate(request, interfaces,
+                    prompt -> complete(provider.previewModel(null), MetricDraftPreview.INSTRUCTIONS, prompt, 2400, Duration.ofSeconds(50)));
+            return ResponseEntity.ok(draft);
+        } catch (ConfiguredModelProvider.NoModelConfiguredException failure) {
+            return unavailable("尚无启用的模型供应商，可以继续手工编辑");
+        } catch (Exception failure) {
+            LOG.warn("指标草稿预览失败 type={}", failure.getClass().getSimpleName());
+            return unavailable("指标草稿暂未生成，已保留输入，可重试或手工编辑");
         }
     }
 

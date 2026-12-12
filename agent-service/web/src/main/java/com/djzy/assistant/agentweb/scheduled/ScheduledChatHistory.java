@@ -41,12 +41,18 @@ public final class ScheduledChatHistory {
                 if (last.events().stream().anyMatch(e -> "TURN_INTERRUPTED".equals(e.data().get("code")))) turns.removeLast();
             }
             int index = indexOf(turns, id);
+            // 调度发布后才显示结果。框架先保存的正文在运行期间仍可能被重试替换。
+            if (!pending && !"succeeded".equals(state) && !CLOSED.contains(state)) {
+                if (index >= 0) turns.remove(index);
+                continue;
+            }
             if (index < 0 && !pending && !CLOSED.contains(state)) continue;
             List<StreamEventView> events = new ArrayList<>(index < 0 ? List.of() : turns.get(index).events());
             events.removeIf(e -> "done".equals(e.name()));
             Map<String, Object> label = new java.util.LinkedHashMap<>(Map.of("name", run.get("name"),
                     "scheduledAt", run.get("scheduledAt"), "timezone", run.get("timezone")));
             if (run.get("skippedFrom") != null) label.put("skippedFrom", run.get("skippedFrom"));
+            if (run.get("publishedAtMs") instanceof Number time) label.put("publishedAtMs", time.longValue());
             append(events, "scheduled", label);
             if (pending && run.get("confirmId") instanceof String confirmId) {
                 append(events, "confirm", Map.of("confirmId", confirmId, "summary", Objects.toString(run.get("confirmSummary"), "")));

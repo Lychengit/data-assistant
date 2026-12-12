@@ -67,7 +67,8 @@ public class RoleApiAdminController {
             @RequestHeader(value = "X-Request-Id", required = false) String requestId) {
         UserIdentity admin = currentUserService.requireAdmin(authorization);
         boolean deleted = adminService.revoke(roleCode, endpointCode, admin.userId(), requestIdOf(requestId));
-        return ResponseEntity.ok(Map.of("revoked", deleted));
+        return ResponseEntity.ok(Map.of("revoked", deleted, "roleCode", roleCode, "endpointCode", endpointCode,
+                "configured", false));
     }
 
     private static String requestIdOf(String header) {
@@ -82,6 +83,8 @@ public class RoleApiAdminController {
         body.put("httpMethod", view.httpMethod());
         body.put("httpPath", view.httpPath());
         body.put("route", view.display());
+        body.put("configured", true);
+        body.put("endpointEnabled", view.endpointEnabled());
         return body;
     }
 

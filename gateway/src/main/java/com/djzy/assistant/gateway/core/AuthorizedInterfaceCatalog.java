@@ -2,6 +2,8 @@ package com.djzy.assistant.gateway.core;
 
 import com.djzy.assistant.common.api.ApiDescriptor;
 import com.djzy.assistant.common.api.ApiRegistry;
+import com.djzy.assistant.common.api.EndpointCatalogProtocol.FieldOptions;
+import com.djzy.assistant.common.api.EndpointCatalogProtocol.FieldOptionsRequest;
 import com.djzy.assistant.common.api.ScheduledTaskCapability;
 import com.djzy.assistant.common.permission.AuthorizationService;
 import com.djzy.assistant.common.web.auth.UserContext;
@@ -56,11 +58,10 @@ public final class AuthorizedInterfaceCatalog {
         for (var service : reads.entrySet()) {
             Map<ApiDescriptor, InterfaceMetadata> verified = service.getValue().join();
             // 该服务目录取不到时，记录其候选接口暂不可用，其他已核验接口仍可供模型选择。
-            if (verified == null) {
-                for (ApiDescriptor api : byService.get(service.getKey())) {
+            for (ApiDescriptor api : byService.get(service.getKey())) {
+                if (!verified.containsKey(api)) {
                     unavailable.add(new UnavailableEndpoint(api.endpointCode(), api.name()));
                 }
-                continue;
             }
             verified.forEach((api, item) -> {
                 entries.add(item);
@@ -87,16 +88,48 @@ public final class AuthorizedInterfaceCatalog {
     /** 管理界面可以查看登记接口的合同，不从这里授予调用权限。 */
     public Map<String, InterfaceMetadata> administrativeMetadata(UserContext user, List<String> codes) {
         if (!authorization.rolesOf(user.userId()).contains("admin")) return null;
-        Map<String, List<ApiDescriptor>> services = new LinkedHashMap<>();
-        codes.stream().distinct().forEach(code -> registry.findByCode(code).ifPresent(api ->
-                services.computeIfAbsent(api.service(), ignored -> new ArrayList<>()).add(api)));
         Map<String, InterfaceMetadata> result = new LinkedHashMap<>();
-        var reads = services.values().stream().map(apis -> CompletableFuture.supplyAsync(() -> serviceMetadata(apis), readers)).toList();
+        var reads = codes.stream().distinct().map(registry::findByCode).flatMap(java.util.Optional::stream)
+                .map(api -> CompletableFuture.supplyAsync(() -> {
+                    try {
+                        return metadataFor(api, catalogs.detail(api));
+                    } catch (RuntimeException e) {
+                        log.warn("业务接口详情暂不可用 service={} code={} type={}",
+                                api.service(), api.endpointCode(), e.getClass().getSimpleName());
+                        return null;
+                    }
+                }, readers)).toList();
         for (var read : reads) {
             var metadata = read.join();
-            if (metadata != null) metadata.values().forEach(item -> result.put(item.code(), item));
+            if (metadata != null) result.put(metadata.code(), metadata);
         }
         return result;
+    }
+
+    /** 技能详情只描述当前用户获得的已审核依赖，服务暂时不可用的接口保留状态。 */
+    public List<SkillDependency> skillDependencies(UserContext user, String skillCode) {
+        if (!ScheduledGatewayIdentity.skillVisible(user, skillCode)) return List.of();
+        var grants = authorization.interfaceGrants(user.userId());
+        Set<Long> bound = grants.skillApiIds().getOrDefault(skillCode, Set.of());
+        if (bound.isEmpty()) return List.of();
+        Map<String, List<ApiDescriptor>> byService = new LinkedHashMap<>();
+        for (ApiDescriptor api : registry.findByIds(bound)) {
+            if (api.endpointCode() == null || !bound.contains(api.id()) || !managementGrantAllows(user, api, grants)
+                    || (ScheduledTaskCapability.isManagementEndpoint(api.endpointCode())
+                        && !ScheduledTaskCapability.SKILL_CODE.equals(skillCode))) continue;
+            byService.computeIfAbsent(api.service(), ignored -> new ArrayList<>()).add(api);
+        }
+        var reads = byService.values().stream().map(service -> CompletableFuture.supplyAsync(() -> {
+            var enabled = service.stream().filter(ApiDescriptor::enabled).toList();
+            var available = enabled.isEmpty() ? Map.<ApiDescriptor, InterfaceMetadata>of() : serviceMetadata(enabled);
+            return service.stream().map(api -> {
+                InterfaceMetadata item = available.get(api);
+                return new SkillDependency(api.endpointCode(), api.name(), !api.enabled() ? "disabled" : item == null ? "unavailable" : "available",
+                        api.kind().isWrite(), item == null ? null : item.confirmation().name());
+            }).toList();
+        }, readers)).toList();
+        return reads.stream().flatMap(read -> read.join().stream())
+                .sorted(java.util.Comparator.comparing(SkillDependency::endpointCode)).toList();
     }
 
     /** 计划管理可以按部署关闭；只有目录中确有已发布的管理接口，才向模型提供这项技能。 */
@@ -108,23 +141,26 @@ public final class AuthorizedInterfaceCatalog {
                         && ScheduledTaskCapability.isManagementEndpoint(api.endpointCode()))
                 .toList();
         if (management.isEmpty()) return false;
-        Map<ApiDescriptor, InterfaceMetadata> available = serviceMetadata(management);
-        return available != null && !available.isEmpty();
+        return !serviceMetadata(management).isEmpty();
     }
 
     private Map<ApiDescriptor, InterfaceMetadata> serviceMetadata(List<ApiDescriptor> apis) {
         ApiDescriptor first = apis.getFirst();
         try {
-            Map<String, InterfaceMetadata> snapshot = catalogs.snapshot(first);
+            Map<String, InterfaceMetadata> snapshot = catalogs.summaries(first);
             Map<ApiDescriptor, InterfaceMetadata> verified = new LinkedHashMap<>();
             for (ApiDescriptor api : apis) {
-                InterfaceMetadata item = metadataFor(api, snapshot);
-                if (item != null) verified.put(api, item);
+                try {
+                    InterfaceMetadata item = metadataFor(api, snapshot.get(api.endpointCode()));
+                    if (item != null) verified.put(api, item);
+                } catch (IllegalStateException e) {
+                    log.warn("接口读写类型不一致 service={} code={}", api.service(), api.endpointCode());
+                }
             }
             return verified;
         } catch (RuntimeException e) {
             log.warn("业务服务目录暂不可用 service={} type={}", first.service(), e.getClass().getSimpleName());
-            return null;
+            return Map.of();
         }
     }
 
@@ -135,12 +171,23 @@ public final class AuthorizedInterfaceCatalog {
 
     /** 只加载指定接口所属服务的元数据；授权和启停状态每次重新读取。 */
     public InterfaceMetadata findAccessible(UserContext user, String endpointCode) {
+        ApiDescriptor api = accessibleRegistration(user, endpointCode);
+        return api == null ? null : metadataFor(api, catalogs.detail(api));
+    }
+
+    public Map<String, Object> fieldOptions(UserContext user, String endpointCode, FieldOptions options) {
+        ApiDescriptor api = accessibleRegistration(user, endpointCode);
+        if (api == null) return null;
+        return catalogs.fieldOptions(api, new FieldOptionsRequest(endpointCode, user.userId(), options));
+    }
+
+    private ApiDescriptor accessibleRegistration(UserContext user, String endpointCode) {
         ApiDescriptor api = registry.findByCode(endpointCode).orElse(null);
         if (api == null || !api.enabled()) return null;
         if (ScheduledTaskCapability.isManagementEndpoint(endpointCode)) {
             if (!managementGrantAllows(user, api, authorization.interfaceGrants(user.userId()))) return null;
         } else if (!authorization.apiSet(user.userId()).contains(api.id())) return null;
-        return metadataFor(api, catalogs.snapshot(api));
+        return api;
     }
 
     private static boolean managementGrantAllows(UserContext user, ApiDescriptor api,
@@ -151,14 +198,14 @@ public final class AuthorizedInterfaceCatalog {
                     && grants.skillApiIds().getOrDefault(ScheduledTaskCapability.SKILL_CODE, Set.of()).contains(api.id()));
     }
 
-    private InterfaceMetadata metadataFor(ApiDescriptor api, Map<String, InterfaceMetadata> snapshot) {
-        InterfaceMetadata item = snapshot.get(api.endpointCode());
+    private InterfaceMetadata metadataFor(ApiDescriptor api, InterfaceMetadata item) {
         if (item == null || !api.service().equals(item.service()) || !api.endpointCode().equals(item.code())) return null;
         if (api.kind().isWrite() != item.write()) throw new IllegalStateException("接口读写类型不一致");
         return item;
     }
 
     public record UnavailableEndpoint(String endpointCode, String name) {}
+    public record SkillDependency(String endpointCode, String name, String status, boolean write, String confirmation) {}
     public record Catalog(Set<String> skills, List<InterfaceMetadata> endpoints, Map<String, List<String>> skillEndpoints,
                           List<UnavailableEndpoint> unavailableEndpoints) {}
 }

@@ -55,8 +55,9 @@ export function startTurn(sessionId: string, text: string): Promise<TicketBody> 
 }
 
 /** 换券续看：**不发起新轮次**（§19.4 断线续传）。 */
-export function resumeTicket(sessionId: string): Promise<TicketBody> {
-  return request<TicketBody>(`/v1/agent/sessions/${encodeURIComponent(sessionId)}/tickets`, {
+export function resumeTicket(sessionId: string, turnId?: string): Promise<TicketBody> {
+  const suffix = turnId ? `?turnId=${encodeURIComponent(turnId)}` : "";
+  return request<TicketBody>(`/v1/agent/sessions/${encodeURIComponent(sessionId)}/tickets${suffix}`, {
     method: "POST"
   });
 }
@@ -71,6 +72,7 @@ export interface StopResult {
   sessionId: string;
   turnId: string;
   stopped: boolean;
+  state?: "requested" | "ended" | "switched";
 }
 
 /**
@@ -80,8 +82,9 @@ export interface StopResult {
  * （先写共享信号键，再往框架总线上推一条，持有那一轮的实例收到就当场取消）。
  * 和「断开接收」的区别见 ChatView 里 stopGenerating 的说明。
  */
-export function stopTurn(sessionId: string): Promise<StopResult> {
-  return request<StopResult>(`/v1/agent/sessions/${encodeURIComponent(sessionId)}/stop`, { method: "POST" });
+export function stopTurn(sessionId: string, turnId?: string): Promise<StopResult> {
+  const suffix = turnId ? `?turnId=${encodeURIComponent(turnId)}` : "";
+  return request<StopResult>(`/v1/agent/sessions/${encodeURIComponent(sessionId)}/stop${suffix}`, { method: "POST" });
 }
 
 /** HITL 确认（§19.9）：确认后服务端续跑，并给一张新券让我们接着看。 */

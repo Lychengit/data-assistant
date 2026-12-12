@@ -122,6 +122,10 @@ public final class ChatSession {
         return true;
     }
 
+    public synchronized boolean endTurnIfRunning(String expectedTurn) {
+        return java.util.Objects.equals(currentTurnId, expectedTurn) && endTurnIfRunning();
+    }
+
     /** 这一轮弹过确认卡（{@code AWAITING_CONFIRM} 已经推给前端）。 */
     public void markConfirmRaised() {
         this.confirmRaised = true;

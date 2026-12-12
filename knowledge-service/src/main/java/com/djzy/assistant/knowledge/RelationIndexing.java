@@ -53,6 +53,9 @@ public class RelationIndexing {
             var result=client.recoverDocument((String)row.get("library_code"),document);
             if(LightRagClient.isProcessed(result)) {
                 tasks.confirmRelation(id,reconciliationId,"indexed");
+            } else if ("found".equals(result.path("status").asText())
+                    && "duplicate".equals(result.path("documentStatus").asText())) {
+                tasks.confirmRelation(id,reconciliationId,"duplicate");
             } else if(LightRagClient.isFailedAndCleaned(result)) {
                 tasks.confirmRelationFailed(id,reconciliationId,"关系索引建立失败，请检查模型服务后重试");
             }

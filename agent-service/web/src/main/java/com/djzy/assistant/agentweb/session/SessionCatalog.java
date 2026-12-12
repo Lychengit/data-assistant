@@ -4,6 +4,7 @@ import com.djzy.assistant.agentstate.PlatformLiveTurnState;
 import com.djzy.assistant.agentstate.PlatformLiveTurnStore;
 import com.djzy.assistant.agentstate.PlatformSessionStore;
 import com.djzy.assistant.agentstate.PlatformSessionState;
+import com.djzy.assistant.agentstate.PlatformReplyTimes;
 import io.agentscope.core.state.AgentState;
 import io.agentscope.core.state.AgentStateStore;
 import java.util.ArrayList;
@@ -73,7 +74,7 @@ public final class SessionCatalog {
 
     /** Recovery must distinguish an unavailable state store from a round that was never saved. */
     public List<SessionTranscript.TurnSlice> persistedHistory(String userId, String sessionId) {
-        return SessionTranscript.turns(stateStore.get(userId, sessionId, AGENT_STATE_KEY, AgentState.class).orElse(null));
+        return history(userId, sessionId);
     }
 
     /**
@@ -87,7 +88,35 @@ public final class SessionCatalog {
             String sessionId,
             PlatformLiveTurnState live,
             SessionTranscript.Trailing trailing) {
-        return SessionTranscript.turns(conversation(userId, sessionId), live, trailing);
+        var conversation = stateStore.get(userId, sessionId, AGENT_STATE_KEY, AgentState.class).orElse(null);
+        var replyTimes = stateStore.get(userId, sessionId, PlatformReplyTimes.KEY, PlatformReplyTimes.class)
+                .map(PlatformReplyTimes::byTurn).orElseGet(java.util.Map::of);
+        return SessionTranscript.turns(conversation, live, trailing, replyTimes);
+    }
+
+    /** 同一提问只登记一次首段发布时间，确认续跑复用原值。 */
+    public long recordFirstReply(String userId, String sessionId, String messageTurnId, long atMs) {
+        for (int attempt = 0; attempt < 5; attempt++) {
+            var current = stateStore.getVersioned(userId, sessionId, PlatformReplyTimes.KEY, PlatformReplyTimes.class);
+            var times = current.isPresent() ? current.value().byTurn() : java.util.Map.<String, Long>of();
+            Long recorded = times.get(messageTurnId);
+            if (recorded != null) return recorded;
+            var updated = new java.util.LinkedHashMap<>(times);
+            updated.put(messageTurnId, atMs);
+            var value = new PlatformReplyTimes(updated);
+            if (!stateStore.supportsVersioning()) {
+                stateStore.save(userId, sessionId, PlatformReplyTimes.KEY, value);
+                return atMs;
+            }
+            long expected = current.isPresent() ? current.version() : 0L;
+            if (stateStore.saveIfVersion(userId, sessionId, PlatformReplyTimes.KEY, value, expected)
+                    != AgentStateStore.UNVERSIONED) return atMs;
+        }
+        throw new IllegalStateException("会话回复时间正在更新");
+    }
+
+    public Optional<PlatformLiveTurnState> liveTurnStrict(String userId, String sessionId) {
+        return liveTurnStore.load(userId, sessionId);
     }
 
     /** 状态库里「当前这一轮」的开始标记（T1-08），没有就返回空。 */

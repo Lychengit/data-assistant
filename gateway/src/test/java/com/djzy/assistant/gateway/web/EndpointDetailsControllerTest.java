@@ -10,7 +10,7 @@ import com.djzy.assistant.common.api.ApiRegistry;
 import com.djzy.assistant.common.permission.AuthorizationService;
 import com.djzy.assistant.common.permission.PermissionRepository;
 import com.djzy.assistant.common.web.auth.UserContext;
-import com.djzy.assistant.gateway.core.InterfaceCatalogClient;
+import com.djzy.assistant.gateway.GatewayTestSupport;
 import com.djzy.assistant.gateway.core.AuthorizedInterfaceCatalog;
 import com.djzy.assistant.gateway.core.InterfaceMetadata;
 import java.util.Collection;
@@ -102,21 +102,20 @@ class EndpointDetailsControllerTest {
 
     @Test
     void 路径变更不改变业务身份_读写冲突和元数据故障被拒绝() {
-        InterfaceCatalogClient mismatch = ignored -> Map.of("doctor.list", new InterfaceMetadata("doctor.list", "医生", "",
+        java.util.function.Function<ApiDescriptor, Map<String, InterfaceMetadata>> mismatch = ignored -> Map.of("doctor.list", new InterfaceMetadata("doctor.list", "医生", "",
                 List.of(), List.of(), "interface-doctor", "POST", "/doctor/other", false, Map.of(), "a".repeat(64)));
         var controller = controller(mismatch);
         assertEquals(200, controller.resolve(UserContext.of("alice"), new EndpointDetailsController.Request("doctor.list")).getStatusCode().value());
-        InterfaceCatalogClient wrongKind = ignored -> Map.of("doctor.list", new InterfaceMetadata("doctor.list", "医生", "",
+        java.util.function.Function<ApiDescriptor, Map<String, InterfaceMetadata>> wrongKind = ignored -> Map.of("doctor.list", new InterfaceMetadata("doctor.list", "医生", "",
                 List.of(), List.of(), "interface-doctor", "POST", "/doctor/list", true, Map.of(), "a".repeat(64)));
         controller = controller(wrongKind);
         assertEquals(503, controller.resolve(UserContext.of("alice"), new EndpointDetailsController.Request("doctor.list")).getStatusCode().value());
-        InterfaceCatalogClient failed = ignored -> { throw new IllegalStateException("offline"); };
-        controller = controller(failed);
+        controller = controller(ignored -> { throw new IllegalStateException("offline"); });
         assertEquals(503, controller.resolve(UserContext.of("alice"), new EndpointDetailsController.Request("doctor.list")).getStatusCode().value());
     }
 
-    private EndpointDetailsController controller(InterfaceCatalogClient source) {
+    private EndpointDetailsController controller(java.util.function.Function<ApiDescriptor, Map<String, InterfaceMetadata>> source) {
         AuthorizationService auth = new AuthorizationService(permissions);
-        return new EndpointDetailsController(new AuthorizedInterfaceCatalog(auth, registry, source));
+        return new EndpointDetailsController(new AuthorizedInterfaceCatalog(auth, registry, GatewayTestSupport.catalogFrom(source)));
     }
 }

@@ -6,6 +6,8 @@ import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
 import com.djzy.assistant.common.persistence.mybatis.SqlRow;
 import com.djzy.assistant.common.llm.ApiKeyCipher;
 import com.djzy.assistant.common.llm.LlmProviderConfig;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import javax.sql.DataSource;
@@ -134,7 +136,7 @@ public final class JdbcLlmProviderStore {
                 rs.getString("model"),
                 null,
                 rs.getString("key_hint"),
-                rs.getBoolean("enabled"));
+                rs.getBoolean("enabled"), updatedAt(rs));
     }
 
     private LlmProviderConfig decrypted(SqlRow rs) {
@@ -145,6 +147,11 @@ public final class JdbcLlmProviderStore {
                 rs.getString("model"),
                 cipher.decrypt(rs.getString("api_key_cipher")),
                 rs.getString("key_hint"),
-                rs.getBoolean("enabled"));
+                rs.getBoolean("enabled"), updatedAt(rs));
+    }
+
+    private static Instant updatedAt(SqlRow row) {
+        Timestamp value = row.getTimestamp("updated_at");
+        return value == null ? null : value.toInstant();
     }
 }

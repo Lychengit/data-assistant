@@ -11,6 +11,8 @@ import { toQuery, type AuditWindow } from "@/lib/time";
 export interface RoleApiGrant {
   roleCode: string;
   endpointCode: string;
+  configured: true;
+  endpointEnabled: boolean;
   httpMethod: string;
   httpPath: string;
   /** 展示用的一行式标识，如 `POST /doctor/performance` */
@@ -61,6 +63,7 @@ export interface MetricDefinition {
   timezone?: string | null;
   basis?: string | null;
   enabled?: boolean;
+  updatedAt?: string;
 }
 
 export interface SkillSummary {
@@ -84,7 +87,7 @@ export function upsertRoleApi(roleCode: string, endpointCode: string): Promise<R
   return request("/v1/admin/role-api", { method: "PUT", body: { roleCode, endpointCode } });
 }
 
-export function revokeRoleApi(roleCode: string, endpointCode: string): Promise<{ revoked: boolean }> {
+export function revokeRoleApi(roleCode: string, endpointCode: string): Promise<{ revoked: boolean; configured: false; roleCode: string; endpointCode: string }> {
   return request(`/v1/admin/role-api?${new URLSearchParams({ roleCode, endpointCode })}`, {
     method: "DELETE"
   });
@@ -138,8 +141,12 @@ export function listMetrics(): Promise<MetricDefinition[]> {
   return request("/v1/admin/metric");
 }
 
-export function upsertMetric(metric: MetricDefinition): Promise<MetricDefinition> {
-  return request("/v1/admin/metric", { method: "PUT", body: metric });
+export function upsertMetric(metric: MetricDefinition, mode?: "create" | "edit", expected?: string): Promise<MetricDefinition> {
+  const options = new URLSearchParams();
+  if (mode) options.set("mode", mode);
+  if (expected) options.set("expected", expected);
+  const suffix = options.size ? `?${options}` : "";
+  return request(`/v1/admin/metric${suffix}`, { method: "PUT", body: metric });
 }
 
 export function setMetricEnabled(metricKey: string, enabled: boolean): Promise<Record<string, any>> {
@@ -152,6 +159,15 @@ export function deleteMetric(metricKey: string): Promise<{ deleted: boolean }> {
 
 // ---------- M3 技能包 ----------
 
+export interface SkillScriptParameter { name: string; description: string; required: boolean }
+
+export interface SkillScriptEntry {
+  path: string;
+  interpreter: string;
+  parameters: SkillScriptParameter[] | null;
+  outputDescription: string | null;
+}
+
 export interface SkillDraftInput {
   name: string;
   description: string;
@@ -161,6 +177,7 @@ export interface SkillDraftInput {
   examples: string[];
   endpointCodes: string[];
   revision?: number;
+  scriptEntries?: SkillScriptEntry[] | null;
 }
 
 export interface SkillDraft extends SkillDraftInput {

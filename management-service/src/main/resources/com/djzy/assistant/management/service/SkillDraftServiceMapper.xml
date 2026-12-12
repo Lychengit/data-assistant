@@ -30,7 +30,13 @@
     </select>
 
     <update id="publishVersion">
-        INSERT INTO skill_definition_published (skill_code, revision, name, description, content, when_to_use, when_not_to_use, examples, published_by, published_at, attachment_key, attachment_name) VALUES (#{code}, #{revision}, #{name}, #{description}, #{content}, #{whenToUse}, #{whenNotToUse}, #{examples}, #{who}, #{publishedAt}, #{attachmentKey}, #{attachmentName})
+        INSERT INTO skill_definition_published (skill_code, revision, name, description, content, when_to_use, when_not_to_use,
+            examples, published_by, published_at, attachment_key, attachment_name, script_contract)
+        VALUES (#{code}, #{revision}, #{name}, #{description}, #{content}, #{whenToUse}, #{whenNotToUse}, #{examples},
+            #{who}, #{publishedAt}, #{attachmentKey}, #{attachmentName}, #{scriptContract,jdbcType=VARCHAR})
+    </update>
+    <update id="backfillScriptContract">
+        UPDATE skill_definition_draft SET script_contract=#{scriptContract} WHERE skill_code=#{code}
     </update>
 
     <select id="listDrafts" resultType="com.djzy.assistant.common.persistence.mybatis.SqlRow">
@@ -46,15 +52,15 @@
     </update>
 
     <update id="updateDraft">
-        UPDATE skill_definition_draft SET name=#{name}, description=#{description}, content=#{content}, when_to_use=#{whenToUse}, when_not_to_use=#{whenNotToUse}, examples=#{examples}, endpoint_codes=#{endpointCodes}, revision=revision+1, updated_by=#{who}, updated_at=#{updatedAt} WHERE skill_code=#{code} AND revision=#{revision}
+        UPDATE skill_definition_draft SET name=#{name}, description=#{description}, content=#{content}, when_to_use=#{whenToUse}, when_not_to_use=#{whenNotToUse}, examples=#{examples}, endpoint_codes=#{endpointCodes}, script_contract=#{scriptContract,jdbcType=VARCHAR}, revision=revision+1, updated_by=#{who}, updated_at=#{updatedAt} WHERE skill_code=#{code} AND revision=#{revision}
     </update>
 
     <update id="putAttachment">
-        UPDATE skill_definition_draft SET attachment_key=#{key}, attachment_name=#{filename}, revision=revision+1, updated_by=#{who}, updated_at=#{updatedAt} WHERE skill_code=#{code} AND revision=#{revision}
+        UPDATE skill_definition_draft SET attachment_key=#{key}, attachment_name=#{filename}, script_contract=#{scriptContract}, revision=revision+1, updated_by=#{who}, updated_at=#{updatedAt} WHERE skill_code=#{code} AND revision=#{revision}
     </update>
 
     <update id="removeAttachment">
-        UPDATE skill_definition_draft SET attachment_key=NULL, attachment_name=NULL, revision=revision+1, updated_by=#{who}, updated_at=#{updatedAt} WHERE skill_code=#{code} AND revision=#{revision}
+        UPDATE skill_definition_draft SET attachment_key=NULL, attachment_name=NULL, script_contract=NULL, revision=revision+1, updated_by=#{who}, updated_at=#{updatedAt} WHERE skill_code=#{code} AND revision=#{revision}
     </update>
 
     <select id="countEnabledEndpoint" resultType="long">

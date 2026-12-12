@@ -10,6 +10,7 @@ import org.apache.ibatis.annotations.Param;
 public interface KnowledgeDeletionMapper {
     boolean tryLock(@Param("id") UUID id);
     boolean unlock(@Param("id") UUID id);
+    String lockLibrary(@Param("library") String library);
     Map<String,Object> get(@Param("library") String library, @Param("id") UUID id);
     String findGroup(@Param("library") String library, @Param("id") UUID id);
     List<String> lockTargets(@Param("library") String library, @Param("id") UUID id, @Param("group") UUID group);

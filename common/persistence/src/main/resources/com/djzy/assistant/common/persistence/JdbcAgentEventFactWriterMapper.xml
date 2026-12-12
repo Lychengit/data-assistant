@@ -17,13 +17,13 @@
     <insert id="tool">
         <choose>
             <when test="postgres">
-                INSERT INTO tool_call (event_id, trace_id, turn_id, tool_name, args, result_size, status, error, latency_ms, created_at)
-                VALUES (#{eventId}, #{traceId}, #{turnId}, #{toolName}, #{args}::jsonb, #{resultSize}, #{status}, #{error}, #{latencyMs}, #{createdAt})
+                INSERT INTO tool_call (event_id, trace_id, turn_id, tool_name, endpoint_request_id, endpoint_code, endpoint_outcome, args, result_size, status, error, latency_ms, created_at)
+                VALUES (#{eventId}, #{traceId}, #{turnId}, #{toolName}, #{endpointRequestId}, #{endpointCode}, #{endpointOutcome}, #{args}::jsonb, #{resultSize}, #{status}, #{error}, #{latencyMs}, #{createdAt})
                 ON CONFLICT (event_id) DO NOTHING
             </when>
             <otherwise>
-                MERGE INTO tool_call (event_id, trace_id, turn_id, tool_name, args, result_size, status, error, latency_ms, created_at)
-                KEY (event_id) VALUES (#{eventId}, #{traceId}, #{turnId}, #{toolName}, #{args}, #{resultSize}, #{status}, #{error}, #{latencyMs}, #{createdAt})
+                MERGE INTO tool_call (event_id, trace_id, turn_id, tool_name, endpoint_request_id, endpoint_code, endpoint_outcome, args, result_size, status, error, latency_ms, created_at)
+                KEY (event_id) VALUES (#{eventId}, #{traceId}, #{turnId}, #{toolName}, #{endpointRequestId}, #{endpointCode}, #{endpointOutcome}, #{args}, #{resultSize}, #{status}, #{error}, #{latencyMs}, #{createdAt})
             </otherwise>
         </choose>
     </insert>

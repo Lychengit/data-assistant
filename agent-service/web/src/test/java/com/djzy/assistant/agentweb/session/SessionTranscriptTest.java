@@ -105,7 +105,8 @@ class SessionTranscriptTest {
         // 思考走 step + reasoning：前端据此只放进「推理原文」，不落成一张卡
         assertThat(events.get(1).data()).containsEntry("type", "think").containsEntry("reasoning", "先查一下权限");
         assertThat(events.get(2).data()).containsEntry("toolName", "iface_doctor_a").containsEntry("phase", "start");
-        assertThat(events.get(3).data()).containsEntry("phase", "result").containsEntry("resultSize", 4);
+        assertThat(events.get(3).data()).containsEntry("phase", "result")
+                .containsEntry("resultSize", 4).containsEntry("status", "unknown");
     }
 
     /**

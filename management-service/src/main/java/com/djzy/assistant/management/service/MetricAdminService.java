@@ -76,6 +76,35 @@ public class MetricAdminService {
         return after;
     }
 
+    @Transactional
+    public MetricDefinitionView save(MetricDefinitionView metric, boolean creating, Instant expected, String who, String requestId) {
+        MetricDefinitionView valid = validate(metric);
+        String key = valid.metricKey();
+        MetricDefinitionView before = repository.find(key).orElse(null);
+        if (creating) {
+            if (before != null) throw conflict("该编码已存在，请打开已有指标");
+            try {
+                repository.insert(valid);
+            } catch (org.springframework.dao.DuplicateKeyException e) {
+                throw conflict("该编码已存在，请打开已有指标");
+            }
+        } else if (expected == null || before == null || !expected.equals(before.updatedAt())
+                || !repository.update(valid, expected)) {
+            throw conflict("指标已被修改或删除，请核对最新定义");
+        }
+        MetricDefinitionView after = repository.find(key).orElseThrow();
+        audit(who, field(key), before == null ? null : before.toAuditMap(), after.toAuditMap(), requestId);
+        return after;
+    }
+
+    private static Conflict conflict(String message) {
+        return new Conflict(message);
+    }
+
+    public static final class Conflict extends RuntimeException {
+        Conflict(String message) { super(message); }
+    }
+
     /** 启用 / 停用：停用后接口服务按「未命中字典」拒绝（§4.3 L2），模型也不会再看到它。 */
     @Transactional
     public MetricDefinitionView setEnabled(String metricKey, boolean enabled, String who, String requestId) {
