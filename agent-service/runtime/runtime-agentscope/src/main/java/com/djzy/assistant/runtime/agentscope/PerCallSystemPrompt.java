@@ -3,6 +3,10 @@ package com.djzy.assistant.runtime.agentscope;
 import io.agentscope.core.agent.Agent;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.middleware.MiddlewareBase;
+import io.agentscope.core.middleware.ModelCallInput;
+import io.agentscope.core.event.AgentEvent;
+import java.util.function.Function;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 /**
@@ -32,5 +36,20 @@ final class PerCallSystemPrompt implements MiddlewareBase {
             return Mono.just(currentPrompt);
         }
         return Mono.just(String.valueOf(prompt));
+    }
+
+    /**
+     * beta2 在 onModelCall 之后才执行本次压缩。将会话上下文随本次模型请求传递，
+     * 在实际发送前标记来源，这样刚生成的第一份摘要也能立即回查。
+     */
+    @Override
+    public Flux<AgentEvent> onModelCall(Agent agent, RuntimeContext ctx, ModelCallInput input,
+                                        Function<ModelCallInput, Flux<AgentEvent>> next) {
+        if (ctx == null || ctx.getAgentState() == null || input.model() == null
+                || input.tools().stream().noneMatch(tool -> "thread_history".equals(tool.getName()))) {
+            return next.apply(input);
+        }
+        return next.apply(new ModelCallInput(input.messages(), input.tools(), input.options(),
+                new SummarySourceModel(input.model(), ctx)));
     }
 }

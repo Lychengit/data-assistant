@@ -1,6 +1,7 @@
 package com.djzy.assistant.runtime.agentscope;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -182,8 +183,10 @@ class SharedAgentTest {
         runTurn(runtime, bob, "t-b", "第二个用户的问题");
 
         assertSame(agentOf(alice), agentOf(bob), "前提：这两轮确实跑在同一个 agent 上");
-        assertEquals("提示词-A", systemPromptOf(model.calls.get(0)), "第一轮的系统提示词必须来自第一个请求");
-        assertEquals("提示词-B", systemPromptOf(model.calls.get(1)), "第二轮的系统提示词必须来自第二个请求");
+        assertTrue(systemPromptOf(model.calls.get(0)).startsWith("提示词-A"));
+        assertFalse(systemPromptOf(model.calls.get(0)).contains("提示词-B"));
+        assertTrue(systemPromptOf(model.calls.get(1)).startsWith("提示词-B"));
+        assertFalse(systemPromptOf(model.calls.get(1)).contains("提示词-A"));
     }
 
     @Test

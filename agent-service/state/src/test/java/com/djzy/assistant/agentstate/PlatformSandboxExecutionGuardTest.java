@@ -46,6 +46,8 @@ class PlatformSandboxExecutionGuardTest {
     @BeforeEach
     void setUp() throws Exception {
         dataSource = newDataSource("sandbox-lock-" + System.nanoTime());
+        // beta2 的 JDBC 方言同时校验工作区、会话与快照表。
+        io.agentscope.extensions.jdbc.dialect.AbstractJdbcDialect.from(dataSource).autoCreateTable(true).build();
         instanceA = PlatformSandboxExecutionGuard.create(dataSource, Duration.ofSeconds(5));
         instanceB = PlatformSandboxExecutionGuard.create(dataSource, Duration.ofSeconds(5));
         // 先串行地抢一次：非 PG 方言走的是「一张锁表」，框架在第一次用到时才建它，
@@ -129,7 +131,7 @@ class PlatformSandboxExecutionGuardTest {
     private static JdbcDataSource newDataSource(String name) {
         JdbcDataSource ds = new JdbcDataSource();
         // 与 PlatformWorkspaceStoreTest 同口径：每个用例一个独立的内存库，互不干扰
-        ds.setURL("jdbc:h2:mem:" + name + ";DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;MODE=PostgreSQL");
+        ds.setURL("jdbc:h2:mem:" + name + ";DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
         ds.setUser("sa");
         ds.setPassword("");
         return ds;

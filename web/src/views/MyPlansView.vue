@@ -12,6 +12,7 @@ interface Plan {
   nextRunAt: string | null;
   cron?: string;
   paused: boolean;
+  pauseReason?: string | null;
   catchUp: "latest" | "all";
   lastRunId?: string;
   lastState?: string;
@@ -33,6 +34,7 @@ const schedule = ref("");
 const scheduleType = ref<"keep" | "once" | "cron">("keep");
 const previewDate = ref("");
 const originalTimezone = ref("");
+const resuming = ref(false);
 const loading = ref(true);
 const historyLoading = ref(false);
 const busy = ref(false);
@@ -54,14 +56,24 @@ async function load(): Promise<void> {
   loading.value = true;
   error.value = "";
   try { plans.value = (await request<{ tasks: Plan[] }>(path)).tasks; }
-  catch (e) { error.value = e instanceof Error ? e.message : "无法读取计划"; }
+  catch (e) {
+    // 角色授权变化后不再保留上一批内容。
+    plans.value = [];
+    error.value = e instanceof Error ? e.message : "无法读取计划";
+  }
   finally { loading.value = false; }
 }
 
-function edit(plan: Plan): void {
+function expiredOnce(plan: Plan): boolean {
+  return plan.paused && !plan.cron && !!plan.nextRunAt && Date.parse(plan.nextRunAt) <= Date.now();
+}
+
+function edit(plan: Plan, resume = false): void {
   editing.value = { ...plan };
-  scheduleType.value = "keep";
+  resuming.value = resume;
+  scheduleType.value = resume ? "once" : "keep";
   schedule.value = "";
+  previewDate.value = "";
   originalTimezone.value = plan.timezone;
   editorError.value = "";
 }
@@ -69,6 +81,7 @@ function edit(plan: Plan): void {
 function planSettings(plan: Plan) {
   return {
     id: plan.id, name: plan.name.trim(), instruction: plan.instruction.trim(), catchUp: plan.catchUp,
+    paused: resuming.value ? false : undefined,
     at: scheduleType.value === "once" ? schedule.value.trim() : undefined,
     cron: scheduleType.value === "cron" ? schedule.value.trim() : undefined,
     timezone: scheduleType.value !== "keep" && plan.timezone !== originalTimezone.value ? plan.timezone.trim() : undefined,
@@ -96,8 +109,9 @@ async function update(plan: Plan, saveForm = false): Promise<void> {
     const body = saveForm ? planSettings(plan) : { id: plan.id, paused: !plan.paused };
     await request(path, { method: "PUT", body });
     editing.value = undefined;
-    message.value = (saveForm ? "计划已保存" : plan.paused ? "计划已恢复" : "计划已暂停")
-      + "。已生成的期次保留原指令和时间。";
+    message.value = saveForm && resuming.value ? "已设置新的执行时间并恢复计划。"
+      : !saveForm && plan.paused && plan.pauseReason ? "计划已恢复，未授权期间的任务不会补跑。"
+      : (saveForm ? "计划已保存" : plan.paused ? "计划已恢复" : "计划已暂停") + "。已生成的期次保留原指令和时间。";
     await load();
   } catch (e) {
     const text = e instanceof Error ? e.message : "修改计划失败";
@@ -142,6 +156,10 @@ onMounted(load);
     <div class="plans-list">
       <article v-for="plan in plans" :key="plan.id" class="card">
         <div class="row"><h2>{{ plan.name }}</h2><span class="tag" :class="plan.paused ? 'warn' : 'ok'">{{ plan.paused ? '已暂停' : '已启用' }}</span></div>
+        <p v-if="plan.paused && plan.pauseReason" class="banner warn">
+          {{ plan.pauseReason }}。{{ plan.cron ? "恢复后从当前时间计算下一期，不补跑暂停期间的任务。" : "请手动恢复计划。" }}
+        </p>
+        <p v-if="expiredOnce(plan)" class="banner warn">原定执行时间已过，恢复时请指定新的时间。</p>
         <p>{{ plan.instruction }}</p>
         <p class="muted">{{ plan.cron || '一次性' }} · {{ date(plan.nextRunAt, plan.timezone) }} · {{ plan.timezone }}</p>
         <p>最近执行　{{ state(plan.recentState ?? plan.lastState) }}
@@ -156,23 +174,25 @@ onMounted(load);
           <RouterLink :to="{ name: 'chat', query: { session: plan.sessionId } }">打开原聊天</RouterLink>
           <button type="button" :disabled="busy" @click="loadHistory(plan)">执行记录</button>
           <button type="button" :disabled="busy" @click="edit(plan)">修改</button>
-          <button type="button" :disabled="busy" @click="update(plan)">{{ plan.paused ? '恢复' : '暂停' }}</button>
+          <button type="button" :disabled="busy" @click="expiredOnce(plan) ? edit(plan, true) : update(plan)">
+            {{ expiredOnce(plan) ? '改期并恢复' : plan.paused ? '恢复' : '暂停' }}
+          </button>
           <button type="button" class="danger" :disabled="busy" @click="remove(plan)">删除</button>
         </div>
       </article>
     </div>
-    <AdminDialog :open="!!editing" title="修改计划" :busy="busy" @close="editing = undefined">
+    <AdminDialog :open="!!editing" :title="resuming ? '改期并恢复' : '修改计划'" :busy="busy" @close="editing = undefined">
       <form v-if="editing" class="plan-form" @submit.prevent="update(editing, true)">
         <fieldset :disabled="busy" class="plan-form">
         <label>计划名称<input v-model="editing.name" maxlength="120" required /></label>
         <label>到期时执行的内容<textarea v-model="editing.instruction" rows="4" maxlength="8000" required /></label>
-        <label>时间规则<select v-model="scheduleType"><option value="keep">保持当前时间</option><option value="once">指定一次性时间</option><option value="cron">指定 Cron 表达式</option></select></label>
+        <label v-if="!resuming">时间规则<select v-model="scheduleType"><option value="keep">保持当前时间</option><option value="once">指定一次性时间</option><option value="cron">指定 Cron 表达式</option></select></label>
         <label v-if="scheduleType !== 'keep'">{{ scheduleType === 'cron' ? 'Cron（秒 分 时 日 月 周）' : `时间（${editing.timezone}）` }}<input v-model="schedule" required :placeholder="scheduleType === 'cron' ? '0 0 8 * * *' : '12:01 或 2027-01-01T12:01:00'" /></label>
         <label>时区<input v-model.trim="editing.timezone" :disabled="scheduleType === 'keep'" required placeholder="Asia/Shanghai" /></label>
-        <label>错过周期时<select v-model="editing.catchUp"><option value="latest">补最近一期</option><option value="all">逐期补跑</option></select></label>
+        <label v-if="!resuming">错过周期时<select v-model="editing.catchUp"><option value="latest">补最近一期</option><option value="all">逐期补跑</option></select></label>
         <p v-if="editorError" class="banner error" role="alert">{{ editorError }}</p>
         <p v-if="previewDate" role="status">预计下次执行 {{ date(previewDate, editing.timezone) }} · {{ editing.timezone }}</p>
-        <div class="row"><button type="button" @click="previewPlan(editing)">预览下次时间</button><button class="primary">保存</button></div>
+        <div class="row"><button type="button" @click="previewPlan(editing)">预览下次时间</button><button class="primary">{{ resuming ? '保存并恢复' : '保存' }}</button></div>
         </fieldset>
       </form>
     </AdminDialog>

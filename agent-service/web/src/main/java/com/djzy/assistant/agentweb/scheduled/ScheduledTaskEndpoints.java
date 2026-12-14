@@ -1,7 +1,6 @@
 package com.djzy.assistant.agentweb.scheduled;
 
-import com.djzy.assistant.agentweb.session.SessionCatalog;
-import com.djzy.assistant.agentweb.web.ApiException;
+import com.djzy.assistant.common.api.SystemFeature;
 import com.djzy.assistant.common.api.ApiEnvelope;
 import com.djzy.assistant.common.api.ApiKind;
 import com.djzy.assistant.common.api.CallerInfo;
@@ -10,10 +9,7 @@ import com.djzy.assistant.common.api.ScheduledTaskCapability;
 import com.djzy.assistant.common.endpoint.AgentEndpoint;
 import com.djzy.assistant.common.endpoint.AgentField;
 import com.djzy.assistant.common.endpoint.AgentFieldChoice;
-import com.djzy.assistant.common.endpoint.RegisteredRouteCatalog;
-import com.djzy.assistant.common.web.RequestAttributes;
 import com.fasterxml.jackson.databind.exc.MismatchedInputException;
-import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -32,11 +28,10 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.servlet.HandlerMapping;
 
 @RestController
 @ConditionalOnProperty(name = "agent-service.scheduled-tasks.enabled", havingValue = "true")
-@RequestMapping(ScheduledEndpointConfiguration.PREFIX)
+@RequestMapping("/scheduled-tasks")
 public class ScheduledTaskEndpoints {
     private static final String UUID_PATTERN = "[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}";
     private static final String PLAN_ID_HINT = "请从本人计划列表取回计划编号 id";
@@ -45,16 +40,11 @@ public class ScheduledTaskEndpoints {
     private static final String INSTRUCTION_LENGTH = "执行指令 instruction 最多 {max} 字";
     private static final String CATCH_UP_HINT = "补跑规则 catchUp 只能填写 latest 或 all";
     private final ScheduledTasks tasks;
-    private final SessionCatalog sessions;
-    private final RegisteredRouteCatalog catalog;
-    private final HttpServletRequest http;
+    private final InteractiveFeatureGuard guard;
 
-    public ScheduledTaskEndpoints(ScheduledTasks tasks, SessionCatalog sessions, RegisteredRouteCatalog catalog,
-            HttpServletRequest http) {
+    public ScheduledTaskEndpoints(ScheduledTasks tasks, InteractiveFeatureGuard guard) {
         this.tasks = tasks;
-        this.sessions = sessions;
-        this.catalog = catalog;
-        this.http = http;
+        this.guard = guard;
     }
 
     @PostMapping("/list")
@@ -62,7 +52,7 @@ public class ScheduledTaskEndpoints {
             summary = "列出本人计划、下次时间、所属聊天、最近执行和待核实执行。", sideEffect = ApiKind.READ)
     public Plans list(@Valid @RequestBody ApiEnvelope<NoArgs> request) {
         CallerInfo caller = requireCaller(request);
-        return Plans.from(tasks.list(caller.userId()));
+        return Plans.from(tasks.list(ownerId(caller)));
     }
 
     @PostMapping("/history")
@@ -72,7 +62,7 @@ public class ScheduledTaskEndpoints {
             sideEffect = ApiKind.READ)
     public History history(@Valid @RequestBody ApiEnvelope<HistoryArgs> request) {
         CallerInfo caller = requireCaller(request);
-        return tasks.history(caller.userId(), request.args());
+        return tasks.history(ownerId(caller), request.args());
     }
 
     @PostMapping("/receipt")
@@ -83,7 +73,7 @@ public class ScheduledTaskEndpoints {
     public Receipt receipt(@Valid @RequestBody ApiEnvelope<ReceiptArgs> request) {
         CallerInfo caller = requireCaller(request);
         String id = request.args().operationId();
-        var record = tasks.receipt(caller.userId(), id);
+        var record = tasks.receipt(ownerId(caller), id);
         return record == null ? new Receipt(id, "unknown", null, null, null)
                 : new Receipt(id, "committed", record.endpointCode(), record.targetId(), record.committedAt().toString());
     }
@@ -95,7 +85,7 @@ public class ScheduledTaskEndpoints {
     public PlanResult create(@Valid @RequestBody ApiEnvelope<CreateArgs> request) {
         CallerInfo caller = requireCaller(request);
         return tasks.withReceipt(caller,
-                () -> PlanResult.of("已创建", tasks.create(caller.userId(), caller.interactiveSessionId(), request.args())), PlanResult::id);
+                ownerId -> PlanResult.of("已创建", tasks.create(ownerId, caller.interactiveSessionId(), request.args())), PlanResult::id);
     }
 
     @PostMapping("/update")
@@ -105,7 +95,7 @@ public class ScheduledTaskEndpoints {
     public PlanResult update(@Valid @RequestBody ApiEnvelope<UpdateArgs> request) {
         CallerInfo caller = requireCaller(request);
         return tasks.withReceipt(caller,
-                () -> PlanResult.of("已更新", tasks.modify(caller.userId(), request.args().id(), request.args())), PlanResult::id);
+                ownerId -> PlanResult.of("已更新", tasks.modify(ownerId, request.args().id(), request.args())), PlanResult::id);
     }
 
     @PostMapping("/delete")
@@ -114,8 +104,8 @@ public class ScheduledTaskEndpoints {
             sideEffect = ApiKind.WRITE, confirmation = ConfirmationPolicy.NONE)
     public OperationResult delete(@Valid @RequestBody ApiEnvelope<PlanId> request) {
         CallerInfo caller = requireCaller(request);
-        return tasks.withReceipt(caller, () -> {
-            tasks.delete(caller.userId(), request.args().id());
+        return tasks.withReceipt(caller, ownerId -> {
+            tasks.delete(ownerId, request.args().id());
             return new OperationResult("已删除计划，已有聊天结果保留", request.args().id());
         }, OperationResult::id);
     }
@@ -127,30 +117,18 @@ public class ScheduledTaskEndpoints {
             sideEffect = ApiKind.WRITE, confirmation = ConfirmationPolicy.NONE)
     public OperationResult resolve(@Valid @RequestBody ApiEnvelope<ResolveArgs> request) {
         CallerInfo caller = requireCaller(request);
-        return tasks.withReceipt(caller, () -> {
-            tasks.acknowledgeOutcome(caller.userId(), request.args().id(), request.args().note().strip());
+        return tasks.withReceipt(caller, ownerId -> {
+            tasks.acknowledgeOutcome(ownerId, request.args().id(), request.args().note().strip());
             return new OperationResult("已记录本人核实结论并关闭本次执行", request.args().id());
         }, OperationResult::id);
     }
 
+    private long ownerId(CallerInfo caller) {
+        return tasks.ownerId(caller.userId(), caller.interactiveSessionId());
+    }
+
     private CallerInfo requireCaller(ApiEnvelope<?> request) {
-        // 可信调用信息来自已验签的网关信封，业务参数里即使出现身份也不能用于鉴权。
-        CallerInfo caller = request.caller();
-        if (!"gateway".equals(http.getAttribute(RequestAttributes.CALLER_KEY_ID)) || caller.endpointCode() == null) {
-            throw ApiException.forbidden();
-        }
-        var metadata = catalog.metadata(caller.endpointCode()).orElseThrow(ApiException::forbidden);
-        // 当前会话由网关签入信封，Agent 再用共享会话目录校验归属。
-        String session = caller.interactiveSessionId();
-        if (!metadata.httpPath().equals(http.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE))
-                || !metadata.httpMethod().equals(http.getMethod()) || !metadata.metadataVersion().equals(caller.metadataVersion())
-                || !ScheduledTaskCapability.SKILL_CODE.equals(caller.skillCode())
-                || session == null || session.isBlank() || !tasks.active(caller.userId())
-                || !sessions.exists(caller.userId(), session)) {
-            throw ApiException.forbidden();
-        }
-        if (request.args() == null) throw new ScheduledTasks.InvalidPlan("请提供接口参数对象 args，查询计划时传空对象");
-        return caller;
+        return guard.require(request, SystemFeature.SCHEDULED_TASK);
     }
 
     @ExceptionHandler(ScheduledTasks.InvalidPlan.class)
@@ -240,15 +218,15 @@ public class ScheduledTaskEndpoints {
     public record PlanSummary(
             @AgentField(description = "计划编号，修改或删除计划时使用") String id,
             String name, String instruction, String sessionId, String timezone, String cron,
-            String nextRunAt, boolean paused, String catchUp, long configRevision,
-            @AgentField(description = "兼容旧技能。待核实执行优先，可能早于最近一期") String lastRunId,
+            String nextRunAt, boolean paused, String pauseReason, String catchUp, long configRevision,
+            @AgentField(description = "待核实执行优先，可能早于最近一期") String lastRunId,
             String lastState, String lastReason, String lastScheduledAt, String skippedFrom,
             @AgentField(description = "按计划时间排序最近的执行编号") String recentRunId, String recentState, String recentScheduledAt,
             @AgentField(description = "待核实执行的编号，登记核实结果时使用") String unresolvedRunId) {
         static PlanSummary from(Map<String, Object> row) {
             return new PlanSummary(value(row, "id"), value(row, "name"), value(row, "instruction"),
                     value(row, "sessionId"), value(row, "timezone"), value(row, "cron"), value(row, "nextRunAt"),
-                    Boolean.TRUE.equals(row.get("paused")), value(row, "catchUp"),
+                    Boolean.TRUE.equals(row.get("paused")), value(row, "pauseReason"), value(row, "catchUp"),
                     ((Number) row.getOrDefault("configRevision", 1L)).longValue(), value(row, "lastRunId"),
                     value(row, "lastState"), value(row, "lastReason"), value(row, "lastScheduledAt"), value(row, "skippedFrom"),
                     value(row, "recentRunId"), value(row, "recentState"), value(row, "recentScheduledAt"), value(row, "unresolvedRunId"));

@@ -1,9 +1,9 @@
 package com.djzy.assistant.agentweb.session;
 
+import com.djzy.assistant.agentweb.session.bus.SessionEventBus;
+import com.djzy.assistant.agentweb.session.bus.SessionEventBus.Entry;
 import com.djzy.assistant.common.sse.SseEvent;
 import com.djzy.assistant.common.sse.SseEventType;
-import io.agentscope.harness.agent.bus.BusEntry;
-import io.agentscope.harness.agent.bus.MessageBus;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -12,34 +12,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * 「这一轮正在产出什么」的跨副本共享口（H-01）。
- *
- * <h2>它解决什么</h2>
- *
- * <p>一轮对话在 A 实例上跑着，用户网络抖了一下，重连被负载均衡丢到 B 实例。
- * B 手上没有任何这一轮的事件（回放位是本实例内存里的东西，刻意的，见 {@link ChatSession}），
- * 于是改造前只能「等 A 跑完、再把整段补过来」——用户对着一个不动的气泡等完整轮回答。
- *
- * <p>现在 A 每产出一条就要下发的事件，就顺手往**共享总线**上记一条；B 按游标追着读，
- * 于是回答是**边跑边到**的（每个轮询间隔一批），而不是最后一次性出现。
- *
- * <h2>为什么用「追日志」而不是「订阅推送」</h2>
- *
- * <p>框架的 {@link MessageBus} 两种都支持（{@code sessionReadEvents} 读日志、
- * {@code sessionSubscribeEvents} 订阅推送）。这里选前者，理由是**顺序与不重不漏**：
- * <ul>
- *   <li>日志天然有序（条目号单调递增），读到哪就是哪，不需要「先订阅还是先补历史」这种取舍；</li>
- *   <li>推送那条路在断线重连的交界处必然要么丢一段、要么重一段，得再写一层去重与排序；</li>
- *   <li>模型本身是「一个字一个字吐」的，一个轮询间隔一批读回来，用户感知不到差别。</li>
- * </ul>
- *
- * <p>要换成真推送时，只需要改这一个类（总线那边的 {@code subscribe} 已经实现好了）。
- *
- * <h2>生命周期</h2>
- *
- * <p>这里的日志是**临时数据**，不是会话存档：会话正文的权威始终是 PG 里的框架状态（§19.5）。
- * 所以 Redis 实现给它配了 TTL，内存实现按条目数封顶（框架每轮给的上限是 1000 条），
- * 都不需要额外的清理任务。
+ * 跨实例续看。执行端按顺序写入临时事件，用户重连到其他实例时按游标拉取。
+ * 每个会话只保留最近 1000 条事件，实时日志不可用时由 CrossInstanceTurnRelay 从会话存档补发。
  */
 public final class LiveTurnChannel {
 
@@ -52,10 +26,10 @@ public final class LiveTurnChannel {
     /** 信封字段：事件的载荷（与线上 SSE 的 {@code data:} 完全同一份，收端不用二次加工）。 */
     private static final String FIELD_DATA = "data";
 
-    private final MessageBus bus;
+    private final SessionEventBus bus;
     private final int readLimit;
 
-    public LiveTurnChannel(MessageBus bus, int readLimit) {
+    public LiveTurnChannel(SessionEventBus bus, int readLimit) {
         this.bus = bus;
         this.readLimit = readLimit;
     }
@@ -73,11 +47,7 @@ public final class LiveTurnChannel {
         envelope.put(FIELD_EVENT, event.type().wireName());
         envelope.put(FIELD_DATA, event.payload());
         try {
-            // 总线实现是同步的（见 RedisMessageBus 的类注释），所以 subscribe 一调用就写完了，
-            // 顺序与调用顺序一致——这正是「逐字流」最要紧的性质。
-            bus.sessionPublishEvent(slot(userId, sessionId), envelope).subscribe(ignored -> {}, error -> {
-                log.warn("记一条实时事件失败（跨副本续看会退回整段补）：sessionId={} turnId={}", sessionId, turnId, error);
-            });
+            bus.append(slot(userId, sessionId), envelope);
         } catch (RuntimeException e) {
             log.warn("记一条实时事件失败（跨副本续看会退回整段补）：sessionId={} turnId={}", sessionId, turnId, e);
         }
@@ -91,14 +61,13 @@ public final class LiveTurnChannel {
      *     别的轮次的条目，那些虽然不发给用户，也已经被读掉了，游标必须跟着往前走，否则会反复重读。
      */
     public Chunk readSince(String userId, String sessionId, String turnId, String cursor) {
-        List<BusEntry> entries = bus.sessionReadEvents(slot(userId, sessionId), cursor, readLimit)
-                .block();
-        if (entries == null || entries.isEmpty()) {
+        List<Entry> entries = bus.readSince(slot(userId, sessionId), cursor, readLimit);
+        if (entries.isEmpty()) {
             return new Chunk(List.of(), cursor);
         }
         List<SseEvent> events = new ArrayList<>();
         String next = cursor;
-        for (BusEntry entry : entries) {
+        for (Entry entry : entries) {
             next = entry.entryId();
             SseEvent event = toEvent(entry.payload(), turnId);
             if (event != null) {

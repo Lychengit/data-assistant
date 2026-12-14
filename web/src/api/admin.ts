@@ -1,4 +1,5 @@
 import { request } from "@/api/http";
+import type { FeatureCode } from "@/api/personal";
 import { toQuery, type AuditWindow } from "@/lib/time";
 
 /**
@@ -7,6 +8,16 @@ import { toQuery, type AuditWindow } from "@/lib/time";
  * 平台元数据（角色 / 接口 / 口径 / 技能 / 审计）**不挂在业务对象树上**，
  * 所以它们直连 management-service，不经数据网关；但入口只有 admin（§20.4）。
  */
+
+export interface RoleFeatureGrant {
+  roleCode: string;
+  featureCode: FeatureCode;
+  name: string;
+  description: string;
+  skillCode: string;
+  skillName: string;
+  enabled: boolean;
+}
 
 export interface RoleApiGrant {
   roleCode: string;
@@ -67,6 +78,7 @@ export interface MetricDefinition {
 }
 
 export interface SkillSummary {
+  featureCode: FeatureCode | null;
   skillCode: string;
   name: string;
   description: string | null;
@@ -75,6 +87,15 @@ export interface SkillSummary {
   latestStatus: string | null;
   updatedAt: string | null;
   databaseSkill: boolean;
+}
+
+/** 系统功能及对应内置技能只授权一次。 */
+export function listRoleFeatures(roleCode: string): Promise<RoleFeatureGrant[]> {
+  return request(`/v1/admin/role-feature?${new URLSearchParams({ roleCode })}`);
+}
+
+export function saveRoleFeature(roleCode: string, featureCode: FeatureCode, enabled: boolean): Promise<RoleFeatureGrant> {
+  return request("/v1/admin/role-feature", { method: "PUT", body: { roleCode, featureCode, enabled } });
 }
 
 // ---------- M2 角色 / 接口授权 ----------

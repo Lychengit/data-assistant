@@ -1,5 +1,6 @@
 package com.djzy.assistant.management.service;
 
+import com.djzy.assistant.common.api.SystemFeature;
 import com.djzy.assistant.common.config.ConfigAuditEntry;
 import com.djzy.assistant.common.config.ConfigAuditWriter;
 import com.djzy.assistant.management.repo.RoleSkillAdminRepository;
@@ -40,7 +41,8 @@ public class RoleSkillAdminService {
         if (roleCode == null || roleCode.isBlank()) {
             throw new IllegalArgumentException("缺少角色编码");
         }
-        return repository.listByRole(roleCode.trim());
+        return repository.listByRole(roleCode.trim()).stream()
+                .filter(row -> SystemFeature.forSkill(row.skillCode()) == null).toList();
     }
 
     /**
@@ -52,6 +54,7 @@ public class RoleSkillAdminService {
     public RoleSkillGrantView grant(String roleCode, String skillCode, boolean canView, String who, String requestId) {
         String role = requireText(roleCode, "角色编码");
         String skill = requireText(skillCode, "技能编码");
+        if (SystemFeature.forSkill(skill) != null) throw new IllegalArgumentException("内置技能请在「功能权限」中配置");
         RoleSkillGrantView before = repository.find(role, skill).orElse(null);
         repository.grant(role, skill, canView);
         RoleSkillGrantView after = repository.find(role, skill).orElseThrow();
@@ -66,6 +69,7 @@ public class RoleSkillAdminService {
     public boolean revoke(String roleCode, String skillCode, String who, String requestId) {
         String role = requireText(roleCode, "角色编码");
         String skill = requireText(skillCode, "技能编码");
+        if (SystemFeature.forSkill(skill) != null) throw new IllegalArgumentException("内置技能请在「功能权限」中配置");
         RoleSkillGrantView before = repository.find(role, skill).orElse(null);
         boolean deleted = repository.revoke(role, skill);
         if (deleted && before != null) {

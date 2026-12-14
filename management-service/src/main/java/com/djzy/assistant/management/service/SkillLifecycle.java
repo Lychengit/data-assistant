@@ -2,7 +2,7 @@ package com.djzy.assistant.management.service;
 
 import static com.djzy.assistant.common.persistence.mybatis.SqlMapper.params;
 
-import com.djzy.assistant.common.api.ScheduledTaskCapability;
+import com.djzy.assistant.common.api.SystemFeature;
 import com.djzy.assistant.common.config.ConfigAuditEntry;
 import com.djzy.assistant.common.config.ConfigAuditWriter;
 import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
@@ -39,14 +39,14 @@ public class SkillLifecycle {
                 rows.list("roles", params("code", code)), rows.list("endpoints", params("code", code)),
                 rows.rows("versions", params("code", code), row -> new Version(row.getLong("revision"), row.getString("name"),
                         row.getString("attachment_name"), row.getTimestamp("published_at").toInstant())),
-                ScheduledTaskCapability.SKILL_CODE.equals(code), rows.rows("latestText", params("code", code),
+                SystemFeature.forSkill(code) != null, rows.rows("latestText", params("code", code),
                         row -> new PublishedText(row.getString("name"), row.getString("description"), row.getString("content")))
                         .stream().findFirst().orElse(null));
     }
 
     @Transactional
     public void change(String code, long revision, String action, String user) {
-        if (ScheduledTaskCapability.SKILL_CODE.equals(code)) throw new IllegalArgumentException("预置技能请通过角色控制使用范围");
+        if (SystemFeature.forSkill(code) != null) throw new IllegalArgumentException("请通过角色功能权限控制内置技能");
         // 发布也先锁草稿，再更新技能行，保持同一加锁顺序。
         rows.list("lockDraft", params("code", code));
         rows.list("lockSkill", params("code", code));

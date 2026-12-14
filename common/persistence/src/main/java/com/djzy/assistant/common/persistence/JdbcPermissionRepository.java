@@ -33,6 +33,11 @@ public final class JdbcPermissionRepository implements PermissionRepository {
     }
 
     @Override
+    public List<String> featureCodesOfUser(String userId) {
+        return isBlank(userId) ? List.of() : sqlMapper.list("userFeatures", params("userId", userId));
+    }
+
+    @Override
     public List<String> skillCodesOfRoles(List<String> roleIds) {
         if (isEmpty(roleIds)) {
             return List.of();

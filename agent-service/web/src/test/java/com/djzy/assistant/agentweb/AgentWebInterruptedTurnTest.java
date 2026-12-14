@@ -85,7 +85,7 @@ class AgentWebInterruptedTurnTest {
     private MockMvc mockMvc;
 
     @Autowired
-    private AgentStateStore agentStateStore;
+    private io.agentscope.core.journal.ThreadJournalStore journalStore;
 
     @Autowired
     private PlatformLiveTurnStore liveTurns;
@@ -186,10 +186,9 @@ class AgentWebInterruptedTurnTest {
     }
 
     private void seedConversation(String sessionId, Msg... messages) {
-        agentStateStore.save(
+        new com.djzy.assistant.agentweb.session.SessionJournal(journalStore).initialize(
                 AgentWebTestSupport.ALICE,
                 sessionId,
-                com.djzy.assistant.agentweb.session.SessionCatalog.AGENT_STATE_KEY,
                 AgentState.builder()
                         .sessionId(sessionId)
                         .userId(AgentWebTestSupport.ALICE)

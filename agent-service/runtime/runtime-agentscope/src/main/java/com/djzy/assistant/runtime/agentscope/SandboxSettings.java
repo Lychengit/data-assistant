@@ -7,25 +7,16 @@ import io.agentscope.harness.agent.sandbox.impl.docker.DockerFilesystemSpec;
 import java.util.List;
 
 /**
- * 沙箱设置（H-05）：**要不要把命令执行放到容器里跑、容器长什么样**。
+ * 将容器镜像、资源限制、隔离范围和工作区设置转换为 AgentScope 的 Docker 配置。
  *
- * <p>它是接入层配置（{@code agent-service.sandbox.*}）在运行时里的样子——接入层只负责读配置、
- * 这里负责把它翻译成框架认的装配对象。两边分开的好处：运行时不必认识 Spring 的配置类，
- * 配置校验只有一处（见 {@code AgentServiceConfig}）。
+ * <p>整轮工作区沙箱由 {@code agent-service.sandbox.*} 配置，默认关闭。启用后容器提供主文件系统，
+ * 大结果等需要跨实例读取的目录按 {@link #sharedPrefixes} 路由到共享存储。
+ * 技能正文由网关提供，配置共享前缀不会自动下发技能。
  *
- * <p><b>默认是关的</b>（{@link #disabled()}）：关着的时候运行时的行为与改造前逐字一致——
- * 没有沙箱、没有壳工具，模型能用的只有平台自己注册的那些工具（ADR-31 基线）。
+ * <p>技能脚本独立使用 {@code agent-service.skill-script.*} 配置。受控工具为每次调用准备独立的暂存目录，
+ * 只把本次已授权的附件与启动脚本投影到临时容器。两种模式均不向模型开放通用 Shell 工具。
  *
- * <p><b>开着的时候会发生什么</b>（四件事，缺一不可）：
- * <ol>
- *   <li><b>容器变成 agent 的主文件系统</b>：命令与临时文件都在容器里，模型跑脚本不再碰宿主机；</li>
- *   <li><b>共享的那些工作区前缀照旧走共享库</b>（默认 {@code skills/} 和 {@code large_tool_results/}，见 {@link #sharedPrefixes}）：
- *       容器只是执行场所，技能正文这类**要跨实例看到同一份**的内容仍然在共享库里，由路由分流；</li>
- *   <li><b>脚本附件按需投影</b>：受控脚本工具准备附件，并使用投影配置提供给容器；</li>
- *   <li><b>通用壳工具不向模型开放</b>：技能脚本通过平台受控工具执行。</li>
- * </ol>
- *
- * <p><b>还有一件不在这四件事里、但开着沙箱就默认打开的东西</b>：<b>跨实例执行锁</b>（H-11，见 {@link #executionGuard}）。
+ * <p><b>整轮沙箱的跨实例执行锁</b>（H-11，见 {@link #executionGuard}）。
  * 隔离槽是按用户分的，同一个用户的两轮几乎同时开始时会各起一个容器、后写的状态覆盖先写的（台账 L-21 有实测记录）——
  * 所以开着沙箱时默认上一把「按用户的锁」：进沙箱前拿、整轮跑完松开。不想要（比如单实例试跑）可以用
  * {@code agent-service.sandbox.distributed-lock=false} 关掉。
@@ -83,7 +74,7 @@ public record SandboxSettings(
         executionGuard = enabled ? executionGuard : null;
     }
 
-    /** 不启用沙箱（默认）：执行面不存在，行为与改造前一致。 */
+    /** 关闭整轮工作区沙箱，不影响独立技能脚本容器。 */
     public static SandboxSettings disabled() {
         return OFF;
     }
@@ -91,13 +82,12 @@ public record SandboxSettings(
     /**
      * 翻译成框架的 Docker 沙箱装配对象。
      *
-     * <p>三处刻意的选择：
+     * <p>整轮工作区的隔离配置：
      * <ul>
      *   <li><b>关掉框架的默认投影</b>（{@code workspaceProjectionEnabled(false)}）：那套的做法是
      *       「把**这台实例**的工作目录打 tar 塞进容器」，多副本下每台机器的目录内容都不一样，
-     *       属于来源不确定；要进容器的内容应该由平台明确给——每轮那条路见
-     *       {@link #toProjectingFilesystemSpec()}（这里不投影，是因为这个 spec 只用来建
-     *       agent 的默认上下文，而真正每次调用用的那个会带上投影，见 {@link AgentscopeRuntimeAdapter}）。</li>
+     *       还可能包含不应交给容器的文件。整轮工作区保持关闭投影，只有独立技能脚本调用
+     *       {@link #toProjectingFilesystemSpec()} 时才投影受控暂存目录。</li>
      *   <li><b>自带一个只有根目录的 WorkspaceSpec</b>：框架默认的那个根是 {@code /workspace}，
      *       这里交给我们自己的配置值，免得"配置里写了根目录、实际却不是那个"。</li>
      *   <li><b>快照用框架默认（noop）</b>：容器的工作区**不需要**跨实例持久化——要共享的内容在共享库里，
@@ -131,7 +121,7 @@ public record SandboxSettings(
         return spec;
     }
 
-    /** 为受控附件脚本提供技能目录投影。 */
+    /** 只投影本次调用暂存目录下的 skills 子目录，内容由受控脚本工具在授权后写入。 */
     public DockerFilesystemSpec toProjectingFilesystemSpec() {
         DockerFilesystemSpec spec = toFilesystemSpec();
         spec.workspaceProjectionEnabled(true);

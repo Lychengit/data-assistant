@@ -5,7 +5,7 @@ import { ApiError } from "@/api/http";
 import { previewSkill, type DraftPreview, type EndpointMetadata } from "@/api/workbench";
 import AdminDialog from "./AdminDialog.vue";
 
-const props = defineProps<{ apis: ApiRegistration[]; metadata: Record<string, EndpointMetadata>; selectedCode?: string; published: boolean }>();
+const props = defineProps<{ apis: ApiRegistration[]; metadata: Record<string, EndpointMetadata>; selectedCode?: string; published: boolean; builtIn: boolean }>();
 const emit = defineEmits<{ published: []; saved: []; close: [] }>();
 const code = ref<string | undefined>();
 const form = ref<SkillDraftInput>(empty());
@@ -15,12 +15,9 @@ const examplesText = ref("");
 const filter = ref("");
 const selectableApis = computed(() => {
   const term = filter.value.toLowerCase();
-  const dedicated = !!code.value && props.apis.some(api => api.requiredSkillCode === code.value);
   return props.apis.filter(api => {
-    const assignable = api.requiredSkillCode ? api.requiredSkillCode === code.value : !dedicated;
-    const selected = form.value.endpointCodes.includes(api.endpointCode);
     const info = props.metadata[api.endpointCode];
-    return (assignable || selected) && `${api.endpointCode} ${api.service} ${info?.name ?? ''} ${info?.summary ?? ''}`.toLowerCase().includes(term);
+    return !api.requiredSkillCode && `${api.endpointCode} ${api.service} ${info?.name ?? ''} ${info?.summary ?? ''}`.toLowerCase().includes(term);
   });
 });
 const busy = ref(false);
@@ -175,7 +172,7 @@ async function publish(): Promise<void> {
     await publishSkillDraft(draft.skillCode, draft.revision);
     hasPublished.value = true;
     publication.value = undefined;
-    message.value = "技能已发布。请在角色授权页面为需要使用的角色授予该技能。";
+    message.value = props.builtIn ? "内置技能说明已发布。使用范围由角色的功能权限控制。" : "技能已发布。请在角色授权页面为需要使用的角色授予该技能。";
     emit("published");
   } catch (e) { releaseError.value = e instanceof Error ? e.message : "发布失败"; }
   finally { busy.value = false; }
@@ -189,6 +186,7 @@ onBeforeUnmount(() => generation?.abort());
     <p v-if="!ready && busy" class="admin-empty" role="status">正在读取技能…</p>
     <p v-if="!ready && error" class="banner error" role="alert">{{ error }}</p>
     <form v-if="ready" class="admin-form" @submit.prevent="saveOnly">
+      <p v-if="builtIn" class="banner">系统内置技能可修改说明和执行步骤，关联接口由系统维护。使用范围在「角色授权 → 功能权限」中配置。</p>
       <details class="skill-options" :open="!selectedCode">
         <summary>一句话生成草稿</summary>
         <label class="admin-field">描述技能要做什么 <textarea v-model="requirement" rows="3" maxlength="6000" placeholder="例如：按月份查询医生绩效，按科室汇总，并说明数据口径" /></label>
@@ -212,6 +210,7 @@ onBeforeUnmount(() => generation?.abort());
       <label class="admin-field">技能名称 <input v-model="form.name" required maxlength="128" /></label>
       <label class="admin-field">简短说明 <textarea v-model="form.description" maxlength="4000" rows="2" /></label>
       <label class="admin-field">执行步骤 <textarea v-model="form.content" maxlength="20000" rows="5" /></label>
+      <template v-if="!builtIn">
       <label class="admin-field">脚本附件（可选，PY、SH、JS 或 ZIP，最大 5 MB）
         <input type="file" accept=".py,.sh,.js,.zip" :disabled="busy" @change="selectedFile = ($event.target as HTMLInputElement).files?.[0] ?? null; removeAttachment = false" />
       </label>
@@ -239,13 +238,15 @@ onBeforeUnmount(() => generation?.abort());
           <button v-else type="button" @click="entry.parameters = []">配置位置参数</button>
         </details>
       </details>
+      </template>
       <details class="skill-options">
         <summary>补充适用场景和示例（可选，每行一项）</summary>
         <p><label>适用场景 <textarea v-model="useText" rows="3" /></label></p>
         <p><label>不适用场景 <textarea v-model="avoidText" rows="3" /></label></p>
         <p><label>问题示例 <textarea v-model="examplesText" rows="3" /></label></p>
       </details>
-      <details class="skill-options">
+      <p v-if="builtIn" class="muted">固定接口　{{ form.endpointCodes.map(item => metadata[item]?.name || item).join('、') }}</p>
+      <details v-else class="skill-options">
         <summary>手动选择关联接口（已选 {{ form.endpointCodes.length }} 个）</summary>
         <input v-model="filter" type="search" aria-label="搜索关联接口" placeholder="按名称、用途、编码或服务搜索" />
         <p v-for="api in selectableApis" :key="api.endpointCode">
@@ -271,7 +272,7 @@ onBeforeUnmount(() => generation?.abort());
         <li v-for="entry in publication.draft.scriptEntries" :key="entry.path">{{ entry.path }} · {{ entry.parameters === null ? '参数待补充' : `${entry.parameters.length} 个参数` }}</li>
       </ul>
       <template v-if="publication.previous">
-        <p>当前角色　{{ publication.previous.roles.join('、') || '无' }}</p>
+        <p v-if="!builtIn">当前角色　{{ publication.previous.roles.join('、') || '无' }}</p>
         <p v-if="publication.previous.endpoints.some(code => !publication?.draft.endpointCodes.includes(code))">将移除　{{ publication.previous.endpoints.filter(code => !publication?.draft.endpointCodes.includes(code)).join('、') }}</p>
         <details v-for="field in changedTextFields" :key="field"><summary>{{ fields[field] }}变更</summary><p>发布前</p><pre>{{ publication.previous.publishedText?.[field] }}</pre><p>发布后</p><pre>{{ publication.draft[field] }}</pre></details>
       </template>

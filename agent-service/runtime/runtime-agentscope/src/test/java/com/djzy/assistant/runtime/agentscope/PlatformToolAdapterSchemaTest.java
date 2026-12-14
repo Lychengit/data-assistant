@@ -3,141 +3,128 @@ package com.djzy.assistant.runtime.agentscope;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
+import com.djzy.assistant.spi.tool.EndpointToolPolicy;
 import com.djzy.assistant.spi.tool.SideEffect;
 import com.djzy.assistant.spi.tool.ToolCategory;
+import com.djzy.assistant.spi.tool.ToolInvocationRequest;
+import com.djzy.assistant.spi.tool.ToolInvocationResult;
+import com.djzy.assistant.spi.tool.ToolInvoker;
 import com.djzy.assistant.spi.tool.ToolSpec;
-import java.util.LinkedHashMap;
+import io.agentscope.core.agent.RuntimeContext;
+import io.agentscope.core.message.ToolUseBlock;
+import io.agentscope.core.permission.PermissionBehavior;
+import io.agentscope.core.permission.PermissionContextState;
+import io.agentscope.core.tool.ToolCallParam;
+import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import reactor.core.publisher.Mono;
 
-/**
- * 模型面的入参 schema（§18.4.4 / §18.5.3）：**宿主代理会填的字段，不能要求模型填**。
- *
- * <p>守的是一个实测出来的死结（2026-09-27）：技能文档让模型「只给 sandbox_path、不要抄 base64」，
- * 而模型面的 schema 照注册契约把 {@code content_base64} 标成必填，于是框架在**平台管线之前**
- * 就把这次调用打回（{@code 未找到所需属性"content_base64"}）——写操作一次都没发出去，
- * 用户看到的是「点了确认还是失败」，还要再确认第二次（模型重试）。
- */
+/** 验证统一接口调用的工具契约和沙箱产物读取边界。 */
 class PlatformToolAdapterSchemaTest {
 
-    /** 接口服务的真实契约：content_base64 必填（宿主代理一定会填上）。 */
-    private static Map<String, Object> uploadSchema() {
-        Map<String, Object> file = new LinkedHashMap<>();
-        file.put("type", "string");
-        Map<String, Object> content = new LinkedHashMap<>();
-        content.put("type", "string");
-        content.put("description", "文件内容的 base64。单文件上限 20MB");
-        Map<String, Object> sandboxPath = new LinkedHashMap<>();
-        sandboxPath.put("type", "string");
-        sandboxPath.put("description", "可选。沙箱内产物路径");
-        Map<String, Object> properties = new LinkedHashMap<>();
-        properties.put("file_name", file);
-        properties.put("content_base64", content);
-        properties.put("sandbox_path", sandboxPath);
-        Map<String, Object> schema = new LinkedHashMap<>();
-        schema.put("type", "object");
-        schema.put("required", List.of("file_name", "content_base64"));
-        schema.put("properties", properties);
-        schema.put("additionalProperties", false);
-        return schema;
+    private static final String UPLOAD = "doctor.export.upload";
+    private static final String PATH = "/workspace/out/report.xlsx";
+
+    private static ToolSpec callTool() {
+        var tags = new HashSet<>(EndpointToolPolicy.tags(UPLOAD, true, true, true));
+        tags.addAll(EndpointToolPolicy.tags("write.one", true, true, false));
+        tags.addAll(EndpointToolPolicy.tags("read.one", false, false, false));
+        var schema = Map.<String, Object>of(
+                "type", "object",
+                "properties", Map.of(
+                        "endpointCode", Map.of("type", "string", "enum", List.of(UPLOAD, "write.one", "read.one")),
+                        "args", Map.of("type", "object", "additionalProperties", true)),
+                "required", List.of("endpointCode", "args"), "additionalProperties", false);
+        return new ToolSpec(EndpointToolPolicy.TOOL_NAME, "调用", schema, SideEffect.WRITE, ToolCategory.IFACE, tags);
     }
 
-    @Test
-    void 有_sandbox_path_时_不再要求模型填_content_base64() {
-        Map<String, Object> relaxed = PlatformToolAdapter.modelFacingSchema(uploadSchema());
-
-        @SuppressWarnings("unchecked")
-        List<String> required = (List<String>) relaxed.get("required");
-        assertEquals(List.of("file_name"), required, "宿主代理会填的字段不该留在 required 里");
-        @SuppressWarnings("unchecked")
-        Map<String, Object> properties = (Map<String, Object>) relaxed.get("properties");
-        assertTrue(properties.containsKey("content_base64"), "属性要留着：删掉它 + additionalProperties=false 会让模型一填就非法");
-        assertEquals(false, relaxed.get("additionalProperties"), "其余约束原样保留");
-    }
-
-    @Test
-    void 两个字段的说明都改成模型照着做就能通过的说法() {
-        Map<String, Object> relaxed = PlatformToolAdapter.modelFacingSchema(uploadSchema());
-        @SuppressWarnings("unchecked")
-        Map<String, Object> properties = (Map<String, Object>) relaxed.get("properties");
-
-        String base64Hint = String.valueOf(((Map<?, ?>) properties.get("content_base64")).get("description"));
-        assertTrue(base64Hint.contains("不用填"), "要明说不用填，实际：" + base64Hint);
-        String pathHint = String.valueOf(((Map<?, ?>) properties.get("sandbox_path")).get("description"));
-        assertTrue(pathHint.contains("推荐只给这个"), "要把推荐做法写进 schema，实际：" + pathHint);
-        assertEquals("string", ((Map<?, ?>) properties.get("file_name")).get("type"), "别的属性不许被动");
-    }
-
-    @Test
-    void 没有_sandbox_path_的接口原样不动() {
-        Map<String, Object> schema = new LinkedHashMap<>();
-        Map<String, Object> month = new LinkedHashMap<>();
-        month.put("type", "string");
-        Map<String, Object> properties = new LinkedHashMap<>();
-        properties.put("month", month);
-        schema.put("type", "object");
-        schema.put("required", List.of("month"));
-        schema.put("properties", properties);
-
-        assertEquals(schema, PlatformToolAdapter.modelFacingSchema(schema), "不该顺手改掉别的接口的契约");
-    }
-
-    @Test
-    void 工具注册给框架的就是放宽后的这一份() {
-        ToolSpec spec = new ToolSpec(
-                "iface_doctor_export_upload",
-                "上传",
-                uploadSchema(),
-                SideEffect.WRITE,
-                ToolCategory.IFACE,
-                Set.of("api"));
-
-        PlatformToolAdapter adapter = new PlatformToolAdapter(spec);
-
-        @SuppressWarnings("unchecked")
-        List<String> required = (List<String>) adapter.getParameters().get("required");
-        assertFalse(required.contains("content_base64"), "校验用的是这一份 schema，放宽必须落在它身上");
-        assertTrue(required.contains("file_name"), "别的必填项不能被顺手删掉");
-    }
-
-    @Test
-    void 用户确认后的沙箱文件按既有方式交给上传接口() {
-        var spec = new ToolSpec("iface_doctor_export_upload", "上传", uploadSchema(), SideEffect.WRITE, ToolCategory.IFACE, Set.of("api"));
-        var adapter = new PlatformToolAdapter(spec);
-        var seen = new java.util.concurrent.atomic.AtomicReference<com.djzy.assistant.spi.tool.ToolInvocationRequest>();
-        com.djzy.assistant.spi.tool.ToolInvoker invoker = request -> {
+    private static ToolInvocationRequest invoke(
+            ToolSpec spec, Map<String, Object> input, SandboxArtifactReader reader) {
+        var seen = new AtomicReference<ToolInvocationRequest>();
+        ToolInvoker invoker = request -> {
             seen.set(request);
-            return reactor.core.publisher.Mono.just(com.djzy.assistant.spi.tool.ToolInvocationResult.ok("ok", Map.of()));
+            return Mono.just(ToolInvocationResult.ok("ok", Map.of()));
         };
-        var context = io.agentscope.core.agent.RuntimeContext.builder().userId("u").sessionId("s")
+        var context = RuntimeContext.builder().userId("u").sessionId("s")
                 .put(CallAttributes.TOOL_INVOKER, invoker)
                 .put(CallAttributes.CONFIRM_ID, "confirm-1")
-                .put(CallAttributes.SANDBOX_ARTIFACT_READER,
-                        (SandboxArtifactReader) path -> java.util.Optional.of("abc".getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+                .put(CallAttributes.SANDBOX_ARTIFACT_READER, reader)
                 .build();
-        var input = Map.<String, Object>of("sandbox_path", "/workspace/out/report.xlsx");
-        var call = new io.agentscope.core.message.ToolUseBlock("call", spec.name(), input);
-        adapter.callAsync(io.agentscope.core.tool.ToolCallParam.builder().toolUseBlock(call).input(input).runtimeContext(context).build()).block();
-        assertEquals("confirm-1", seen.get().confirmId());
-        assertEquals("YWJj", seen.get().arguments().get("content_base64"));
-        assertEquals("report.xlsx", seen.get().arguments().get("file_name"));
-        assertFalse(seen.get().arguments().containsKey("sandbox_path"));
+        var call = new ToolUseBlock("call", spec.name(), input);
+        new PlatformToolAdapter(spec).callAsync(ToolCallParam.builder()
+                .toolUseBlock(call).input(input).runtimeContext(context).build()).block();
+        return seen.get();
+    }
+
+    @Test
+    void 统一调用工具保留目录提供的契约() {
+        var spec = callTool();
+        assertEquals(spec.inputSchema(), new PlatformToolAdapter(spec).getParameters());
+    }
+
+    @Test
+    void 普通写工具的同名字段保持原始定义和值并仍需确认() {
+        var schema = Map.<String, Object>of("type", "object", "properties", Map.of(
+                "sandbox_path", Map.of("type", "string", "description", "业务路径"),
+                "content_base64", Map.of("type", "string")), "required", List.of("content_base64"));
+        var spec = new ToolSpec("publish", "发布", schema, SideEffect.WRITE, ToolCategory.PLATFORM, Set.of());
+        var adapter = new PlatformToolAdapter(spec);
+        var input = Map.<String, Object>of("sandbox_path", PATH, "content_base64", "AQ==");
+        assertEquals(schema, adapter.getParameters());
+        assertEquals(PermissionBehavior.ASK,
+                adapter.checkPermissions(input, PermissionContextState.builder().build()).block().getBehavior());
+        assertEquals(input, invoke(spec, input, path -> fail("普通工具不应读取文件")).arguments());
+    }
+
+    @Test
+    void 普通接口不能通过同名参数申请读取沙箱文件() {
+        for (String code : List.of("read.one", "write.one")) {
+            var input = Map.<String, Object>of("endpointCode", code,
+                    "args", Map.of("sandbox_path", PATH, "sandboxUpload", true));
+            assertEquals(input, invoke(callTool(), input, path -> fail("该接口没有沙箱上传声明")).arguments());
+        }
+    }
+
+    @Test
+    void 读取沙箱文件必须有明确的写入和上传声明() {
+        assertFalse(EndpointToolPolicy.allowsSandboxUpload(EndpointToolPolicy.tags(UPLOAD, false, false, true), UPLOAD));
+        assertFalse(EndpointToolPolicy.allowsSandboxUpload(EndpointToolPolicy.tags(UPLOAD, true, true, false), UPLOAD));
+        assertTrue(EndpointToolPolicy.allowsSandboxUpload(callTool().tags(), UPLOAD));
+    }
+
+    @Test
+    void 用户确认后只转换上传接口的嵌套参数() {
+        var input = Map.<String, Object>of("endpointCode", UPLOAD, "args", Map.of("sandbox_path", PATH));
+        var request = invoke(callTool(), input, path -> {
+            assertEquals(PATH, path);
+            return Optional.of("abc".getBytes(StandardCharsets.UTF_8));
+        });
+        assertEquals("confirm-1", request.confirmId());
+        assertEquals(true, request.attributes().get(EndpointToolPolicy.WRITE_CONTEXT));
+        assertEquals(UPLOAD, request.arguments().get("endpointCode"));
+        assertEquals(Map.of("content_base64", "YWJj", "file_name", "report.xlsx"), request.arguments().get("args"));
+        assertEquals(Map.of("sandbox_path", PATH), input.get("args"));
     }
 
     @Test
     void 统一工具按可信编码动态判断确认_未知编码拒绝() {
-        var spec = new ToolSpec("call_interface", "调用", Map.of("type", "object"), SideEffect.WRITE, ToolCategory.IFACE,
-                Set.of("endpoint-read:read.one", "endpoint-write:write.one"));
-        var adapter = new PlatformToolAdapter(spec);
-        var context = io.agentscope.core.permission.PermissionContextState.builder().build();
-        assertEquals(io.agentscope.core.permission.PermissionBehavior.PASSTHROUGH,
+        var adapter = new PlatformToolAdapter(callTool());
+        var context = PermissionContextState.builder().build();
+        assertEquals(PermissionBehavior.PASSTHROUGH,
                 adapter.checkPermissions(Map.of("endpointCode", "read.one", "write", true), context).block().getBehavior());
-        assertEquals(io.agentscope.core.permission.PermissionBehavior.ASK,
+        assertEquals(PermissionBehavior.ASK,
                 adapter.checkPermissions(Map.of("endpointCode", "write.one", "readOnly", true), context).block().getBehavior());
-        assertEquals(io.agentscope.core.permission.PermissionBehavior.DENY,
+        assertEquals(PermissionBehavior.ASK,
+                adapter.checkPermissions(Map.of("endpointCode", UPLOAD), context).block().getBehavior());
+        assertEquals(PermissionBehavior.DENY,
                 adapter.checkPermissions(Map.of("endpointCode", "unknown"), context).block().getBehavior());
     }
 }

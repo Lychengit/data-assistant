@@ -5,8 +5,8 @@ package com.djzy.assistant.agentweb.session.bus;
  *
  * <p>这条规则单独收在这里，是因为有两个地方要用它，而且必须用同一套：
  * <ul>
- *   <li>写的人（{@code logAppend}）按它发号；</li>
- *   <li>读的人（{@code logRead}）按它判断「这条是不是比我的游标新」。</li>
+ *   <li>写入（{@code append}）按它发号；</li>
+ *   <li>读取（{@code readSince}）按它判断条目是否在游标之后。</li>
  * </ul>
  *
  * <p>{@code %020d} 的宽度不是随意的：它要比「long 的最大值」（19 位）还宽，

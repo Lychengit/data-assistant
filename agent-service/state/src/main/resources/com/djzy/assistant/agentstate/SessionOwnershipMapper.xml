@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.agentstate.SessionOwnership">
+    <insert id="register">
+        INSERT INTO agent_session_owner(session_id, user_id)
+        SELECT #{sessionId}, id FROM sys_user WHERE username = #{username} AND status = 'active'
+    </insert>
+    <sql id="visible">
+        FROM agent_session_owner o JOIN sys_user u ON u.id = o.user_id
+        WHERE u.username = #{username} AND u.status = 'active' AND NOT o.import_pending
+    </sql>
+    <select id="owns" resultType="boolean">
+        SELECT EXISTS (SELECT 1 <include refid="visible"/> AND o.session_id = #{sessionId})
+    </select>
+    <select id="sessions" resultType="string">
+        SELECT o.session_id <include refid="visible"/>
+    </select>
+    <select id="pending" resultType="com.djzy.assistant.agentstate.SessionOwnership$Pending">
+        SELECT u.username, o.session_id FROM agent_session_owner o JOIN sys_user u ON u.id = o.user_id
+        WHERE o.import_pending ORDER BY o.session_id LIMIT 100
+    </select>
+    <update id="imported">
+        UPDATE agent_session_owner SET import_pending = FALSE WHERE session_id = #{sessionId}
+    </update>
+</mapper>

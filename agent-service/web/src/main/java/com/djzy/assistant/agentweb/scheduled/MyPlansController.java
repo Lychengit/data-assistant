@@ -37,33 +37,33 @@ public final class MyPlansController {
     }
 
     @GetMapping
-    public ScheduledTaskEndpoints.Plans list(@CurrentUser String owner) {
-        require(owner, "list", false);
-        return ScheduledTaskEndpoints.Plans.from(tasks.list(owner));
+    public ScheduledTaskEndpoints.Plans list(@CurrentUser String login) {
+        long ownerId = require(login, "list", false);
+        return ScheduledTaskEndpoints.Plans.from(tasks.list(ownerId));
     }
 
     @GetMapping("/{id}/history")
-    public List<Map<String, Object>> history(@CurrentUser String owner, @PathVariable UUID id) {
-        require(owner, "list", false);
-        return mapper.planHistory(owner, id.toString());
+    public List<Map<String, Object>> history(@CurrentUser String login, @PathVariable UUID id) {
+        long ownerId = require(login, "history", false);
+        return mapper.planHistory(ownerId, id.toString());
     }
 
     @PutMapping
-    public ScheduledTaskEndpoints.PlanResult update(@CurrentUser String owner, @Valid @RequestBody ScheduledTaskEndpoints.UpdateArgs input) {
-        require(owner, "update", true);
-        return ScheduledTaskEndpoints.PlanResult.of("已更新", tasks.modify(owner, input.id(), input));
+    public ScheduledTaskEndpoints.PlanResult update(@CurrentUser String login, @Valid @RequestBody ScheduledTaskEndpoints.UpdateArgs input) {
+        long ownerId = require(login, "update", true);
+        return ScheduledTaskEndpoints.PlanResult.of("已更新", tasks.modify(ownerId, input.id(), input));
     }
 
     @PostMapping("/preview")
-    public ScheduledTaskEndpoints.PlanResult preview(@CurrentUser String owner, @Valid @RequestBody ScheduledTaskEndpoints.UpdateArgs input) {
-        require(owner, "update", true);
-        return ScheduledTaskEndpoints.PlanResult.of("预览", tasks.preview(owner, input.id(), input));
+    public ScheduledTaskEndpoints.PlanResult preview(@CurrentUser String login, @Valid @RequestBody ScheduledTaskEndpoints.UpdateArgs input) {
+        long ownerId = require(login, "update", true);
+        return ScheduledTaskEndpoints.PlanResult.of("预览", tasks.preview(ownerId, input.id(), input));
     }
 
     @DeleteMapping("/{id}")
-    public ResponseEntity<Void> delete(@CurrentUser String owner, @PathVariable UUID id) {
-        require(owner, "delete", true);
-        tasks.delete(owner, id.toString());
+    public ResponseEntity<Void> delete(@CurrentUser String login, @PathVariable UUID id) {
+        long ownerId = require(login, "delete", true);
+        tasks.delete(ownerId, id.toString());
         return ResponseEntity.noContent().build();
     }
 
@@ -72,15 +72,17 @@ public final class MyPlansController {
         return ResponseEntity.badRequest().body(Map.of("error", failure.getMessage(), "code", "SCHEDULED_INVALID_INPUT"));
     }
 
-    private void require(String owner, String operation, boolean write) {
+    private long require(String login, String operation, boolean write) {
+        long ownerId = tasks.ownerId(login, null);
         String code = "scheduled-task." + operation;
         var api = apis.findByCode(code).orElseThrow(ApiException::forbidden);
         var route = routes.metadata(code).orElseThrow(ApiException::forbidden);
         // 网页只执行明确免二次确认的操作。网关仍独立复核来自聊天的调用。
-        if (!tasks.active(owner) || !api.enabled() || !ScheduledTaskCapability.SERVICE.equals(api.service())
+        if (!tasks.active(ownerId) || !api.enabled() || !ScheduledTaskCapability.SERVICE.equals(api.service())
                 || (write && (!route.write() || route.confirmation() != ConfirmationPolicy.NONE))
-                || !authorization.decideApiCall(owner, api.id(), ScheduledTaskCapability.SKILL_CODE).allowed()) {
+                || !authorization.decideApiCall(login, api.id(), ScheduledTaskCapability.SKILL_CODE).allowed()) {
             throw ApiException.forbidden();
         }
+        return ownerId;
     }
 }

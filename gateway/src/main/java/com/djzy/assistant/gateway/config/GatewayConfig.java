@@ -79,7 +79,7 @@ public class GatewayConfig {
             ObjectProvider<ScheduledGatewayMapper> scheduledMapper,
             @Value("${gateway.scheduled-caller-key:agent-service}") String scheduledCallerKey) {
         return new ScheduledGatewayIdentity(new JwtUserContextResolver(tokenVerifier, userStatusPort),
-                userStatusPort, scheduledMapper, scheduledCallerKey);
+                scheduledMapper, scheduledCallerKey);
     }
 
     /**

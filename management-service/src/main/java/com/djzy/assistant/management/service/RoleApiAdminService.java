@@ -1,6 +1,6 @@
 package com.djzy.assistant.management.service;
 
-import com.djzy.assistant.common.api.ScheduledTaskCapability;
+import com.djzy.assistant.common.api.SystemFeature;
 import com.djzy.assistant.common.config.ConfigAuditEntry;
 import com.djzy.assistant.common.config.ConfigAuditWriter;
 import com.djzy.assistant.management.repo.RoleApiAdminRepository;
@@ -52,8 +52,9 @@ public class RoleApiAdminService {
     public RoleApiGrantView grant(String roleCode, String endpointCode, String who, String requestId) {
         String role = requireText(roleCode, "角色编码");
         String code = requireText(endpointCode, "接口编码");
-        if (ScheduledTaskCapability.isManagementEndpoint(code)) {
-            throw new IllegalArgumentException("请在角色的技能授权中授予「聊天定时任务」");
+        var feature = SystemFeature.forEndpoint(code);
+        if (feature != null) {
+            throw new IllegalArgumentException("请在角色的功能权限中授予「" + feature.title() + "」");
         }
         RoleApiGrantView before = repository.find(role, code).orElse(null);
         repository.grant(role, code);

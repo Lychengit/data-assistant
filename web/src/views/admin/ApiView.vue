@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
-import { listApis, listRoles, listRoleApi, listRoleSkill, listSkills, setApiEnabled, skillDetail, type ApiRegistration } from "@/api/admin";
+import { listApis, listRoles, listRoleApi, listRoleFeatures, listRoleSkill, listSkills, setApiEnabled, skillDetail, type ApiRegistration } from "@/api/admin";
 import { ApiError } from "@/api/http";
 import { endpointMetadata, type EndpointMetadata } from "@/api/workbench";
 import AdminDialog from "./AdminDialog.vue";
@@ -59,9 +59,14 @@ async function openDetails(api: ApiRegistration): Promise<void> {
     const bindings = await Promise.all(skills.map(skill => skillDetail(skill.skillCode)));
     const linked = skills.filter((_, i) => bindings[i].boundEndpointCodes.includes(api.endpointCode));
     const grants = await Promise.all(roles.map(async role => {
+      if (api.requiredSkillCode) {
+        const grants = await listRoleFeatures(role.roleCode);
+        const feature = grants.find(item => item.skillCode === api.requiredSkillCode && item.enabled);
+        return { ...role, direct: false, via: feature ? [`功能权限 · ${feature.name}`] : [] };
+      }
       const [direct, skill] = await Promise.all([listRoleApi(role.roleCode), listRoleSkill(role.roleCode)]);
       return { ...role, direct: direct.some(grant => grant.endpointCode === api.endpointCode),
-        via: linked.filter(item => item.status === "active" && (!api.requiredSkillCode || item.skillCode === api.requiredSkillCode)
+        via: linked.filter(item => item.status === "active" && !item.featureCode
           && skill.some(grant => grant.skillCode === item.skillCode && grant.canView)).map(item => item.name) };
     }));
     if (!current()) return;
@@ -101,7 +106,7 @@ onMounted(load);
         <p>服务 {{ detail.service }} · 编码 {{ detail.endpointCode }} · {{ detail.enabled ? '配置已启用' : '配置已停用' }}</p>
         <p v-if="metadata[detail.endpointCode]">{{ metadata[detail.endpointCode].write ? '写入' : '读取' }} · {{ metadata[detail.endpointCode].write && metadata[detail.endpointCode].confirmation === 'DEFAULT' ? '需要二次确认' : '无需二次确认' }} · 代码目录可读</p>
         <p v-else>代码目录中暂未取得该接口，执行可用性待核对。</p>
-        <p v-if="detail.requiredSkillCode">仅通过专属技能 {{ detail.requiredSkillCode }} 调用。</p>
+        <p v-if="detail.requiredSkillCode">此接口仅供系统内置技能使用。可在「角色授权 → 功能权限」中调整使用范围。</p>
         <details v-if="metadata[detail.endpointCode]?.paramSchema"><summary>请求参数契约</summary><pre>{{ JSON.stringify(metadata[detail.endpointCode].paramSchema, null, 2) }}</pre></details>
         <details v-if="metadata[detail.endpointCode]?.resultSchema"><summary>成功响应契约</summary><pre>{{ JSON.stringify(metadata[detail.endpointCode].resultSchema, null, 2) }}</pre></details>
         <details v-if="metadata[detail.endpointCode]?.metadataVersion"><summary>契约版本</summary><pre>{{ metadata[detail.endpointCode].metadataVersion }}</pre></details>
@@ -130,7 +135,7 @@ onMounted(load);
         <thead><tr><th>接口编码</th><th>业务服务</th><th>状态</th><th>操作</th></tr></thead>
         <tbody>
           <tr v-for="api in visibleApis" :key="api.endpointCode">
-            <td><span class="admin-cell-main">{{ metadata[api.endpointCode]?.name || api.endpointCode }}</span><span v-if="metadata[api.endpointCode]?.name" class="admin-cell-sub mono">{{ api.endpointCode }}</span><span v-if="api.requiredSkillCode" class="admin-cell-sub">专属技能 · {{ api.requiredSkillCode }}</span></td>
+            <td><span class="admin-cell-main">{{ metadata[api.endpointCode]?.name || api.endpointCode }}</span><span v-if="metadata[api.endpointCode]?.name" class="admin-cell-sub mono">{{ api.endpointCode }}</span><span v-if="api.requiredSkillCode" class="admin-cell-sub">系统功能专用</span></td>
             <td>{{ api.service }}</td>
             <td><span class="tag" :class="api.enabled ? 'ok' : 'danger'">{{ api.enabled ? "启用" : "停用" }}</span></td>
             <td><button type="button" :disabled="!!busy || impactLoading" @click="openDetails(api)">查看详情</button></td>

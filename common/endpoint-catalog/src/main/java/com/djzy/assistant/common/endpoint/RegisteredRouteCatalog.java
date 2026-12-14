@@ -51,7 +51,7 @@ public class RegisteredRouteCatalog implements ApplicationRunner {
 
     private final RequestMappingHandlerMapping handlerMapping;
     private final SqlMapper sqlMapper;
-    private final String apiPrefix;
+    private final List<String> apiPrefixes;
     private final String serviceName;
     private final List<String> otherApiPrefixes;
 
@@ -70,9 +70,15 @@ public class RegisteredRouteCatalog implements ApplicationRunner {
     /** A mixed-purpose service may also serve user-facing controllers with their own authentication. */
     public RegisteredRouteCatalog(RequestMappingHandlerMapping handlerMapping, DataSource dataSource,
             String apiPrefix, String serviceName, List<String> otherApiPrefixes) {
+        this(handlerMapping, dataSource, List.of(apiPrefix), serviceName, otherApiPrefixes);
+    }
+
+    /** 一个服务可以同时提供多组内置接口，验签过滤器和路由检查共用同一前缀清单。 */
+    public RegisteredRouteCatalog(RequestMappingHandlerMapping handlerMapping, DataSource dataSource,
+            List<String> apiPrefixes, String serviceName, List<String> otherApiPrefixes) {
         this.handlerMapping = handlerMapping;
         this.sqlMapper = new SqlMapper(dataSource, RegisteredRouteCatalog.class);
-        this.apiPrefix = apiPrefix;
+        this.apiPrefixes = List.copyOf(apiPrefixes);
         this.serviceName = serviceName;
         this.otherApiPrefixes = List.copyOf(otherApiPrefixes);
     }
@@ -284,15 +290,14 @@ public class RegisteredRouteCatalog implements ApplicationRunner {
     }
 
     private void verifyProtected(java.util.Collection<RegisteredRoute> declared) {
-        String prefix = apiPrefix;
         List<String> uncovered = new ArrayList<>();
         for (RegisteredRoute route : declared) {
-            if (!route.httpPath().startsWith(prefix + "/")) {
+            if (apiPrefixes.stream().noneMatch(prefix -> route.httpPath().startsWith(prefix + "/"))) {
                 uncovered.add(route.key());
             }
         }
         if (!uncovered.isEmpty()) {
-            throw new IllegalStateException("以下接口不在验签保护前缀 " + prefix
+            throw new IllegalStateException("以下接口不在验签保护前缀 " + apiPrefixes
                     + " 内，等于把端点敞开给任何能连上本服务的人：" + uncovered);
         }
     }

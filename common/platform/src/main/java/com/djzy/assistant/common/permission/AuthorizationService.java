@@ -1,5 +1,7 @@
 package com.djzy.assistant.common.permission;
 
+import com.djzy.assistant.common.api.SystemFeature;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -11,10 +13,10 @@ import java.util.Set;
  *
  * <pre>
  * rolesOf(user)            → 角色集（多角色并存）
- * viewableSkills(user)     → role_skill[其角色]
+ * viewableSkills(user)     → 角色普通技能 + 已获功能授权的系统内置技能
  * canTrigger(user, skill)  → 节点 B / E 的技能触发校验
  * runtimeApis(skill)       → skill_api(approved=true)
- * apiSet(user)             → Σ(各角色 role_skill → skill_api) ∪ role_api    ← 并集公式唯一实现
+ * apiSet(user)             → Σ(可用技能 → skill_api) ∪ role_api，专属管理接口还需匹配内置技能
  * decideApiCall(user, api) → 节点 E 单点判定（授权）
  * </pre>
  *
@@ -34,9 +36,27 @@ public final class AuthorizationService {
         return List.copyOf(repository.roleIdsOf(userId));
     }
 
+    public Set<SystemFeature> features(String userId) {
+        var features = EnumSet.noneOf(SystemFeature.class);
+        for (var code : repository.featureCodesOfUser(userId)) features.add(SystemFeature.valueOf(code));
+        return Set.copyOf(features);
+    }
+
+    public boolean hasFeature(String userId, SystemFeature feature) {
+        return features(userId).contains(feature);
+    }
+
+    /** 普通授权不能引入系统技能。历史残留或错误写入 role_skill 的记录同样无效。 */
+    private Set<String> grantedSkills(List<String> roles, Set<SystemFeature> features) {
+        Set<String> codes = new LinkedHashSet<>(repository.skillCodesOfRoles(roles));
+        codes.removeIf(code -> SystemFeature.forSkill(code) != null);
+        for (var feature : features) codes.add(feature.skillCode());
+        return Set.copyOf(codes);
+    }
+
     /** 节点 A：该用户可见（即可执行）的技能。 */
     public Set<String> viewableSkills(String userId) {
-        return Set.copyOf(repository.skillCodesOfRoles(repository.roleIdsOf(userId)));
+        return grantedSkills(repository.roleIdsOf(userId), features(userId));
     }
 
     /** 节点 B / E：技能触发校验。 */
@@ -63,12 +83,13 @@ public final class AuthorizationService {
         List<String> roles = repository.roleIdsOf(userId);
         Set<Long> apis = new LinkedHashSet<>(repository.directApiIdsOfRoles(roles));
         Map<String, Set<Long>> skillApis = new LinkedHashMap<>();
-        for (String skillCode : repository.skillCodesOfRoles(roles)) {
+        var features = features(userId);
+        for (String skillCode : grantedSkills(roles, features)) {
             Set<Long> ids = runtimeApis(skillCode);
             skillApis.put(skillCode, ids);
             apis.addAll(ids);
         }
-        return new InterfaceGrants(Set.copyOf(apis), Map.copyOf(skillApis));
+        return new InterfaceGrants(Set.copyOf(apis), Map.copyOf(skillApis), features);
     }
 
     /** 节点 E：网关单点判定（授权）。 */
@@ -95,5 +116,5 @@ public final class AuthorizationService {
         return skillCode != null && !skillCode.isBlank() && runtimeApis(skillCode).contains(apiId);
     }
 
-    public record InterfaceGrants(Set<Long> apiIds, Map<String, Set<Long>> skillApiIds) {}
+    public record InterfaceGrants(Set<Long> apiIds, Map<String, Set<Long>> skillApiIds, Set<SystemFeature> features) {}
 }

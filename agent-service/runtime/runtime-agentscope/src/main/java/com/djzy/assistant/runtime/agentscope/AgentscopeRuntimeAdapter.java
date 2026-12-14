@@ -24,6 +24,9 @@ import io.agentscope.core.message.ToolUseBlock;
 import io.agentscope.core.message.UserMessage;
 import io.agentscope.core.model.ModelHttpException;
 import io.agentscope.core.state.AgentStateStore;
+import io.agentscope.core.journal.ThreadJournalStore;
+import io.agentscope.core.journal.InMemoryThreadJournalStore;
+import io.agentscope.harness.agent.memory.compaction.CompactionConfig;
 import io.agentscope.core.tool.Toolkit;
 import io.agentscope.harness.agent.HarnessAgent;
 import io.agentscope.harness.agent.IsolationScope;
@@ -51,8 +54,8 @@ import reactor.core.publisher.Flux;
  *
  * <p>危险默认值提醒（ADR-33 ①）：{@code HarnessAgent} 默认文件系统是 {@code LocalFilesystemWithShell}
  * （{@code sh -c} 直接跑在应用服务器上），因此本适配器必须关闭命令能力，
- * 不得以默认配置对外提供脚本执行。要执行用户脚本时，唯一的正路是把它交给容器沙箱（H-05）：
- * {@code agent-service.sandbox.enabled=true} 打开后，命令的执行场所是容器，不是这台机器。
+ * 即使开启整轮沙箱，也不向模型开放通用 Shell 工具。技能脚本由 {@code agent-service.skill-script.enabled}
+ * 独立控制，授权通过后由 {@code run_skill_script} 在本次调用的临时容器中执行，禁止回退到宿主机。
  *
  * <h2>多副本下这个类怎么工作（T1-06）</h2>
  *
@@ -70,15 +73,11 @@ import reactor.core.publisher.Flux;
  * ② 工具对象不再持有发起者的回调（{@link PlatformToolAdapter} 从调用上下文取）；
  * ③ 系统提示词走中间件按轮注入（{@link PerCallSystemPrompt}），不烤进 agent。
  *
- * <p><b>工作区也能是多副本共享的</b>（H-04，默认关闭）：会话状态（聊了什么）落在状态库，工作区文件（技能与脚本）
- * 落在共享存储。两者是两块不同的东西——前者按 (userId, sessionId) 寻址、每轮一读一写；后者是 agent 的文件空间。
- * 开与不开由 {@code agent-service.workspace-store} 决定，见 {@link #workspaceStore}。
+ * <p>会话状态按用户和会话保存在状态库。启用共享工作区后，转存的大结果按用户隔离，
+ * 同一用户换节点或换聊天仍能凭路径分段读取。平台技能正文由 {@code skill_details} 通过网关按需获取。
  *
- * <p><b>执行面是可选的</b>（H-05，默认关闭）：开了沙箱之后，容器变成 agent 的主文件系统（命令在容器里跑），
- * 而需要跨实例共享的前缀继续走共享库（见 {@link SandboxSharedRoutes}）。
- * 两件事分开的理由：容器负责**隔离**，共享库负责**一致**，谁都不兼任对方。
- *
- * <p>技能附件由平台受控工具在沙箱中运行，模型不能使用通用 Shell 工具。
+ * <p>整轮沙箱由 {@code agent-service.sandbox.enabled} 控制，默认关闭。开启后，容器提供本轮的主文件系统，
+ * 需要跨实例共享的前缀继续走共享库（见 {@link SandboxSharedRoutes}）。
  */
 public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
 
@@ -86,13 +85,13 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
     private static final com.fasterxml.jackson.databind.ObjectMapper TOOL_KEY_MAPPER = new com.fasterxml.jackson.databind.ObjectMapper();
 
     public static final String RUNTIME_ID = "agentscope";
-    private static final String RUNTIME_VERSION = "2.0.3";
+    private static final String RUNTIME_VERSION = "2.1.0-beta2";
 
     /**
      * agent 名。**必须只在这里写一次**：框架用它当 agentId，而共享库的命名空间是
-     * {@code agents/<agentId>/users/<用户>/<段>}——名字写两处，两处不一致时技能就会"写进去读不出来"。
+     * {@code agents/<agentId>/users/<用户>/<段>}。各实例必须使用相同的名称才能找到已转存的大结果。
      */
-    private static final String AGENT_NAME = "doctor-data-assistant";
+    public static final String AGENT_NAME = "doctor-data-assistant";
 
     /**
      * 共享 agent 的缓存上限。
@@ -105,24 +104,19 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
 
     private final ModelProvider modelProvider;
     private final AgentStateStore stateStore;
+    private final ThreadJournalStore journalStore;
     private final Path workspace;
 
     /**
-     * 多实例共享的工作区存储（H-04）：{@code null} = 关闭，工作区文件只在这台实例的本地磁盘上。
+     * 共享工作区存储。{@code agent-service.workspace-store=jdbc} 时，由平台提供 PostgreSQL 工作区。
      *
-     * <p>它装的是「agent 的那块文件空间」——技能（SKILL.md 与配套脚本）、工作区里被写下的中间文件都在里面。
-     * 单实例时本地目录就够；多实例时本地目录会变成「甲机器写的技能，乙机器看不见」，所以这一项给了个
-     * 共用的落点（{@code agent-service.workspace-store=jdbc}，见 {@code PlatformWorkspaceStore}）。
-     *
-     * <p><b>未开启时行为与改造前完全一致</b>：连 {@code filesystem(...)} 都不调用，框架维持自己的默认。
+     * <p>没有共享存储时关闭大结果转存和读取，避免模型取得只在单台机器上有效的路径。
+     * 整轮沙箱开启时，还需要将大结果目录显式路由到共享存储。
      */
     private final BaseStore workspaceStore;
 
     /**
-     * 沙箱设置（H-05）：命令是在容器里跑，还是根本没有执行面。
-     *
-     * <p>默认 {@link SandboxSettings#disabled()}，也就是**这台实例不开沙箱**：没有容器、没有壳工具，
-     * 开着的时候容器当主文件系统、共享前缀走路由（见 {@link SandboxSharedRoutes}）；模型不能直接调用通用壳工具。
+     * 整轮工作区沙箱设置，默认 {@link SandboxSettings#disabled()}。关闭整轮沙箱不影响按次执行技能脚本。
      */
     private final SandboxSettings sandbox;
 
@@ -137,7 +131,7 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
 
     private final SharedAgentPool agents = new SharedAgentPool(MAX_CACHED_AGENTS);
 
-    /** 工作区不共享（默认）：工作区文件只落在这台实例的本地磁盘上。 */
+    /** 使用本地工作区，关闭整轮沙箱及大结果转存。 */
     public AgentscopeRuntimeAdapter(ModelProvider modelProvider, AgentStateStore stateStore, Path workspace) {
         this(modelProvider, stateStore, workspace, null, SandboxSettings.disabled());
     }
@@ -178,6 +172,16 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
             BaseStore workspaceStore,
             SandboxSettings sandbox,
             ConfirmRegistrar confirmRegistrar) {
+        // 仅供脱离 Spring 的内存测试使用，不让 SDK 在测试进程写本机 SQLite。
+        this(modelProvider, stateStore, workspace, workspaceStore, sandbox, confirmRegistrar,
+                new InMemoryThreadJournalStore());
+    }
+
+    /** 服务装配显式传入共享的原生日志库。连接失败直接抛错，不回落至本机。 */
+    public AgentscopeRuntimeAdapter(
+            ModelProvider modelProvider, AgentStateStore stateStore, Path workspace, BaseStore workspaceStore,
+            SandboxSettings sandbox, ConfirmRegistrar confirmRegistrar, ThreadJournalStore journalStore) {
+        this.journalStore = java.util.Objects.requireNonNull(journalStore);
         this.confirmRegistrar = confirmRegistrar == null ? ConfirmRegistrar.NONE : confirmRegistrar;
         this.modelProvider = modelProvider;
         this.stateStore = stateStore;
@@ -257,17 +261,19 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
                 .model(model)
                 .maxIters(request.maxIters())
                 .stateStore(stateStore)
+                .threadJournalStore(journalStore)
+                // 原始问答只写入共享日志，禁止框架在进程日志里再次打印用户文本。
+                .enableAgentTracingLog(false)
                 // 工作目录钉在平台 workspace-dir 下（只放运行痕迹，会话状态在 PG）：HarnessAgent 默认按 cwd 建 .agentscope/，
                 // 实测会把会话原文与「记忆账本」写进应用启动目录（仓库根），既是数据外泄也是仓库污染。
                 .workspace(workspace)
                 // 系统提示词按轮注入：它每轮都变（今天/本月 + 本轮接口清单），见 PerCallSystemPrompt。
                 .middleware(new PerCallSystemPrompt())
                 // 模型不直接调用通用壳工具。
-                // 记忆与压缩能力仍关闭；工具结果转存按共享工作区配置启用。
+                // 上下文由 SDK 压缩。关闭原生长期记忆写入及本机文件副本，用户偏好由平台管理。
                 .disableMemoryTools()
                 .disableMemoryHooks()
-                .disableCompaction()
-                // 会话正文的权威是框架自己的状态库，但不另存一份 transcript / session 文件（§19.6）。
+                .compaction(CompactionConfig.builder().flushBeforeCompact(false).build())
                 .disableTranscript()
                 .disableSessionPersistence()
                 .disableWorkspaceContext()
@@ -288,14 +294,8 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
         builder.disableShellTool();
         builder.disableDynamicSkills().disableDefaultWorkspaceSkills();
         if (sandbox.enabled()) {
-            // 沙箱模式（H-05）：**容器当主文件系统**——模型跑命令、写临时文件都在容器里，碰不到这台机器。
-            //
-            // 但「整块工作区都在容器里」不行：那样多副本就散了（甲机器容器里写的技能，乙机器看不见）。
-            // 所以把「必须跨实例看到同一份」的前缀一条条摘出来交给共享库（默认只有 skills/，见
-            // SandboxSettings#sharedPrefixes）。前缀必须**逐个枚举**且按目录边界写：写成单个斜杠一条都匹配不上
-            // （台账 L-15）。
-            //
-            // 隔离粒度同样是 USER：一个用户一个容器，一个用户一个共享命名空间。
+            // 整轮沙箱用容器作为主文件系统。跨实例使用的大结果等目录必须逐个配置共享路由，
+            // 按目录边界匹配，单个斜杠无法匹配任何目录（台账 L-15）。容器和共享空间都按用户隔离。
             builder.filesystem(sandbox.toFilesystemSpec());
             if (workspaceStore != null) {
                 for (Map.Entry<String, AbstractFilesystem> route : SandboxSharedRoutes.build(
@@ -305,38 +305,28 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
                     log.info("沙箱共享路径：{} 仍然读共享库（其余路径在容器里）", route.getKey());
                 }
             } else {
-                // 开了沙箱却没开共享库：能跑，但「甲机器容器里写的技能乙机器看不见」——这是配置问题，不是 bug。
+                // 整轮沙箱仍可运行，其他实例无法通过共享工作区读取本轮文件。
                 log.warn("沙箱已启用，但 agent-service.workspace-store 仍是 none：工作区只在容器里，"
                         + "多副本之间不共享");
             }
         } else if (workspaceStore != null) {
-            // 工作区搬到共享存储（H-04）：任意实例写、任意实例读，看到的是同一份文件。
-            //
-            // 隔离范围取 USER（框架默认值）：一个用户一个命名空间——这正是「我的技能你看不见、
-            // 你的技能看不见」要的粒度（H-06 的技能按人隔离就架在这个粒度上）。
-            // 取 SESSION 会把同一个用户的技能按会话复制很多份，取 GLOBAL 则会让所有用户串在一起。
-            //
+            // USER 让同一用户可在不同聊天中读取自己的转存结果。SESSION 会阻断跨会话读取，
+            // GLOBAL 会让不同用户共用存储空间。
             builder.filesystem(new RemoteFilesystemSpec(workspaceStore)
                     .isolationScope(IsolationScope.USER)
                     .addSharedPrefix(SharedResultReader.PREFIX));
         }
         HarnessAgent agent = builder.build();
         Toolkit toolkit = agent.getToolkit();
+        // 先清空 SDK 内建工具，再注册获准的条目。即便名称相同（如 thread_history），
+        // 也只能通过平台工具读取本人的可见对话，不能绕过授权读取未经筛选的原生日志。
+        for (String foreign : new ArrayList<>(toolkit.getToolNames())) {
+            toolkit.removeTool(foreign);
+        }
         Set<String> platformToolNames = new LinkedHashSet<>();
         for (ToolSpec spec : request.tools().all()) {
             toolkit.registerAgentTool(new PlatformToolAdapter(spec));
             platformToolNames.add(spec.name());
-        }
-        // 工具面白名单：HarnessAgent 会**无条件**塞进 web_search / web_fetch / wait_async_results
-        // 等内建工具（实测 builder 上没有任何开关能关掉它们）。这些工具绕开平台的 ToolInvoker，
-        // 于是也就绕开了 DENY 判定、确认闸口与审计（§18.11.3），对医生助手还是一条
-        // 「把提示词里的患者信息发到公网」的现成通道。
-        // 规则取最强的一条：**平台没注册的，一律移掉**——这样将来框架升级偷偷加工具也进不来。
-        for (String foreign : new ArrayList<>(toolkit.getToolNames())) {
-            if (!platformToolNames.contains(foreign)) {
-                toolkit.removeTool(foreign);
-                log.info("已移除运行时内建工具（不在平台工具清单内）：{}", foreign);
-            }
         }
         if (sharedResults) {
             toolkit.registerTool(new SharedResultReader(agent.getWorkspaceManager().getFilesystem()));
@@ -376,7 +366,6 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
         RuntimeContext context = contextBuilder.build();
         // 沙箱装配只处理已经启用每轮沙箱的场景，脚本工具另按需创建执行容器。
         sandboxLifecycle.prepareSandbox(context);
-        sandboxLifecycle.mountSandboxArtifactReader(agentscope.agent, context);
         Msg message = buildMessage(agentscope, turn);
         return agentscope.agent
                 .streamEvents(message, context)

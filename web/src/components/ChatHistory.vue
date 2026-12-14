@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useRouter } from "vue-router";
-import { Archive, ArchiveRestore, ArrowUpRight, ChartNoAxesCombined, ChevronDown, Clock3, LogOut, MessageSquare, Plus, Search, Settings2, X } from "lucide-vue-next";
+import { Archive, ArchiveRestore, ArrowUpRight, BookMarked, ChartNoAxesCombined, ChevronDown, Clock3, LogOut, MessageSquare, Plus, Search, Settings2, Sparkles, UserRoundCog, X } from "lucide-vue-next";
 import type { SessionSummary } from "@/api/agent";
 import { auth, isAdmin, logout } from "@/stores/auth";
 
@@ -12,6 +12,8 @@ const props = defineProps<{
   failed: boolean;
   archiving: string | null;
   navigationLocked: boolean;
+  memoryAvailable: boolean;
+  skillsAvailable: boolean;
   drawer?: boolean;
 }>();
 const emit = defineEmits<{
@@ -20,6 +22,7 @@ const emit = defineEmits<{
   archive: [item: SessionSummary];
   retry: [];
   close: [];
+  personal: [kind: "preference" | "skill" | "settings"];
 }>();
 const router = useRouter();
 const query = ref("");
@@ -95,12 +98,17 @@ async function signOut(): Promise<void> {
     </div>
 
     <div class="history-footer">
+      <div v-if="memoryAvailable || skillsAvailable" class="personal">
+        <button v-if="memoryAvailable" type="button" @click="emit('personal', 'preference')"><BookMarked :size="16" /> 我的记忆</button>
+        <button v-if="skillsAvailable" type="button" @click="emit('personal', 'skill')"><Sparkles :size="16" /> 我的技能</button>
+      </div>
       <RouterLink v-if="isAdmin" class="manage" to="/admin" @click="emit('close')">
         <Settings2 :size="16" /> 管理后台 <ArrowUpRight :size="14" />
       </RouterLink>
       <div class="account">
         <span class="avatar">{{ Array.from(account)[0]?.toLocaleUpperCase() }}</span>
         <span class="account-name" :title="account">{{ account }}</span>
+        <button type="button" class="icon-button" aria-label="个人设置" title="个人设置" @click="emit('personal', 'settings')"><UserRoundCog :size="17" /></button>
         <button type="button" class="icon-button" aria-label="退出登录" title="退出登录" @click="signOut"><LogOut :size="17" /></button>
       </div>
     </div>
@@ -144,8 +152,15 @@ summary::-webkit-details-marker { display: none; }
 .archive-list summary:hover, .manage:hover { background: #e9edea; }
 .archive-list[open] summary svg:last-child { transform: rotate(180deg); }
 .history-footer { padding: 10px 12px 11px; border-top: 1px solid var(--chat-line); }
+.personal { display: flex; gap: 4px; }
+.personal button { flex: 1; display: flex; align-items: center; gap: 6px; background: transparent; padding: 7px; border: 0; color: var(--chat-accent); font-size: 13px; }
+.personal button:hover { background: var(--chat-accent-soft); }
 .account { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 6px 4px 1px; }
 .avatar { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: #dfeae2; color: var(--chat-accent); font-size: 13px; font-weight: 650; }
 .account-name { flex: 1; font-size: 13px; font-weight: 560; }
 @media (hover: none) { .archive-action { opacity: 1; pointer-events: auto; } .session-date { display: none; } }
+@media (max-height: 480px) {
+  .history { overflow-y: auto; }
+  .history-list { min-height: 132px; }
+}
 </style>

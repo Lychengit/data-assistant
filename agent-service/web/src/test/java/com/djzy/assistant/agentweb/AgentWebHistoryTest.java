@@ -80,7 +80,7 @@ class AgentWebHistoryTest {
     private MockMvc mockMvc;
 
     @Autowired
-    private AgentStateStore agentStateStore;
+    private io.agentscope.core.journal.ThreadJournalStore journalStore;
 
     /** 建会话（走真实接口，顺带把会话档案落进状态库）。 */
     private String createSession() throws Exception {
@@ -93,10 +93,9 @@ class AgentWebHistoryTest {
 
     /** 摆一段对话进状态库：真实运行时（AgentScope）每轮结束也会写同样的东西。 */
     private void seedConversation(String sessionId, Msg... messages) {
-        agentStateStore.save(
+        new com.djzy.assistant.agentweb.session.SessionJournal(journalStore).initialize(
                 AgentWebTestSupport.ALICE,
                 sessionId,
-                SessionCatalog.AGENT_STATE_KEY,
                 AgentState.builder()
                         .sessionId(sessionId)
                         .userId(AgentWebTestSupport.ALICE)

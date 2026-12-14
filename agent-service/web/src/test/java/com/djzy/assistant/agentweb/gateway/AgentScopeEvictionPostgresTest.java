@@ -6,6 +6,7 @@ import static org.mockito.Mockito.*;
 
 import com.djzy.assistant.agentstate.PlatformWorkspaceStore;
 import com.djzy.assistant.runtime.agentscope.SandboxSettings;
+import com.djzy.assistant.runtime.agentscope.SharedResultReader;
 import io.agentscope.core.agent.Agent;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.message.Msg;
@@ -70,8 +71,32 @@ class AgentScopeEvictionPostgresTest {
         String path = match.group(1);
         try {
             assertEquals(original, filesystem.read(runtime, path, 0, 0).fileData().content());
-            String singleLine = new FilesystemTool(filesystem).readFile(runtime, path, 0, 1);
-            assertTrue(singleLine.length() >= 100001, "按行读取是否仍返回整条长行：" + singleLine.length());
+            String singleLine = new FilesystemTool(filesystem).readFile(runtime, path, 0, 1).getOutput().stream()
+                    .filter(io.agentscope.core.message.TextBlock.class::isInstance)
+                    .map(io.agentscope.core.message.TextBlock.class::cast)
+                    .map(io.agentscope.core.message.TextBlock::getText)
+                    .collect(java.util.stream.Collectors.joining("\n"));
+            // 2.1 原生 readFile 按 Unicode 字符分页。原文已由上面的直接读取逐字校验。
+            assertTrue(singleLine.startsWith(original.substring(0, FilesystemTool.DEFAULT_READ_CHARS)));
+            assertTrue(singleLine.contains("char_offset=" + FilesystemTool.DEFAULT_READ_CHARS));
+
+            // 模型实际使用平台读取工具。首次省略行范围，续读必须覆盖同一范围，包含末尾换行。
+            var reader = new SharedResultReader(filesystem);
+            var restored = new StringBuilder();
+            Integer cursor = null;
+            do {
+                String page = reader.readFile(runtime, path, null, null, cursor, null);
+                int headerEnd = page.indexOf('\n');
+                assertTrue(headerEnd > 0, "缺少续读位置");
+                String header = page.substring(0, headerEnd);
+                String position = header.substring(header.indexOf("next_char_offset=") + "next_char_offset=".length());
+                restored.append(page.substring(headerEnd + 1));
+                if ("null".equals(position)) break;
+                int next = Integer.parseInt(position);
+                assertTrue(next > (cursor == null ? 0 : cursor) && next <= original.length());
+                cursor = next;
+            } while (true);
+            assertEquals(original, restored.toString());
         } finally {
             filesystem.delete(runtime, path);
         }
@@ -108,9 +133,18 @@ class AgentScopeEvictionPostgresTest {
             assertEquals(original, filesystem.read(alice, path, 0, 0).fileData().content());
             assertEquals(original, filesystem.read(sameUserOtherSession, path, 0, 0).fileData().content());
             assertFalse(filesystem.read(bob, path, 0, 0).isSuccess());
-            String firstLine = new FilesystemTool(filesystem).readFile(alice, path, 0, 1);
+            String firstLine = new FilesystemTool(filesystem).readFile(alice, path, 0, 1).getOutput().stream()
+                    .filter(io.agentscope.core.message.TextBlock.class::isInstance)
+                    .map(io.agentscope.core.message.TextBlock.class::cast)
+                    .map(io.agentscope.core.message.TextBlock::getText)
+                    .collect(java.util.stream.Collectors.joining("\n"));
             assertTrue(firstLine.contains("第一行"));
             assertFalse(firstLine.contains("末尾标记"));
+            // 显式多行范围的下一页从换行之后继续，同一位置不能跨账号读取。
+            var reader = new SharedResultReader(filesystem);
+            assertTrue(reader.readFile(alice, path, 0, 2, null, 4).endsWith("next_char_offset=4\n第一行\n"));
+            assertTrue(reader.readFile(sameUserOtherSession, path, 0, 2, 4, 3).endsWith("next_char_offset=7\n长文本"));
+            assertTrue(reader.readFile(bob, path, 0, 2, 4, 3).startsWith("Error:"));
         } finally {
             filesystem.delete(alice, path);
         }

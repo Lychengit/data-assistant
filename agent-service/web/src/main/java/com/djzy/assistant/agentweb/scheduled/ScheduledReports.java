@@ -44,12 +44,12 @@ public class ScheduledReports {
         return ToolCatalog.of(tools, upstream.unavailableEndpoints());
     }
 
-    public ToolInvoker invoker(ToolInvoker upstream, String owner, String session, Claim claim) {
+    public ToolInvoker invoker(ToolInvoker upstream, String session, Claim claim) {
         return request -> {
             String tool = request.toolName();
             if (!REPORT.equals(tool)) return upstream.invoke(request);
             return Mono.fromCallable(() -> {
-                if (!owner.equals(request.userId()) || !session.equals(request.sessionId()) || !tasks.active(owner))
+                if (!claim.run().login().equals(request.userId()) || !session.equals(request.sessionId()))
                     return ToolInvocationResult.denied("当前会话无权执行此操作", "SCHEDULED_OWNER_MISMATCH");
                 try {
                     return report(claim, request.arguments());
@@ -84,9 +84,9 @@ public class ScheduledReports {
         return ToolInvocationResult.ok("报告已保存，聊天将提供下载", Map.of("filename", filename));
     }
 
-    public Download download(String owner, String id) {
+    public Download download(String login, String id) {
         try { UUID.fromString(id); } catch (IllegalArgumentException e) { throw ApiException.notFound(); }
-        String filename = tasks.artifactName(owner, id);
+        String filename = tasks.artifactName(login, id);
         if (filename == null) throw ApiException.notFound();
         try {
             return new Download(filename, storage.get("scheduled-reports/" + id).orElseThrow(ApiException::notFound));

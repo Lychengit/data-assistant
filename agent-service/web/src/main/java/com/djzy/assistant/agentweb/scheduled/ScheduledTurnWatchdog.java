@@ -60,12 +60,16 @@ public class ScheduledTurnWatchdog {
             if (closed.get()) return;
             Instant now = Instant.now();
             // A delayed heartbeat must still validate against the authoritative database clock.
-            if (now.plusSeconds(60).isBefore(expires)) return;
             if (!now.isBefore(expires)) {
                 abort("无法确认后台凭据仍然有效");
                 return;
             }
             try {
+                if (now.plusSeconds(60).isBefore(expires)) {
+                    // 跨节点撤权时立即停用旧凭据。无需等到五分钟续期窗口才结束本轮。
+                    if (!tasks.authorized(claim.run())) abort("本次定时执行已失去授权");
+                    return;
+                }
                 var renewed = tasks.renew(claim);
                 if (renewed == null) abort("本次执行已失去续期资格");
                 else expires = renewed.toInstant();

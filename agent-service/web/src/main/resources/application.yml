@@ -33,9 +33,15 @@ agent-service:
   turn-deadline: ${AGENT_TURN_DEADLINE:5m}
   stream-timeout: ${AGENT_STREAM_TIMEOUT:10m}
   turns-per-minute: ${AGENT_TURNS_PER_MINUTE:30}
+  inbound-gateway-secret: ${AGENT_INBOUND_GATEWAY_SECRET:}
+  memory:
+    # 复用同一 XXL-JOB 执行器。任一功能均可独立开启，无须给用户授予定时任务权限。
+    learning-enabled: ${AGENT_MEMORY_LEARNING_ENABLED:${agent-service.scheduled-tasks.enabled}}
+    idle-seconds: ${AGENT_MEMORY_IDLE_SECONDS:600}
+    daily-tokens: ${AGENT_MEMORY_DAILY_TOKENS:30000}
+    daily-requests: ${AGENT_MEMORY_DAILY_REQUESTS:12}
   scheduled-tasks:
     enabled: ${AGENT_SCHEDULED_TASKS_ENABLED:false}
-    inbound-gateway-secret: ${AGENT_INBOUND_GATEWAY_SECRET:}
     run-budget: ${AGENT_SCHEDULED_RUN_BUDGET:15m}
     admin-address: ${XXL_JOB_ADMIN_ADDRESS:}
     access-token: ${XXL_JOB_EXECUTOR_TOKEN:}

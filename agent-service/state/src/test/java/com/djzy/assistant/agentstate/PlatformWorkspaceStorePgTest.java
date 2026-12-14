@@ -26,7 +26,7 @@ import org.postgresql.ds.PGSimpleDataSource;
  * 真实 PG 上的多实例共享工作区（H-04）。
  *
  * <p>H2 用例证的是语义（{@link PlatformWorkspaceStoreTest}）；这一条补的是「换成真的 PG 还成立吗」，
- * 而且顺手把<strong>迁移脚本本身</strong>验了：建表用的就是 {@code deploy/migrations/V17__workspace_store.sql} 的原文，
+ * 同时验证 V16、V17、V50 中 SDK 三张表的建表语句，
  * 不是用例里另抄一份 DDL——脚本写错了这条会红。
  *
  * <p>**默认跳过**：不带 {@code -Dtest.pg.url=...} 时整类跳过（{@code assumeTrue}），
@@ -60,7 +60,10 @@ class PlatformWorkspaceStorePgTest {
         dataSource.setURL(URL);
         dataSource.setUser(USER);
         dataSource.setPassword(PASSWORD);
+        // 只应用原生表的 CREATE TABLE IF NOT EXISTS，不执行清理、业务数据迁移或平台表变更。
+        runMigration("V16__agent_state_framework_store.sql");
         runMigration("V17__workspace_store.sql");
+        runMigration("V50__shared_conversation_journal.sql");
         store = PlatformWorkspaceStore.create(dataSource);
     }
 
@@ -153,7 +156,7 @@ class PlatformWorkspaceStorePgTest {
         try (Connection conn = dataSource.getConnection();
                 Statement stmt = conn.createStatement()) {
             for (String sql : statements) {
-                stmt.execute(sql);
+                if (sql.stripLeading().startsWith("CREATE TABLE IF NOT EXISTS agentscope_")) stmt.execute(sql);
             }
         }
     }

@@ -1,21 +1,34 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.djzy.assistant.gateway.scheduled.ScheduledGatewayMapper">
-  <sql id="attempt">id=CAST(#{runId} AS uuid) AND attempt=#{attempt}</sql>
+  <sql id="attempt">r.id=CAST(#{runId} AS uuid) AND r.attempt=#{attempt}</sql>
+  <!-- active_user_feature 只包含在用账号。多个角色可能授予同一功能，用 EXISTS 避免重复返回。 -->
+  <sql id="canExecute">
+    r.revoked_at IS NULL AND r.expires_at &gt; clock_timestamp()
+    AND EXISTS (SELECT 1 FROM active_user_feature f
+                WHERE f.user_id=r.owner_user_id AND f.feature_code='SCHEDULED_TASK')
+    AND EXISTS (SELECT 1 FROM agent_session_owner s
+                WHERE s.user_id=r.owner_user_id AND s.session_id=r.session_id AND NOT s.import_pending)
+  </sql>
   <!-- 网关按本次执行编号和尝试序号查身份、原会话与摘要。过期或状态不符时拒绝授权。 -->
   <select id="access" resultType="com.djzy.assistant.gateway.scheduled.ScheduledGatewayMapper$Access">
-    SELECT owner_user_id,session_id,proof_hash FROM agent_scheduled_run
-    WHERE <include refid="attempt"/> AND expires_at &gt; clock_timestamp()
-      AND (state='running' OR (#{preparation} AND state='starting'))
+    SELECT r.owner_user_id,u.username,r.session_id,r.proof_hash FROM agent_scheduled_run r
+    JOIN sys_user u ON u.id=r.owner_user_id
+    WHERE <include refid="attempt"/> AND <include refid="canExecute"/>
+      AND (r.state='running' OR (#{preparation} AND r.state='starting'))
   </select>
   <!-- 转发前先登记正在写入，替换节点能够识别回执丢失的写请求。 -->
   <update id="beginWrite">
-    UPDATE agent_scheduled_run SET write_started=TRUE,write_attempted=TRUE
-    WHERE <include refid="attempt"/> AND state='running' AND expires_at &gt; clock_timestamp()
-      AND NOT write_started AND NOT write_uncertain
+    UPDATE agent_scheduled_run r SET write_started=TRUE,write_attempted=TRUE
+    FROM sys_user u
+    WHERE <include refid="attempt"/> AND r.state='running' AND <include refid="canExecute"/>
+      AND r.owner_user_id=#{ownerId} AND r.session_id=#{session}
+      AND u.id=r.owner_user_id AND u.username=#{username}
+      AND NOT r.write_started AND NOT r.write_uncertain
   </update>
+  <!-- 已转发的写操作即使中途撤权也要收尾，只允许原账号本次执行登记结果。 -->
   <update id="endWrite">
-    UPDATE agent_scheduled_run SET write_started=FALSE,write_uncertain=#{uncertain}
-    WHERE <include refid="attempt"/> AND state='running' AND write_started
+    UPDATE agent_scheduled_run r SET write_started=FALSE,write_uncertain=#{uncertain}
+    WHERE <include refid="attempt"/> AND r.owner_user_id=#{ownerId} AND r.state='running' AND r.write_started
   </update>
 </mapper>

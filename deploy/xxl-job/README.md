@@ -1,6 +1,25 @@
 # XXL-JOB 调度服务
 
+## 个人记忆的后台整理
+
+`agent-scheduled-task-job.sql` 同时登记计划扫描和 `agentMemoryConsolidate`。已有卷在调度库执行一次下方命令，核对两个处理器已启用。重复执行不会覆盖已有时间配置。调度中心不保存用户偏好或模型密钥。
+
+| 设置 | 默认值与用法 |
+| --- | --- |
+| `AGENT_MEMORY_LEARNING_ENABLED` | 默认跟随 `AGENT_SCHEDULED_TASKS_ENABLED`。可单独设为 true，沿用同一 Agent 执行器地址和令牌。仅启用记忆时可停掉调度中心的计划扫描，反之亦然。 |
+| 调度中心 `agentMemoryConsolidate` | 默认 `0 0/5 * * * ?`，每 5 分钟检查一次。有多个节点时轮询选择一个，领取使用 PostgreSQL 短事务与租约。 |
+| `AGENT_MEMORY_IDLE_SECONDS` | 默认 600 秒。仅本人开启自动学习后新完成的普通对话参加。无增量不调模型。 |
+| `AGENT_MEMORY_DAILY_REQUESTS`、`AGENT_MEMORY_DAILY_TOKENS` | 按上海自然日，每位用户默认每天最多预留 12 次、30,000 Token。同一账号所有会话和节点共享，其他用户单独计量。每段及最终合并分别预占，任一额度不足时推迟，按供应商返回的总用量校正到原预占日。失败无回执时不退还预占。 |
+
+当日调用次数用完后，该账号未完成的学习任务最早在上海时间次日零点参加下一轮扫描。若用户在 23:58 发完消息，按默认空闲 10 分钟计算，最早 00:08 才符合条件。仅本批 Token 不足时，仍在 15 分钟后重查。无需新增零点任务。
+
+记忆管理接口需要配置 `AGENT_INBOUND_GATEWAY_SECRET`。是否提供跨聊天记忆、个人技能和聊天定时任务分别由角色功能权限决定。普通聊天、显式记住和创建个人技能均不等待后台整理。查看 `agent_memory_process` 的下次处理时间、重试次数和错误类别可排查积压，`partial_offset` 表示超长原话的已读位置。临时摘记属于私人内容，不写日志。查看 `agent_memory_usage` 可核对调用量。
+
+升级时暂停调度和旧服务，按顺序应用至 V55，在同一维护窗口切换 Agent 和网关。V54 用原会话与账号核实计划、执行记录和回执属主，切换为 `sys_user.id`。若出现 `agent_scheduled_unmatched_v54`，应核对隔离记录，禁止直接凭登录名认领。V55 为跨批次、跨日整理增加临时进度。历史计划清理脚本只供已确认的本机开发库使用，禁止加入通用启动。
+
 ## 聊天定时任务
+
+管理员只需在「角色授权 → 功能权限」勾选「定时任务」。平台自动提供「聊天定时任务」内置技能，普通技能授权和接口直配不能授予计划管理权限。用户失去最后一个授权角色时，已有计划暂停，排队和待确认期次取消，后台凭据失效。恢复权限后由本人主动恢复，周期计划从当前时间计算，已过期的一次性计划需指定新的未来时间。已发出的业务写操作仍按实际结果收尾，未知结果留待核实。
 
 新环境初始化时会登记 `data-assistant-agent` 执行器组和 `agentScheduledTaskScan`，默认每 5 秒扫描一次。已有 MySQL 卷可重复执行以下登记命令，沿用知识库执行器组已配置的令牌。
 
@@ -8,9 +27,13 @@
 Get-Content -Raw agent-scheduled-task-job.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --protocol=socket -u root xxl_job'
 ```
 
-先在 Agent 与网关共用的业务 PostgreSQL 应用 V40，然后给 Agent 配置 `AGENT_SCHEDULED_TASKS_ENABLED=true`、`XXL_JOB_ADMIN_ADDRESS` 和 `XXL_JOB_EXECUTOR_TOKEN`。本目录的调度中心地址默认是 `http://127.0.0.1:18080`。调度中心须能访问 Agent 注册的地址。Windows 本机联调可配置 `AGENT_XXL_JOB_EXECUTOR_ADDRESS=http://host.docker.internal:9998/`；否则按部署环境配置执行器地址或 `AGENT_XXL_JOB_EXECUTOR_IP` 与 `AGENT_XXL_JOB_EXECUTOR_PORT`（默认 9998）。每次执行预算默认 15 分钟，可通过 `AGENT_SCHEDULED_RUN_BUDGET` 调整。多节点共用 PostgreSQL、Redis 和对象存储。Agent 调网关的后台凭据通过 HTTPS 传递，本机环回联调可用 HTTP。网关允许定时执行的服务签名密钥标识默认是 `agent-service`，更名时同步配置 `gateway.scheduled-caller-key`。
+先在 Agent 与网关共用的业务 PostgreSQL 按序应用全部迁移，再给 Agent 配置 `AGENT_SCHEDULED_TASKS_ENABLED=true`、`XXL_JOB_ADMIN_ADDRESS` 和 `XXL_JOB_EXECUTOR_TOKEN`。本目录的调度中心地址默认是 `http://127.0.0.1:18080`。调度中心须能访问 Agent 注册的地址。Windows 本机联调可配置 `AGENT_XXL_JOB_EXECUTOR_ADDRESS=http://host.docker.internal:9998/`，其他环境按需配置执行器地址或 `AGENT_XXL_JOB_EXECUTOR_IP` 与 `AGENT_XXL_JOB_EXECUTOR_PORT`（默认 9998）。每次执行预算默认 15 分钟，可通过 `AGENT_SCHEDULED_RUN_BUDGET` 调整。多节点共用 PostgreSQL、Redis 和对象存储。Agent 调网关的后台凭据通过 HTTPS 传递，本机环回联调可用 HTTP。网关允许定时执行的服务签名密钥标识默认是 `agent-service`，更名时同步配置 `gateway.scheduled-caller-key`。
 
-聊天管理计划还需要在同一业务库应用 V41 的“聊天定时任务”技能，并在管理端把技能分配给需要的角色。所有承接此功能的 Agent 节点设置 `AGENT_INBOUND_GATEWAY_SECRET`，值与网关的 `GATEWAY_OUTBOUND_SECRET` 一致。网关通过服务名 `agent-service` 访问 Agent 的接口目录和计划管理接口。网关默认按 `http://{service}:8080` 路由，在平台上可将服务的 8080 端口映射到 Agent 的监听端口，或配置 `gateway.service-base-urls[agent-service]` 指向该服务的内网地址。本机启动脚本会配置环回地址和入站密钥。先更新所有接流量的网关和 Agent 节点，再开放聊天定时任务技能权限，以免旧 Agent 继续提供内部管理工具。
+承接内置管理技能的 Agent 节点设置 `AGENT_INBOUND_GATEWAY_SECRET`，值与网关的 `GATEWAY_OUTBOUND_SECRET` 一致。网关通过服务名 `agent-service` 访问内置技能的接口目录和管理接口。网关默认按 `http://{service}:8080` 路由，在平台上可将服务的 8080 端口映射到 Agent 的监听端口，或配置 `gateway.service-base-urls[agent-service]` 指向该服务的内网地址。本机启动脚本会配置环回地址和入站密钥。
+
+V51 首次为管理员角色开通三项功能权限，移除历史定时技能授权。聊天计划和后台记忆整理分别由 `AGENT_SCHEDULED_TASKS_ENABLED` 和 `AGENT_MEMORY_LEARNING_ENABLED` 控制，后者省略时沿用前者。两项任务共用同一个 XXL-JOB 执行器。用户的定时任务授权不影响平台后台记忆整理。
+
+**开发环境的一次性切换。** [T1-58](../../doc/refactor/TASKS.md#t1-58-统一功能权限与聊天定时任务授权) 的[旧计划清理](../local-windows/clear-legacy-development-plans.sql)仅适用于本次开发库。停用调度扫描和旧计划入口、核实在途执行并应用 V51 后方可执行。新 Agent 接管后由扫描任务解除旧计划挂起的确认。常规部署、重启和迁移均保留用户计划和调度入口。
 
 迁移时，用户计划、执行记录和关联会话随 PostgreSQL 迁移，报告文件随对象存储迁移。调度中心只保存入口的执行器组及轮询配置，可用上述 SQL 在目标环境登记。
 
@@ -44,7 +67,7 @@ LightRAG 中断后的主动恢复复用已有的 `knowledgeRelationIndex`，无�
 
 ## 迁移调度配置
 
-新建 MySQL 数据卷会导入项目定义的八项默认调度。需要保留旧调度中心的执行频率、启停状态、参数和执行器组配置时，迁移 XXL-JOB 的配置表。业务 PostgreSQL 和对象存储按各自的迁移流程处理。
+新建 MySQL 数据卷会导入项目定义的默认调度。需要保留旧调度中心的执行频率、启停状态、参数和执行器组配置时，迁移 XXL-JOB 的配置表。业务 PostgreSQL 和对象存储按各自的迁移流程处理。
 
 1. 在源环境的 `deploy/xxl-job` 目录停止调度中心，等已触发的任务结束。将下例中的 `$backup` 设为仓库外受保护的文件路径。备份包含管理员密码哈希和执行器令牌。
 

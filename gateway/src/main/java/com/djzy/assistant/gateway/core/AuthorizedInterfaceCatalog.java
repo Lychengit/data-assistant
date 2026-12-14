@@ -4,7 +4,7 @@ import com.djzy.assistant.common.api.ApiDescriptor;
 import com.djzy.assistant.common.api.ApiRegistry;
 import com.djzy.assistant.common.api.EndpointCatalogProtocol.FieldOptions;
 import com.djzy.assistant.common.api.EndpointCatalogProtocol.FieldOptionsRequest;
-import com.djzy.assistant.common.api.ScheduledTaskCapability;
+import com.djzy.assistant.common.api.SystemFeature;
 import com.djzy.assistant.common.permission.AuthorizationService;
 import com.djzy.assistant.common.web.auth.UserContext;
 import com.djzy.assistant.gateway.scheduled.ScheduledGatewayIdentity;
@@ -71,18 +71,18 @@ public final class AuthorizedInterfaceCatalog {
         Map<String, List<String>> bindings = new LinkedHashMap<>();
         grants.skillApiIds().forEach((skill, ids) -> {
             if (ScheduledGatewayIdentity.skillVisible(user, skill)) {
-                // 技能绑定只展示本轮已验证可用的接口，计划端点进一步限制为固定管理技能。
+                // 系统接口只向其所属的管理技能开放，后台任务不获得管理入口。
+                var feature = SystemFeature.forSkill(skill);
                 List<String> codes = ids.stream().filter(availableCodes::containsKey).map(availableCodes::get)
-                        .filter(code -> !ScheduledTaskCapability.isManagementEndpoint(code)
-                                || ScheduledTaskCapability.SKILL_CODE.equals(skill))
+                        .filter(code -> SystemFeature.forEndpoint(code) == feature)
                         .sorted().toList();
-                if (!ScheduledTaskCapability.SKILL_CODE.equals(skill)
-                        || codes.stream().anyMatch(ScheduledTaskCapability::isManagementEndpoint)) {
+                if (feature == null || !codes.isEmpty()) {
                     bindings.put(skill, codes);
                 }
             }
         });
-        return new Catalog(Set.copyOf(bindings.keySet()), List.copyOf(entries), Map.copyOf(bindings), List.copyOf(unavailable));
+        return new Catalog(Set.copyOf(bindings.keySet()), List.copyOf(entries), Map.copyOf(bindings),
+                List.copyOf(unavailable), grants.features());
     }
 
     /** 管理界面可以查看登记接口的合同，不从这里授予调用权限。 */
@@ -115,8 +115,7 @@ public final class AuthorizedInterfaceCatalog {
         Map<String, List<ApiDescriptor>> byService = new LinkedHashMap<>();
         for (ApiDescriptor api : registry.findByIds(bound)) {
             if (api.endpointCode() == null || !bound.contains(api.id()) || !managementGrantAllows(user, api, grants)
-                    || (ScheduledTaskCapability.isManagementEndpoint(api.endpointCode())
-                        && !ScheduledTaskCapability.SKILL_CODE.equals(skillCode))) continue;
+                    || SystemFeature.forEndpoint(api.endpointCode()) != SystemFeature.forSkill(skillCode)) continue;
             byService.computeIfAbsent(api.service(), ignored -> new ArrayList<>()).add(api);
         }
         var reads = byService.values().stream().map(service -> CompletableFuture.supplyAsync(() -> {
@@ -132,13 +131,13 @@ public final class AuthorizedInterfaceCatalog {
                 .sorted(java.util.Comparator.comparing(SkillDependency::endpointCode)).toList();
     }
 
-    /** 计划管理可以按部署关闭；只有目录中确有已发布的管理接口，才向模型提供这项技能。 */
-    public boolean hasAvailableManagementEndpoint() {
-        Set<Long> ids = authorization.runtimeApis(ScheduledTaskCapability.SKILL_CODE);
+    /** 功能授权与服务部署独立。管理接口没有可用实现时不向模型提供这项技能。 */
+    public boolean hasAvailableManagementEndpoint(SystemFeature feature) {
+        Set<Long> ids = authorization.runtimeApis(feature.skillCode());
         if (ids.isEmpty()) return false;
         List<ApiDescriptor> management = registry.findByIds(ids).stream()
-                .filter(api -> api.enabled() && ScheduledTaskCapability.SERVICE.equals(api.service())
-                        && ScheduledTaskCapability.isManagementEndpoint(api.endpointCode()))
+                .filter(api -> api.enabled() && SystemFeature.SERVICE.equals(api.service())
+                        && SystemFeature.forEndpoint(api.endpointCode()) == feature)
                 .toList();
         if (management.isEmpty()) return false;
         return !serviceMetadata(management).isEmpty();
@@ -184,7 +183,7 @@ public final class AuthorizedInterfaceCatalog {
     private ApiDescriptor accessibleRegistration(UserContext user, String endpointCode) {
         ApiDescriptor api = registry.findByCode(endpointCode).orElse(null);
         if (api == null || !api.enabled()) return null;
-        if (ScheduledTaskCapability.isManagementEndpoint(endpointCode)) {
+        if (SystemFeature.forEndpoint(endpointCode) != null) {
             if (!managementGrantAllows(user, api, authorization.interfaceGrants(user.userId()))) return null;
         } else if (!authorization.apiSet(user.userId()).contains(api.id())) return null;
         return api;
@@ -192,10 +191,10 @@ public final class AuthorizedInterfaceCatalog {
 
     private static boolean managementGrantAllows(UserContext user, ApiDescriptor api,
             AuthorizationService.InterfaceGrants grants) {
-        return !ScheduledTaskCapability.isManagementEndpoint(api.endpointCode())
-                || (ScheduledTaskCapability.SERVICE.equals(api.service())
-                    && ScheduledGatewayIdentity.skillVisible(user, ScheduledTaskCapability.SKILL_CODE)
-                    && grants.skillApiIds().getOrDefault(ScheduledTaskCapability.SKILL_CODE, Set.of()).contains(api.id()));
+        SystemFeature feature = SystemFeature.forEndpoint(api.endpointCode());
+        return feature == null || (SystemFeature.SERVICE.equals(api.service()) && grants.features().contains(feature)
+                && ScheduledGatewayIdentity.skillVisible(user, feature.skillCode())
+                && grants.skillApiIds().getOrDefault(feature.skillCode(), Set.of()).contains(api.id()));
     }
 
     private InterfaceMetadata metadataFor(ApiDescriptor api, InterfaceMetadata item) {
@@ -207,5 +206,5 @@ public final class AuthorizedInterfaceCatalog {
     public record UnavailableEndpoint(String endpointCode, String name) {}
     public record SkillDependency(String endpointCode, String name, String status, boolean write, String confirmation) {}
     public record Catalog(Set<String> skills, List<InterfaceMetadata> endpoints, Map<String, List<String>> skillEndpoints,
-                          List<UnavailableEndpoint> unavailableEndpoints) {}
+                          List<UnavailableEndpoint> unavailableEndpoints, Set<SystemFeature> features) {}
 }

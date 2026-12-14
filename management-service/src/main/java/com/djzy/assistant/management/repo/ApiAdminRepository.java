@@ -1,6 +1,6 @@
 package com.djzy.assistant.management.repo;
 
-import com.djzy.assistant.common.api.ScheduledTaskCapability;
+import com.djzy.assistant.common.api.SystemFeature;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.List;
@@ -16,7 +16,8 @@ public interface ApiAdminRepository {
         @JsonProperty("requiredSkillCode")
         @JsonInclude(JsonInclude.Include.NON_NULL)
         public String requiredSkillCode() {
-            return ScheduledTaskCapability.isManagementEndpoint(endpointCode) ? ScheduledTaskCapability.SKILL_CODE : null;
+            var feature = SystemFeature.forEndpoint(endpointCode);
+            return feature == null ? null : feature.skillCode();
         }
     }
 }

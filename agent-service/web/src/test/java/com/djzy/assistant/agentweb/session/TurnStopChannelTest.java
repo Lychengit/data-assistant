@@ -5,7 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 
 import com.djzy.assistant.agentweb.session.bus.InMemoryMessageBus;
 import com.djzy.assistant.agentweb.session.bus.RedisMessageBus;
-import io.agentscope.harness.agent.bus.MessageBus;
+import com.djzy.assistant.agentweb.session.bus.SessionEventBus;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.time.Duration;
@@ -39,6 +39,7 @@ class TurnStopChannelTest {
 
     private LettuceConnectionFactory factory;
     private String prefix;
+    private final List<SessionEventBus> buses = new CopyOnWriteArrayList<>();
     private final List<TurnStopChannel> opened = new CopyOnWriteArrayList<>();
 
     @BeforeEach
@@ -49,6 +50,7 @@ class TurnStopChannelTest {
     @AfterEach
     void tearDown() {
         opened.forEach(TurnStopChannel::close);
+        buses.forEach(SessionEventBus::close);
         if (factory != null) {
             factory.destroy();
         }
@@ -73,7 +75,7 @@ class TurnStopChannelTest {
         channel.subscribe((userId, sessionId, turnId) -> received.add(turnId));
 
         // 直接往频道上塞一条缺字段的消息：等价于「别的版本 / 别的系统往这个频道发了不该发的东西」
-        bus.publish("agent-service:turn-stop", Map.of("turnId", "t-1"));
+        bus.publishStop(Map.of("turnId", "t-1"));
 
         assertThat(received).isEmpty();
     }
@@ -119,8 +121,9 @@ class TurnStopChannelTest {
     }
 
     /** 建一个推送口并记下来（用例结束时统一关掉）。 */
-    private TurnStopChannel open(MessageBus bus) {
+    private TurnStopChannel open(SessionEventBus bus) {
         TurnStopChannel channel = new TurnStopChannel(bus);
+        buses.add(bus);
         opened.add(channel);
         return channel;
     }

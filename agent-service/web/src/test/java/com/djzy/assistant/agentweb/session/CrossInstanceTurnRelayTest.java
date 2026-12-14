@@ -39,8 +39,15 @@ class CrossInstanceTurnRelayTest {
     private static final String SESSION = "s-1";
 
     private final AgentStateStore stateStore = new InMemoryAgentStateStore();
-    private final SessionCatalog catalog = new SessionCatalog(
-            stateStore, new PlatformSessionStore(stateStore), new PlatformLiveTurnStore(stateStore));
+    private final io.agentscope.core.journal.ThreadJournalStore journals = new io.agentscope.core.journal.InMemoryThreadJournalStore();
+    private final SessionCatalog catalog = catalog();
+
+    private SessionCatalog catalog() {
+        var owners = org.mockito.Mockito.mock(com.djzy.assistant.agentstate.SessionOwnership.class);
+        org.mockito.Mockito.when(owners.owns(USER, SESSION)).thenReturn(true);
+        return new SessionCatalog(stateStore, new PlatformSessionStore(stateStore),
+                new PlatformLiveTurnStore(stateStore), journals, owners);
+    }
     private final InMemorySessionTurnGate turnGate =
             new InMemorySessionTurnGate(Duration.ofMinutes(1));
 
@@ -93,10 +100,9 @@ class CrossInstanceTurnRelayTest {
         // 探测期间「别的实例」把这一轮写进共享状态：一轮提问 + 一句回答
         Thread writer = new Thread(() -> {
             sleep(80);
-            stateStore.save(
+            new SessionJournal(journals).initialize(
                     USER,
                     SESSION,
-                    SessionCatalog.AGENT_STATE_KEY,
                     AgentState.builder()
                             .sessionId(SESSION)
                             .userId(USER)

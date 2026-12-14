@@ -43,6 +43,7 @@ public final class GatewayToolPlane implements ToolPlane {
     public static final String DETAILS_TOOL = "interface_details";
     public static final String CALL_TOOL = EndpointToolPolicy.TOOL_NAME;
     public static final String SCRIPT_TOOL = "run_skill_script";
+    private static final String EXPORT_UPLOAD = "doctor.export.upload";
 
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
     private static final TypeReference<List<SkillScriptContract.Entry>> SCRIPT_ENTRIES = new TypeReference<>() {};
@@ -104,9 +105,9 @@ public final class GatewayToolPlane implements ToolPlane {
         var details = ToolSpec.read(DETAILS_TOOL, detailInstructions,
                 Map.of("type", "object", "properties", Map.of("endpointCode", code, "options", options),
                         "required", List.of("endpointCode"), "additionalProperties", false), ToolCategory.IFACE);
-        // 统一调用工具可以包含读写两类接口。把写入和确认规则按具体接口注入运行时。
+        // 只有本轮可用的导出上传写接口能使用沙箱文件。模型提供的字段名不会授予读取能力。
         Set<String> policies = entries.stream().flatMap(item -> EndpointToolPolicy.tags(item.code(), item.write(),
-                        item.confirmation().requiresConfirmation(item.write())).stream())
+                        item.confirmation().requiresConfirmation(item.write()), EXPORT_UPLOAD.equals(item.code())).stream())
                 .collect(java.util.stream.Collectors.toUnmodifiableSet());
         var call = new ToolSpec(CALL_TOOL, "调用数据接口。先用 interface_details 了解参数，可用接口："
                 + choices + "。按每项说明填写参数，执行权限由网关核验",
@@ -283,7 +284,15 @@ public final class GatewayToolPlane implements ToolPlane {
                     return ToolInvocationResult.denied("请提供 args 参数对象，查询计划时传空对象 {}。", "SCHEDULED_INVALID_INPUT");
                 return ToolInvocationResult.denied(UnifiedErrors.NOT_FOUND_OR_FORBIDDEN, "ENDPOINT_ARGS_INVALID");
             }
-            payload.put("args", args);
+            if (EXPORT_UPLOAD.equals(code)) {
+                // 导出服务在业务参数中登记文件归属，必须与本次调用的真实会话一致。
+                Map<String, Object> upload = new LinkedHashMap<>();
+                args.forEach((key, value) -> upload.put((String) key, value));
+                upload.put("session_id", request.sessionId());
+                payload.put("args", upload);
+            } else {
+                payload.put("args", args);
+            }
             payload.put("requestId", callId);
             // 会话和确认编号取自运行时，不从模型输入的 args 读取。
             payload.put("sessionId", request.sessionId());
@@ -334,7 +343,7 @@ public final class GatewayToolPlane implements ToolPlane {
                 }
                 if (body.remove("metadataVersion") instanceof String version && version.matches("[a-f0-9]{64}"))
                     viewedVersions.put(code, version);
-                if ("doctor.export.upload".equals(code)) describeExportForModel(body);
+                if (EXPORT_UPLOAD.equals(code)) describeExportForModel(body);
                 return ToolInvocationResult.ok(writeJson(body), Map.of());
             }
             if (operationId != null) body.put("operationId", operationId);
@@ -495,7 +504,7 @@ public final class GatewayToolPlane implements ToolPlane {
             body.put("provenance", safe);
         }
         body.put("endpointCode", code);
-        if ("doctor.export.upload".equals(code) && body.get("rows") instanceof List<?> list) {
+        if (EXPORT_UPLOAD.equals(code) && body.get("rows") instanceof List<?> list) {
             body.put("rows", list.stream().map(row -> {
                 if (!(row instanceof Map<?, ?> data)) return row;
                 var visible = new LinkedHashMap<>(data);

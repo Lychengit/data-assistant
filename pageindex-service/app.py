@@ -18,6 +18,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pageindex import PageIndexClient, PageIndexLocalClient
 from pageindex.errors import PageIndexAPIError
+from pageindex.local_store import DocStore
 import redis.asyncio as redis
 from structured_index import InvalidSource, SOURCE_SUFFIXES, markdown_tree, save_tree, xmind_tree
 
@@ -104,17 +105,6 @@ def signed_source_headers(path, body):
             "X-Signature": "v1:" + sig, "Content-Type": "application/json"}
 
 
-def documents(client, size=200):
-    offset = 0
-    while True:
-        result = client.list_documents(limit=size, offset=offset)
-        batch = result["documents"]
-        yield from batch
-        offset += len(batch)
-        if not batch or offset >= result["total"]:
-            return
-
-
 def index_task_id(body):
     value = body.get("taskId")
     if value is not None and (not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", value)):
@@ -122,10 +112,11 @@ def index_task_id(body):
     return value
 
 
-# 从 SDK 目录按资料 ID 和可选任务编号找回完整索引；优先复用指定索引号，找不到时再从匹配项中选择。
-def completed_index(client, document_id, task_id=None, preferred=None):
+def completed_index(library, document_id, task_id=None, preferred=None):
+    # 本地 SDK 的 list_documents 每翻一页都会重新扫描并排序整个目录。
+    # 与结构化索引写入共用 DocStore，一次读取全部元数据，核验所有候选后再选保留项。
     matches = []
-    for entry in documents(client):
+    for entry in DocStore(str(library_directory(library))).list_metas():
         metadata = entry.get("metadata") or {}
         if metadata.get("document_id") != document_id:
             continue
@@ -221,7 +212,7 @@ async def index(request: Request):
         async with app.state.lock:
             client = client_for(library, cfg)
             # 先找本次资料已完成的索引，已经建成且回执丢失时可直接复用。
-            old = await asyncio.to_thread(completed_index, client, document_id, task_id)
+            old = await asyncio.to_thread(completed_index, library, document_id, task_id)
             if old:
                 return {"status": "indexed", "indexId": old}
             # 通过签名的 Java 来源接口流式下载原资料或标准化产物，临时文件仅供本次建索引。
@@ -284,8 +275,7 @@ async def lookup_document(request: Request):
         if if_idle and app.state.lock.locked():
             return {"status": "busy"}
         async with app.state.lock:
-            client = PageIndexLocalClient(storage_path=str(library_directory(library)))
-            index_id = await asyncio.to_thread(completed_index, client, document_id, task_id, body.get("preferredIndexId"))
+            index_id = await asyncio.to_thread(completed_index, library, document_id, task_id, body.get("preferredIndexId"))
         return {"status": "found" if index_id else "missing", "indexId": index_id}
     except Exception as e:
         log.warning("PageIndex lookup failed: %s", type(e).__name__)

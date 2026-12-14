@@ -1,5 +1,6 @@
 package com.djzy.assistant.management.service;
 
+import com.djzy.assistant.common.api.SystemFeature;
 import com.djzy.assistant.common.config.ConfigAuditEntry;
 import com.djzy.assistant.common.config.ConfigAuditWriter;
 import com.djzy.assistant.management.repo.SkillRepository;
@@ -26,6 +27,7 @@ public class SkillAdminService {
 
     @Transactional
     public boolean setEnabled(String code, boolean enabled, String who, String requestId) {
+        if (SystemFeature.forSkill(code) != null) throw new IllegalArgumentException("请通过角色功能权限控制内置技能");
         var before = repository.findSkill(code).orElse(null);
         if (before == null || !before.databaseSkill()) return false;
         boolean updated = repository.setSkillEnabled(code, enabled);

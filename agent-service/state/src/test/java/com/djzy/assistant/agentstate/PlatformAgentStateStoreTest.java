@@ -6,8 +6,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.agentscope.core.state.AgentStateStore;
 import io.agentscope.core.state.State;
-import java.sql.Connection;
-import java.sql.Statement;
 import java.util.Set;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
@@ -41,7 +39,7 @@ class PlatformAgentStateStoreTest {
         dataSource = new JdbcDataSource();
         // 每个用例一个独立库：用例之间不互相看见对方的状态
         dataSource.setURL("jdbc:h2:mem:platform-state-" + System.nanoTime()
-                + ";DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;MODE=PostgreSQL");
+                + ";DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
         dataSource.setUser("sa");
         dataSource.setPassword("");
         createSessionStateTable();
@@ -131,20 +129,8 @@ class PlatformAgentStateStoreTest {
 
     /** 表由迁移脚本建，不由应用建；用例里就地建一张同口径的表（H2 的 state_data 用 CLOB）。 */
     private void createSessionStateTable() throws Exception {
-        String ddl = "CREATE TABLE agentscope_sessions ("
-                + "  session_id  VARCHAR(255) NOT NULL,"
-                + "  state_key   VARCHAR(255) NOT NULL,"
-                + "  item_index  INT          NOT NULL DEFAULT 0,"
-                + "  state_data  CLOB         NOT NULL,"
-                + "  version     BIGINT       NOT NULL DEFAULT 0,"
-                + "  created_at  TIMESTAMP    DEFAULT CURRENT_TIMESTAMP,"
-                + "  updated_at  TIMESTAMP    DEFAULT CURRENT_TIMESTAMP,"
-                + "  PRIMARY KEY (session_id, state_key, item_index)"
-                + ")";
-        try (Connection conn = dataSource.getConnection();
-                Statement stmt = conn.createStatement()) {
-            stmt.execute(ddl);
-        }
+        // 测试内存库由 SDK 根据当前版本建全套表，生产仍统一使用迁移。
+        io.agentscope.extensions.jdbc.dialect.AbstractJdbcDialect.from(dataSource).autoCreateTable(true).build();
     }
 
     /** State 是个标记接口，随便一个能被 JSON 编解码的类就能当状态用。 */

@@ -143,6 +143,17 @@ public final class ChatSession {
         touch();
     }
 
+    /** 另一节点也可能已经清理被撤权的定时确认，只丢弃对应轮次的本机句柄。 */
+    public synchronized AgentSession releaseSuspension(String turnId) {
+        if (running || !suspended || !java.util.Objects.equals(currentTurnId, turnId)) return null;
+        AgentSession released = runtimeSession;
+        runtimeSession = null;
+        suspended = false;
+        confirmRaised = false;
+        touch();
+        return released;
+    }
+
     public void clearRuntimeSession() {
         this.runtimeSession = null;
         touch();

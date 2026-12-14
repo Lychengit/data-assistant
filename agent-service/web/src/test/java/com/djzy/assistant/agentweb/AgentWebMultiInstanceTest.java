@@ -113,7 +113,7 @@ class AgentWebMultiInstanceTest {
     private ChatService chatServiceA;
 
     @Autowired
-    private AgentStateStore agentStateStore;
+    private io.agentscope.core.journal.ThreadJournalStore journalStore;
 
     @Autowired
     private PlatformLiveTurnStore liveTurns;
@@ -265,13 +265,18 @@ class AgentWebMultiInstanceTest {
         // 先换券、再拿流：拿流的这一刻会记下「已经跑完几轮」的基线，之后多出来的那一轮才是远端的结果
         String ticket = chatServiceA.resumeTicket(AgentWebTestSupport.ALICE, sessionId).ticket();
         reactor.core.publisher.Flux<StreamRecord> stream = chatServiceA.attach(ticket, -1);
-        // 模拟「实例 B 跑完了」：把这一轮写进共享的会话状态（框架在真实运行时里就是这么做的）
-        seedConversation(
-                sessionId,
-                user("心内科门诊量"),
-                assistant("上个月 1200 人次。"),
-                user("急诊科留观人数"),
-                assistant("上个月 36 人次。"));
+        // 实例 B 向已有原生日志追加下一轮，提交后清除当前轮次标记。
+        var rc = io.agentscope.core.agent.RuntimeContext.builder()
+                .userId(AgentWebTestSupport.ALICE).sessionId(sessionId).build();
+        var threadKey = new io.agentscope.core.agent.ThreadKey(AgentWebTestSupport.ALICE,
+                com.djzy.assistant.runtime.agentscope.AgentscopeRuntimeAdapter.AGENT_NAME,
+                sessionId, rc.getThreadId());
+        io.agentscope.core.journal.ThreadStateAccess.update(journalStore.open(threadKey, rc),
+                () -> { throw new IllegalStateException("旧会话未写入"); }, "remote_turn", state -> {
+                    state.contextMutable().add(user("急诊科留观人数"));
+                    state.contextMutable().add(assistant("上个月 36 人次。"));
+                });
+        liveTurns.clear(AgentWebTestSupport.ALICE, sessionId);
 
         List<StreamRecord> records = stream.collectList().block(Duration.ofSeconds(15));
 
@@ -324,10 +329,9 @@ class AgentWebMultiInstanceTest {
     }
 
     private void seedConversation(String sessionId, Msg... messages) {
-        agentStateStore.save(
+        new com.djzy.assistant.agentweb.session.SessionJournal(journalStore).initialize(
                 AgentWebTestSupport.ALICE,
                 sessionId,
-                SessionCatalog.AGENT_STATE_KEY,
                 AgentState.builder()
                         .sessionId(sessionId)
                         .userId(AgentWebTestSupport.ALICE)

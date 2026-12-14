@@ -2,10 +2,7 @@ package com.djzy.assistant.runtime.agentscope;
 
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.state.AgentStateStore;
-import io.agentscope.harness.agent.HarnessAgent;
 import io.agentscope.harness.agent.IsolationScope;
-import io.agentscope.harness.agent.filesystem.AbstractFilesystem;
-import io.agentscope.harness.agent.filesystem.model.FileDownloadResponse;
 import io.agentscope.harness.agent.sandbox.SandboxContext;
 import io.agentscope.harness.agent.sandbox.SandboxIsolationKey;
 import io.agentscope.harness.agent.sandbox.SandboxState;
@@ -16,10 +13,8 @@ import io.agentscope.harness.agent.sandbox.impl.docker.DockerSandboxState;
 import io.agentscope.harness.agent.sandbox.layout.WorkspaceEntry;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
@@ -71,74 +66,6 @@ final class SandboxLifecycle {
                 : null;
     }
 
-    /**
-     * 把「读沙箱产物」的口子挂到这一轮的 {@link RuntimeContext} 上（§18.5.3）。
-     *
-     * <p>沙箱没开就什么都不挂：没容器就没有可读的产物，挂了只会让上传接口在运行时报一句
-     * 看不懂的错。挂不上的时候写操作照样能跑——模型直接把 base64 填进参数那条老路还在。
-     */
-    void mountSandboxArtifactReader(HarnessAgent agent, RuntimeContext ctx) {
-        if (!sandbox.enabled()) {
-            return;
-        }
-        AbstractFilesystem filesystem;
-        try {
-            filesystem = agent.getWorkspaceManager().getFilesystem();
-        } catch (RuntimeException e) {
-            log.warn("拿不到工作区文件系统，这一轮不带沙箱产物读取能力：原因={}", e.toString());
-            return;
-        }
-        ctx.put(
-                CallAttributes.SANDBOX_ARTIFACT_READER,
-                (SandboxArtifactReader) path -> readArtifact(filesystem, ctx, path));
-    }
-
-    /**
-     * 按路径读出工件字节：**先宿主工件目录、再容器**。
-     *
-     * <p>顺序不能反：产物本来就落在宿主目录里（{@link SandboxArtifactMount} 那条 bind mount），
-     * 容器只是它的一个视图；而到了「用户确认之后」那一轮，容器已经是新的一台，只有宿主那份还在。
-     * 先宿主还有一个好处：读字节不再依赖容器活着，确认链路上少一个可变量。
-     */
-    private Optional<byte[]> readArtifact(
-            AbstractFilesystem filesystem, RuntimeContext ctx, String path) {
-        // 工件路径解析使用运行时提供的身份，调用参数不会选择其他用户的宿主目录。
-        String userId = ctx == null ? null : ctx.getUserId();
-        if (artifactMount != null) {
-            Optional<Path> hostPath = artifactMount.hostPathFor(userId, sandbox.workspaceRoot(), path);
-            if (hostPath.isPresent()) {
-                try {
-                    if (Files.isRegularFile(hostPath.get())) {
-                        return Optional.of(Files.readAllBytes(hostPath.get()));
-                    }
-                    log.debug("宿主工件目录里没有这个文件，改问容器：path={}", path);
-                } catch (IOException e) {
-                    log.warn("读宿主工件失败：path={} 原因={}", path, e.toString());
-                }
-            }
-        }
-        return downloadSandboxArtifact(filesystem, ctx, path);
-    }
-
-    /** 从沙箱里按路径读出字节；读不到返回空（调用方据此报「文件没找到」，而不是上传一份空文件）。 */
-    private static Optional<byte[]> downloadSandboxArtifact(
-            AbstractFilesystem filesystem, RuntimeContext ctx, String path) {
-        try {
-            List<FileDownloadResponse> responses = filesystem.downloadFiles(ctx, List.of(path));
-            if (responses == null || responses.isEmpty()) {
-                return Optional.empty();
-            }
-            FileDownloadResponse response = responses.get(0);
-            if (response == null || !response.isSuccess() || response.content() == null) {
-                return Optional.empty();
-            }
-            return Optional.of(response.content());
-        } catch (RuntimeException e) {
-            log.warn("读沙箱产物失败：path={} 原因={}", path, e.toString());
-            return Optional.empty();
-        }
-    }
-
     // 配置本轮的沙箱目录和工件挂载，启动前先检查状态里引用的容器是否还存在。
     void prepareSandbox(RuntimeContext ctx) {
         if (!sandbox.enabled()) {
@@ -149,37 +76,32 @@ final class SandboxLifecycle {
         ctx.put(SandboxContext.class, withArtifactMount(context, ctx));
     }
 
-    /**
-     * 往框架给的工作区清单里加一条「工件目录」的 bind mount（{@link SandboxArtifactMount}）。
-     *
-     * <p>为什么要在框架造好的 {@link SandboxContext} 上再改一手、而不是让 {@code SandboxSettings} 直接带上它：
-     * 挂载点是**按用户**分的，而且宿主目录必须真实存在——只有轮到这一轮、知道是谁在跑的时候才算得出来
-     * 。
-     *
-     * <p>挂不上（建目录失败之类）不打挂这一轮：报表照样能生成、照样能上传，只是「确认后再执行」那一轮
-     * 会因为容器里没有这个文件而失败——日志里写明原因，比让整轮起不来强。
-     */
+    /** 只在当前用户的 out 目录可挂载时提供文件读取能力。普通对话不依赖挂载成功。 */
     private SandboxContext withArtifactMount(SandboxContext context, RuntimeContext ctx) {
-        if (artifactMount == null) {
+        if (artifactMount == null || ctx.getUserId() == null || ctx.getUserId().isBlank()) {
             return context;
         }
         try {
-            Path userDir = artifactMount.prepareUserDir(ctx == null ? null : ctx.getUserId());
+            String userId = ctx.getUserId();
+            Path userDir = artifactMount.prepareUserDir(userId);
             WorkspaceSpec workspace = context.getWorkspaceSpec().copy();
             Map<String, WorkspaceEntry> entries = workspace.getEntries() == null
                     ? new LinkedHashMap<>()
                     : new LinkedHashMap<>(workspace.getEntries());
             entries.put(SandboxArtifactMount.CONTAINER_DIR, artifactMount.entry(userDir));
             workspace.setEntries(entries);
-            return SandboxContext.builder()
+            SandboxContext mounted = SandboxContext.builder()
                     .client(context.getClient())
                     .clientOptions(context.getClientOptions())
                     .workspaceSpec(workspace)
                     .snapshotSpec(context.getSnapshotSpec())
                     .isolationScope(context.getIsolationScope())
                     .build();
+            ctx.put(CallAttributes.SANDBOX_ARTIFACT_READER,
+                    (SandboxArtifactReader) path -> artifactMount.read(userId, sandbox.workspaceRoot(), path));
+            return mounted;
         } catch (Exception e) {
-            log.warn("沙箱工件目录挂不上（这一轮生成的工件在容器删除后会丢）：原因={}", e.toString());
+            log.warn("沙箱工件目录挂载失败，本轮无法按路径上传文件：{}", e.toString());
             return context;
         }
     }

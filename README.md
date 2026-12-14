@@ -5,6 +5,16 @@
 
 > 2026-12-02：旧版技能包上传、评审和工作区下发已退出主链；新技能使用数据库草稿与发布，可上传 PY/ZIP 脚本附件。旧包样例及旧数据库表已清理，当前进度见 `doc/refactor/TASKS.md`；其他环境部署时须按序执行迁移。
 
+## 用户记忆与个人技能
+
+在「Agent 与权限 → 角色授权 → 功能权限」勾选用户记忆、个人技能、定时任务。三者独立生效。用户从聊天侧栏管理个人内容。已授权用户默认开启记忆，自动学习默认关闭，可按会话切换临时模式。
+
+- 直接说「记住我的月报先写结论」或「忘记这条偏好」。已有偏好可编辑、停用、删除。
+- 说「把刚才确认的步骤保存为我的个人技能」后可跨聊天和定时使用。技能保存无需审批，业务调用照常核对权限。
+- 开启自动学习后，后台整理新增进度，推断的偏好需本人采纳才生效。工作摘要可回查原话。
+
+详见[设计与验收](doc/refactor/user-memory-research.md)和[XXL-JOB 配置](deploy/xxl-job/README.md)。部署时按顺序应用数据库迁移至 V55。定时任务按账号主键隔离，模型按用户话术选择可用技能。后台自动学习默认每人每天预留 30,000 Token、12 次模型调用，长消息按模型窗口分段续读。
+
 ## 模块地图
 
 | 模块 | 对应规格 | 职责 |
@@ -13,7 +23,7 @@
 | `common/persistence` | §0.3-4 / §19.5 / §19.6 / §20.4 | PG/Redis 端口实现：权限读取、`permission_audit`、`data_access_audit`（I6）、`sys_api` 注册表、用户状态、Redis nonce、一次性确认、**事件落库通道两套实现**（`PgOutboxEventBus` 与 `RedisStreamEventQueue`，同一个 `EventQueue` 端口）、事件事实表写入（`JdbcAgentEventFactWriter`） |
 | `common/web` | §20.1.4 | 服务间验签过滤器 `SignatureVerificationFilter`（G1 / I1 唯一实现）、请求体缓存、验签失败审计 |
 | `agent-service/core` | §4.8 / §9 / §10 | agent 流水线与工具闸门（配额、重复调用、节点 E 前置）、SSE 投影、（运行时由 SPI 注入） |
-| `agent-service/runtime/*` | ADR-31 / ADR-32 | `runtime-noop`（测试替身）与 `runtime-agentscope`（AgentScope 2.0.3 适配） |
+| `agent-service/runtime/*` | ADR-31 / ADR-32 | `runtime-noop`（测试替身）与 `runtime-agentscope`（AgentScope 2.1.0-beta2 适配） |
 | `agent-service/web` | §18.4.1 / §12 / §19.4 / §19.5 / §19.9 | agent 对外 Web 层：会话与轮次 API、**一次进入场券**、`GET /v1/agent/chat/stream`（SSE）、**HITL 挂起/确认/续跑**、轮次限速、append-only 事件日志（审计与事实表来源）与运行态落 PG（**会话状态权威**） |
 | `interface-doctor` | §18.4.5 / §4.8 / §4.7 | 医生域演示接口：接口各自实现 SQL，网关验签后下发用户身份；路由、注解和 DTO 生成接口目录，新编码自动登记但不自动授权。演示接口尚未按用户过滤数据；真实业务接口需自行推导范围 |
 | `management-service` | §18.4.6 / §19.4 / §20.4 / §20.7 | 管理后台：登录、角色与接口授权、技能草稿与发布、接口启停、口径字典和审计。平台元数据与审计读走**独立只读出口** |
@@ -122,11 +132,11 @@ cd deploy\local-windows
 
 自动化版是 `AgentWebMultiInstanceTest`（两个 `ChatService` 共享存储、闸门与总线，`mvn -B test` 会跑），
 它覆盖：换实例读同一份历史、跨实例换券、跨实例**实时**接流、硬挂后的中断说明。
-跨实例实时这条靠的是平台实现的框架 `MessageBus`（`RedisMessageBus` 默认 / `InMemoryMessageBus`，`agent-service.live-bus` 一个开关）：
-跑这一轮的实例每下发一条事件就往总线记一条，接流端按游标追着读，于是回答**边跑边到**（不是等跑完）——总线只是加速用的临时数据，权威永远在 PG 的 `AgentState` 里。
+跨实例续看使用平台的 `SessionEventBus`（`RedisMessageBus` / `InMemoryMessageBus`，由 `agent-service.live-bus` 配置）。
+回答中的事件写入临时日志，另一实例按游标续读。每个会话最多保留 1000 条，Redis 日志最后一次追加后保留两小时。只有停止请求使用推送。当前持久化历史来自 PostgreSQL 的 `AgentState`。
 停止也复用这条总线（H-09）：`POST .../stop` 先写共享的信号键（兜底，保证最迟下一次事件也会停），再往总线的停止频道推一条；持有那一轮的实例收到就**当场取消**，不用等它下一次产出。
 取消打的是框架 `interrupt(userId, sessionId)`——**必须带会话身份**：无参那个（框架已标 `@Deprecated`）打的是默认槽位，表现是「界面停了、模型照跑」（真跑一个慢模型实测出来的，见 TASKS.md 的 DR-48），所以这条有专门的回归用例守着。
-设计结论见规格书 **ADR-35**（§0.3-10/13 / §8.4 / §19.4 / §19.5 / §19.6）；「框架已有的用框架」这条实现口径见 **ADR-36**；**跨副本实时续看**见 **ADR-38**；**数据范围归属**见 **ADR-37**（网关只判定接口可用性并下发身份、不算也不下发范围，范围由接口服务基于登录人自行推导）。
+运行时职责与选型见[框架接入审查](doc/refactor/framework-fit-review.md)和规格书 ADR-39。会话状态持久化沿用 ADR-36，数据范围由接口服务按 ADR-37 推导。AgentScope 负责 Agent 的运行机制，数据助手平台负责用户记忆的业务管理。[用户记忆与个人技能](doc/refactor/user-memory-research.md)已在本机开发环境完成接入。
 
 ### 容器方式（CI / 生产参考）
 
@@ -302,7 +312,7 @@ GET    /v1/admin/audit/data-access | permission | config | reads | trace | overv
 - §4.5 / §11.3 统一错误措辞（`UnifiedErrors`）
 - §20.4 I6 数据访问审计（`data_access_audit`，直写 PG）
 - §20.7 `config_audit` 表；§20.5 审计表主键带 `created_at`（为月分区留口子）
-- §18.4.6 M1/M2/M4/M5/M6：登录 + 角色授权（技能 / 接口两张表，`role_skill` / `role_api`）+ 接口启停 + 口径字典 + 审计回放监控（每次改动/查询都留痕）
+- §18.4.6 M1/M2/M4/M5/M6 登录、角色授权（`role_feature`、`role_skill`、`role_api`）、接口启停、口径字典和审计回放监控。
 - §19.4 JWT ≤15 分钟 + 一次性 refresh token（哈希存库、轮换消费 + 撤销）；令牌不进 URL/日志
 - §6.1 口径字典规格字段（别名/定义/公式/时间口径/`scale`/`timezone`）+ `unit_convert` 换算表；派生算子与算式复算**共用一份白名单**
 - §20.4 审计读独立只读出口（`audit_read_audit` 记录谁在何时查了审计）+ requestId 回放与「agent 记了、接口服务没记」不一致告警
@@ -314,9 +324,7 @@ GET    /v1/admin/audit/data-access | permission | config | reads | trace | overv
 - §19.6 进程重启从日志追赶「投递未确认」的事件重新入队（`LogFirstEventPublisher.redeliverPending`），队列只做落库通道、不做唯一副本
 - §19.5 会话状态落 PG：`PlatformAgentStateStore` 装饰框架 `JdbcAgentStateStore`；挂起快照使用 `platform_turn` 键，确认领取复用框架版本控制。挂起恢复已做内存状态库测试，领取后崩溃恢复与真实 PG 多实例验收仍待完成。
 - §19.9 / §12.1 HITL 闭环：需要确认的操作按中立事件上报 → 投影成**对话气泡内的确认卡**（不是弹窗）→ 挂起时把运行时快照落 PG → `POST /sessions/{id}/confirm` 消费确认并**续跑同一运行时会话**；确认只能用一次（重复确认 409，不绕过、不重放）
-- H-04 工作区共享（2026-09-26）：会话状态之外的第二块「不能跟进程走」的东西——agent 的工作区（技能 `SKILL.md` 与配套脚本、被写下的文件）。
-  `agent-service.workspace-store=jdbc` 时接到共享 PG 表 `agentscope_store`（框架 `RemoteFilesystemSpec` + 框架自带的 `JdbcStore`，平台不写一行存储逻辑），
-  隔离粒度是**用户**（`IsolationScope.USER`）；默认 `none` 与改造前逐字一致，真正用上它的是 H-06a（技能下发）。
+- 共享工作区用于工具大结果转存和授权续读。启用 `agent-service.workspace-store=jdbc` 后，AgentScope 通过 `RemoteFilesystemSpec` 和 `JdbcStore` 将正文按用户隔离保存在 PostgreSQL 的 `agentscope_store` 表。
 - 技能发现：管理员发布数据库技能并授予角色后，网关按当前授权提供摘要；Agent 通过 `skill_details` 按需读取正文。旧技能包上传与工作区下发已移除；新技能支持上传并执行 PY、SH、JS 和 ZIP 附件。
 - AgentScope 每轮工作区沙箱默认关闭（`agent-service.sandbox.enabled`）。启用后使用 `DockerFilesystemSpec` 装配容器工作区，
   共享路径继续通过框架的 `RemoteFilesystemSpec` 访问共享库。服务启动时检查 Docker。技能脚本通过独立配置按需执行，见[技能脚本沙箱](#技能脚本沙箱)。
@@ -419,19 +427,13 @@ GET    /v1/admin/audit/data-access | permission | config | reads | trace | overv
   宿主代理这条路保持不变，绑不绑都不影响它。）
 - 管理员通过管理端维护技能正文和接口绑定，可上传 PY、SH、JS 或 ZIP 脚本附件。
 
-- 管理端一张页管住「角色 × 技能 / 角色 × 接口」（`/admin/role-grant`，旧地址 `/admin/role-api` 留重定向）：
-  角色下拉由新增的只读端点 `GET /v1/admin/role` 提供——此前没有任何端点能列出角色，配置只能靠背编码，
-  填错的表现不是报错而是「这个角色一条授权都没有」，看着像没配过、实际是查错了人。技能与接口各一张勾选表，
-  勾选即落库（`role_skill` / `role_api`，零缓存、下一轮对话就生效），写失败时勾自动弹回，
-  不留「界面勾着、库里没有」的中间态。页面上把并集口径（§4.6 / ADR-19）直说：技能是独立授权单元，
-  配了就既能看到该技能、**也能使用它绑定且当前获授权的接口**，不必再逐个接口授一遍；
-  技能表因此多一列「自带接口」，接口表多一列「实际来源」（技能带的 / 仅直配 / 两者都有），
-  没勾但已被技能覆盖的行也照实标出来。「接口授权」只用补**没绑进技能**的那些
-  （写接口也能绑进技能了，2026-09-27 取消旧 ADR-19 ②；直配留给"只授给某个角色"的接口）。
-- 技能接口在草稿中选择，发布时整体生效；写接口执行时仍由 AgentScope 确认并由网关复核。
+- 管理端「Agent 与权限 → 角色授权」按角色区分功能、普通技能和接口。多角色按有效授权并集计算，每次执行重新核对。
+  - 「功能权限」通过 `GET /v1/admin/role-feature` 查询，`PUT /v1/admin/role-feature` 设置，保存到 `role_feature`。定时任务、用户记忆和个人技能各勾选一次即可使用。平台自动提供对应的内置管理技能，禁止单独授予其技能或专属接口。后台定时执行不提供这三项管理技能。
+  - 「技能授权」保存到 `role_skill`，授予普通业务技能后即可使用其已发布的有效接口。「接口授权」保存到 `role_api`，按需单独授予业务接口。个人技能只保存本人的步骤，不会赋予额外接口权限。
+  - 业务接口的写入标记和二次确认分别配置。需要确认时由 AgentScope 收集决定，网关转发前复核权限及确认凭据。
 ## 尚未实现（按规格顺序）
 
-1. 完整 `skill-execution-service`（S0–S7）及通用技能/脚本工具执行面尚未完成；已有技能内容下发、默认关闭的 AgentScope Docker 沙箱装配，以及 `tools/sandbox-runner/` 下的示例宿主代理和容器脚本。两条沙箱路径不能等同于完整技能执行服务。
+1. 技能和接口通过网关目录发现。技能脚本按调用启动临时容器。需要跨轮继续编辑同一文件的任务尚未接入工作区快照，详见[文件处理设计](doc/refactor/user-memory-research.md#45-连续文件处理按需保存沙箱快照)。
 2. agent-service 可观测性（指标/链路导出，`AGENT_EVENT_LOG_DIR` 目前只落 append-only 事件日志）与 agent-service 侧 Flyway 接入
    —— 指标那一格**目前是空壳**（`EventQueueMetrics.noop()` / `LogFirstEventMetrics`），用户 2026-09-26 明确先不做，台账记在 **H-14**
 3. RocketMQ 版队列：`EventQueue` 端口已就位（`pg-outbox` / `redis-stream` 两套实现已落地），

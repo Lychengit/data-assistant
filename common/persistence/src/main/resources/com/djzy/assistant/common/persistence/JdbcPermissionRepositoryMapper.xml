@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.djzy.assistant.common.persistence.JdbcPermissionRepository">
+    <!-- 每个角色可以独立授予同一功能，角色变化后以当前有效并集为准。 -->
+    <select id="userFeatures" resultType="string">
+        SELECT DISTINCT feature_code FROM active_user_feature WHERE username = #{userId}
+    </select>
     <!-- 通过登录用户的账号名称查当前角色。账号状态由请求认证层核验。 -->
     <select id="rolesOfUser" resultType="string">
         SELECT r.role_code

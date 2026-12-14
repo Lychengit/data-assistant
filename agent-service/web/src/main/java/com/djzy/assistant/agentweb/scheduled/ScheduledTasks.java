@@ -2,10 +2,11 @@ package com.djzy.assistant.agentweb.scheduled;
 
 import com.djzy.assistant.agentweb.scheduled.ScheduledTaskMapper.Run;
 import com.djzy.assistant.agentweb.scheduled.ScheduledTaskMapper.Task;
+import com.djzy.assistant.agentweb.scheduled.ScheduledTaskMapper.RejectedConfirmation;
+import com.djzy.assistant.agentweb.web.ApiException;
 import com.djzy.assistant.common.api.CallerInfo;
 import com.djzy.assistant.common.api.ScheduledTaskCapability;
 import com.djzy.assistant.common.security.Hmac;
-import com.djzy.assistant.common.identity.UserStatusPort;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.DateTimeException;
@@ -31,15 +32,13 @@ public class ScheduledTasks {
     private static final SecureRandom RANDOM = new SecureRandom();
     private final ScheduledTaskMapper mapper;
     private final TransactionTemplate transaction;
-    private final UserStatusPort users;
     private final long budgetMs;
 
-    public ScheduledTasks(ScheduledTaskMapper mapper, TransactionTemplate transaction, UserStatusPort users,
+    public ScheduledTasks(ScheduledTaskMapper mapper, TransactionTemplate transaction,
                           @Value("${agent-service.scheduled-tasks.run-budget:15m}") Duration budget) {
         if (budget.isNegative() || budget.isZero()) throw new IllegalArgumentException("定时任务执行时限必须大于零");
         this.mapper = mapper;
         this.transaction = transaction;
-        this.users = users;
         this.budgetMs = budget.toMillis();
     }
 
@@ -50,28 +49,37 @@ public class ScheduledTasks {
 
     public long budgetMs() { return budgetMs; }
 
-    List<Map<String, Object>> list(String owner) { return mapper.list(owner); }
-
-    ScheduledTaskMapper.OperationReceipt receipt(String owner, String operationId) {
-        return mapper.receipt(owner, operationId);
+    // 只在可信登录入口解析账号。来自网关的计划管理调用还必须属于当前聊天。
+    long ownerId(String login, String session) {
+        Long id = mapper.ownerId(login, session);
+        if (id == null) throw ApiException.forbidden();
+        return id;
     }
 
-    /** 计划变更和对应回执在同一个 PostgreSQL 事务提交。旧调用方继续使用原有入口。 */
-    <T> T withReceipt(CallerInfo caller, java.util.function.Supplier<T> operation, java.util.function.Function<T, String> target) {
-        if (!ScheduledTaskCapability.isOperationId(caller.requestId())) return operation.get();
+    List<Map<String, Object>> list(long ownerId) { return mapper.list(ownerId); }
+
+    ScheduledTaskMapper.OperationReceipt receipt(long ownerId, String operationId) {
+        return mapper.receipt(ownerId, operationId);
+    }
+
+    /** 计划变更和对应回执在同一个 PostgreSQL 事务提交。 */
+    <T> T withReceipt(CallerInfo caller, java.util.function.LongFunction<T> operation,
+                      java.util.function.Function<T, String> target) {
         return transaction.execute(status -> {
-            T result = operation.get();
-            if (mapper.insertReceipt(caller.userId(), caller.requestId(), caller.endpointCode(), target.apply(result)) != 1)
+            long ownerId = ownerId(caller.userId(), caller.interactiveSessionId());
+            T result = operation.apply(ownerId);
+            if (ScheduledTaskCapability.isOperationId(caller.requestId())
+                    && mapper.insertReceipt(ownerId, caller.requestId(), caller.endpointCode(), target.apply(result)) != 1)
                 throw new IllegalStateException("计划操作回执登记失败");
             return result;
         });
     }
 
-    ScheduledTaskEndpoints.History history(String owner, ScheduledTaskEndpoints.HistoryArgs args) {
+    ScheduledTaskEndpoints.History history(long ownerId, ScheduledTaskEndpoints.HistoryArgs args) {
         int limit = args.limit() == null ? 20 : args.limit();
-        var before = args.beforeRunId() == null ? null : mapper.historyCursor(owner, args.beforeRunId(), args.planId());
+        var before = args.beforeRunId() == null ? null : mapper.historyCursor(ownerId, args.beforeRunId(), args.planId());
         if (args.beforeRunId() != null && before == null) throw new InvalidPlan("请沿用上一页返回的 nextBeforeRunId");
-        var entries = mapper.historyPage(owner, args.planId(), before, limit + 1);
+        var entries = mapper.historyPage(ownerId, args.planId(), before, limit + 1);
         var page = entries.size() <= limit ? entries : List.copyOf(entries.subList(0, limit));
         return new ScheduledTaskEndpoints.History(page.stream().map(ScheduledTaskEndpoints.ExecutionSummary::from).toList(),
                 entries.size() > limit ? page.getLast().runId() : null);
@@ -93,59 +101,70 @@ public class ScheduledTasks {
         InvalidPlan(String message) { super(message); }
     }
 
-    Task create(String owner, String session, PlanFields arguments) {
+    Task create(long ownerId, String session, PlanFields arguments) {
         // 创建仅登记计划。到期执行记录由调度扫描在另一事务写入。
-        Task task = configuration(UUID.randomUUID().toString(), owner, session, arguments, null);
-        mapper.insertTask(task);
-        return task;
+        return transaction.execute(status -> {
+            requireWriteAccess(ownerId);
+            Task task = configuration(UUID.randomUUID().toString(), ownerId, session, arguments, null);
+            mapper.insertTask(task);
+            return task;
+        });
     }
 
-    Task modify(String owner, String id, PlanFields arguments) {
+    /** 与撤权事务按相同顺序锁定账号再复核授权，避免在暂停已有计划之后写入新计划。 */
+    private void requireWriteAccess(long ownerId) {
+        if (mapper.lockOwner(ownerId) == null || !mapper.allowed(ownerId)) throw ApiException.forbidden();
+    }
+
+    Task modify(long ownerId, String id, PlanFields arguments) {
         return transaction.execute(status -> {
+            requireWriteAccess(ownerId);
             // 修改前锁定本人计划，避免调度推进下次时间时被旧配置覆盖。
-            Task old = owned(id, owner);
+            Task old = owned(id, ownerId);
             if (old.next() == null) throw new InvalidPlan("这次任务已经到期，请另建计划");
-            Task changed = configuration(id, owner, old.session(), arguments, old);
+            Task changed = configuration(id, ownerId, old.session(), arguments, old);
             mapper.modifyTask(changed);
             return changed;
         });
     }
 
-    Task preview(String owner, String id, PlanFields arguments) {
+    Task preview(long ownerId, String id, PlanFields arguments) {
         return transaction.execute(status -> {
-            Task old = owned(id, owner);
+            Task old = owned(id, ownerId);
             if (old.next() == null) throw new InvalidPlan("这次任务已经到期，请另建计划");
-            return configuration(id, owner, old.session(), arguments, old);
+            return configuration(id, ownerId, old.session(), arguments, old);
         });
     }
 
-    void delete(String owner, String id) {
+    void delete(long ownerId, String id) {
         transaction.executeWithoutResult(status -> {
-            owned(id, owner);
-            mapper.deleteTask(id, owner);
+            requireWriteAccess(ownerId);
+            owned(id, ownerId);
+            mapper.deleteTask(id, ownerId);
             // 取消还在排队的期次。已经提交的业务写操作留在执行记录里供核实。
-            mapper.cancelQueued(id);
+            mapper.cancelQueued(id, ownerId);
         });
     }
 
-    void acknowledgeOutcome(String owner, String id, String note) {
+    void acknowledgeOutcome(long ownerId, String id, String note) {
         transaction.executeWithoutResult(status -> {
+            requireWriteAccess(ownerId);
             // 只允许对本人结果未知的执行登记人工核实结论。
-            Run run = mapper.unresolved(id, owner);
+            Run run = mapper.unresolved(id, ownerId);
             if (run == null) throw new InvalidPlan("找不到本人待核实的执行记录");
-            if (run.once()) mapper.lockTask(run.taskId(), owner);
+            if (run.once()) mapper.lockTask(run.taskId(), ownerId);
             if (mapper.resolve(run, "用户已核实：" + note) != 1) throw new InvalidPlan("此记录已经处理");
-            if (run.once()) mapper.deleteTask(run.taskId(), owner);
+            if (run.once()) mapper.deleteTask(run.taskId(), ownerId);
         });
     }
 
-    private Task owned(String id, String owner) {
-        Task task = mapper.lockTask(id, owner);
+    private Task owned(String id, long ownerId) {
+        Task task = mapper.lockTask(id, ownerId);
         if (task == null) throw new InvalidPlan("找不到该任务");
         return task;
     }
 
-    private Task configuration(String id, String owner, String session, PlanFields args, Task old) {
+    private Task configuration(String id, long ownerId, String session, PlanFields args, Task old) {
         String name = value(args.name(), old == null ? "" : old.name());
         String instruction = value(args.instruction(), old == null ? "" : old.instruction());
         if (name.isBlank()) throw new InvalidPlan("请填写任务名称 name");
@@ -154,8 +173,9 @@ public class ScheduledTasks {
         String catchUp = value(args.catchUp(), old == null ? "latest" : old.catchUp());
         boolean paused = args.paused() == null ? old != null && old.paused() : args.paused();
         // 只改时区时，一次性计划保留原执行时刻，周期计划按新时区重新计算。
+        boolean resuming = old != null && old.paused() && !paused;
         boolean reschedule = old == null || args.cron() != null || args.at() != null
-                || (args.timezone() != null && old.cron() != null);
+                || ((resuming || args.timezone() != null) && old.cron() != null);
         String cron = args.at() != null ? "" : value(args.cron(), old == null || old.cron() == null ? "" : old.cron());
         String at = value(args.at(), "");
         if (args.cron() != null && args.at() != null) throw new InvalidPlan("一次性时间 at 和周期规则 cron 只需填写一项");
@@ -167,8 +187,11 @@ public class ScheduledTasks {
         ZoneId zone;
         try { zone = ZoneId.of(timezone); }
         catch (DateTimeException e) { throw new InvalidPlan("请填写有效的 timezone 时区名称，例如 Asia/Shanghai"); }
-        OffsetDateTime next = reschedule ? schedule(expression, at, zone, mapper.now()) : old.next();
-        return new Task(id, owner, session, name, instruction, zone.getId(),
+        // 恢复以数据库当前时间为起点，不能把撤权期间错过的执行当作停机补跑。
+        OffsetDateTime now = mapper.now();
+        OffsetDateTime next = reschedule ? schedule(expression, at, zone, now) : old.next();
+        if (resuming && !next.isAfter(now)) throw new InvalidPlan("一次性计划时间已过，请选择新的未来时间再恢复");
+        return new Task(id, ownerId, session, name, instruction, zone.getId(),
                 expression == null ? null : expression.toString(), catchUp, next, paused,
                 old == null ? 1 : old.configRevision() + 1);
     }
@@ -219,8 +242,8 @@ public class ScheduledTasks {
             }
             String id = UUID.randomUUID().toString();
             // 插入期次和推进计划游标在同一事务，重启后不会把同一期再登记一遍。
-            if (mapper.insertRun(id, task, scheduled) == 1 && scheduled.isAfter(task.next())) mapper.skipped(id, task.next());
-            mapper.advance(task.id(), following);
+            if (mapper.insertRun(id, task, scheduled) == 1 && scheduled.isAfter(task.next())) mapper.skipped(id, task.ownerId(), task.next());
+            mapper.advance(task, following);
             return true;
         }));
     }
@@ -243,48 +266,56 @@ public class ScheduledTasks {
         return run == null ? null : new Claim(run, proof);
     }
 
-    public Claim confirm(String owner, String session, String confirmId, boolean approved) {
+    public Claim confirm(Run pending, boolean approved) {
         String proof = proof();
-        Run run = mapper.takeConfirmation(owner, session, confirmId, digest(proof), approved);
+        Run run = mapper.takeConfirmation(pending, digest(proof), approved);
         return run == null ? null : new Claim(run, proof);
     }
 
-    public Run pending(String owner, String session) { return mapper.pending(owner, session); }
+    public Run pending(String login, String session) { return mapper.pending(login, session); }
+    public boolean scheduledConfirmation(String login, String session, String confirmId) {
+        return mapper.scheduledConfirmation(login, session, confirmId);
+    }
+    public List<RejectedConfirmation> rejections(String login, String session) {
+        return mapper.rejections(login, session);
+    }
+    public void released(RejectedConfirmation card) { mapper.released(card); }
     public String targetSession(Run run) {
         return java.util.Objects.requireNonNullElse(mapper.targetSession(run), run.session());
     }
     public boolean bind(Run run, String turn, String session) {
         if (mapper.bindTurn(run, turn, session) != 1) return false;
-        if (!session.equals(run.session())) mapper.rebind(run.taskId(), run.owner(), run.session(), session);
+        if (!session.equals(run.session())) mapper.rebind(run.taskId(), run.ownerId(), run.session(), session);
         return true;
     }
     public boolean running(Run run) { return mapper.running(run) == 1; }
     public void observedCompletion(Run run) { mapper.observedCompletion(run); }
     public OffsetDateTime renew(Claim claim) { return mapper.renew(claim.run(), digest(claim.proof())); }
     public boolean authorized(Run run) { return mapper.authorized(run); }
-    public boolean active(String owner) { return users.isActive(owner); }
+    public boolean active(long ownerId) { return mapper.allowed(ownerId); }
     public List<Run> expired() { return mapper.expired(); }
     public void defer(Run run, String reason) {
         transaction.executeWithoutResult(status -> {
-            if (mapper.lockTask(run.taskId(), run.owner()) == null)
+            if (mapper.lockTask(run.taskId(), run.ownerId()) == null)
                 mapper.settle(run, "cancelled", "计划已删除", null, null);
             else mapper.defer(run, reason);
         });
     }
     public boolean retryExpired(Run run) { return mapper.retryExpired(run) == 1; }
-    public List<Map<String, Object>> chat(String owner, String session) { return mapper.chat(owner, session); }
-    public String revision(String owner, String session) { return mapper.revision(owner, session); }
+    public List<Map<String, Object>> chat(String login, String session) { return mapper.chat(login, session); }
+    public String revision(String login, String session) { return mapper.revision(login, session); }
     public boolean attach(Run run, String id, String name) { return mapper.attach(run, id, name) == 1; }
     public boolean hasCurrentReport(Run run) { return mapper.hasCurrentReport(run); }
-    public String artifactName(String owner, String id) { return mapper.artifactName(id, owner); }
+    public String artifactName(String login, String id) { return mapper.artifactName(id, ownerId(login, null)); }
 
     public void settle(Run run, String state, String reason, String confirmId, String summary) {
         transaction.executeWithoutResult(status -> {
             // Every path that touches both tables takes the task row first.
-            Task task = run.once() ? mapper.lockTask(run.taskId(), run.owner()) : null;
+            Task task = run.once() ? mapper.lockTask(run.taskId(), run.ownerId()) : null;
             String persisted = mapper.settle(run, state, reason, confirmId, summary);
-            if (persisted != null && task != null && !List.of("awaiting_confirmation", "outcome_unknown").contains(persisted))
-                mapper.deleteTask(run.taskId(), run.owner());
+            if (persisted != null && task != null && task.next() == null
+                    && !List.of("awaiting_confirmation", "outcome_unknown").contains(persisted))
+                mapper.deleteTask(run.taskId(), run.ownerId());
         });
     }
 

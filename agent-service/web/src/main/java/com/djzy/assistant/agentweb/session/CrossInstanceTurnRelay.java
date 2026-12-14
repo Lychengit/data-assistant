@@ -111,7 +111,7 @@ public final class CrossInstanceTurnRelay {
         // 记下「接流这一刻已经跑完了几轮」：之后一旦多一轮，就是这一轮写进去了。
         // 注意只数**跑完**的轮次：历史里可能已经挂着这一轮（进行中，没有 done），
         // 拿总轮数当基线就会永远等不到「多出来一轮」（见 SessionTranscript.Trailing）。
-        int baseline = completedTurns(catalog.history(userId, sessionId));
+        int baseline = completedTurns(catalog.history(userId, sessionId, live, SessionTranscript.Trailing.RUNNING));
         // 先把用户当初问的那句话发出去：前端这一轮的气泡要有问题，否则只剩一段没头没尾的回答
         List<SseEvent> head = question(live);
         Waiting waiting = new Waiting();
@@ -172,7 +172,12 @@ public final class CrossInstanceTurnRelay {
         waiting.nextStateCheckAtMs = now + stateCheckInterval.toMillis();
         List<SessionTranscript.TurnSlice> turns;
         try {
-            turns = catalog.history(userId, sessionId);
+            // 2.1 先记入用户提问，模型可能仍在回答。当前轮次标记尚在时，不能把已写入的半轮当作完成。
+            var active = catalog.liveTurnStrict(userId, sessionId)
+                    .filter(mark -> java.util.Objects.equals(live.getTurnId(), mark.getTurnId()));
+            turns = active.isPresent()
+                    ? catalog.history(userId, sessionId, live, SessionTranscript.Trailing.RUNNING)
+                    : catalog.history(userId, sessionId);
         } catch (RuntimeException e) {
             // 读不出来（库抖了一下 / 框架改了存储格式）不算结论：继续等，窗口结束会给出交代
             log.warn("等待别的实例跑完时读会话状态失败，继续等待：sessionId={}", sessionId, e);

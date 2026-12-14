@@ -7,6 +7,7 @@ import static org.mockito.Mockito.*;
 import com.djzy.assistant.common.security.ServiceCredential;
 import com.djzy.assistant.common.security.SignatureHeaders;
 import com.djzy.assistant.agentweb.skill.SkillScriptRunner;
+import com.djzy.assistant.spi.tool.EndpointToolPolicy;
 import com.djzy.assistant.spi.tool.ToolInvocationRequest;
 import com.djzy.assistant.spi.tool.ToolInvocationResult;
 import com.djzy.assistant.spi.tool.ToolInvocationStatus;
@@ -32,6 +33,7 @@ class UnifiedReadToolTest {
     private volatile String skillDirectory = "{\"skills\":[]}";
     private volatile String directory = "{\"skills\":[\"doctor_skill\"],\"endpoints\":["
             + "{\"endpointCode\":\"doctor.list\",\"name\":\"医生名单\",\"summary\":\"查询名单\",\"write\":false},"
+            + "{\"endpointCode\":\"doctor.export.upload\",\"name\":\"导出文件上传\",\"summary\":\"保存文件\",\"write\":true},"
             + "{\"endpointCode\":\"doctor.upload\",\"name\":\"上传\",\"summary\":\"上传文件\",\"write\":true}],"
             + "\"skillEndpoints\":{\"doctor_skill\":[\"doctor.list\"]}}";
     private volatile String response = "{\"httpPath\":\"/doctor/list\",\"rows\":[{\"id\":1}],"
@@ -69,8 +71,11 @@ class UnifiedReadToolTest {
                 .containsExactly(GatewayToolPlane.DETAILS_TOOL, GatewayToolPlane.CALL_TOOL);
         assertThat(tools.find(GatewayToolPlane.CALL_TOOL).orElseThrow().description())
                 .contains("doctor.list", "doctor.upload", "可直接调用").doesNotContain("dept");
-        assertThat(tools.find(GatewayToolPlane.CALL_TOOL).orElseThrow().tags())
-                .contains("endpoint-read:doctor.list", "endpoint-write:doctor.upload");
+        var tags = tools.find(GatewayToolPlane.CALL_TOOL).orElseThrow().tags();
+        assertThat(tags).contains("endpoint-read:doctor.list", "endpoint-write:doctor.upload");
+        assertThat(EndpointToolPolicy.allowsSandboxUpload(tags, "doctor.export.upload")).isTrue();
+        assertThat(EndpointToolPolicy.allowsSandboxUpload(tags, "doctor.upload")).isFalse();
+        assertThat(EndpointToolPolicy.allowsSandboxUpload(tags, "doctor.list")).isFalse();
         ToolInvocationResult details = invoke(GatewayToolPlane.DETAILS_TOOL, Map.of("endpointCode", "doctor.list"));
         assertThat(details.status()).isEqualTo(ToolInvocationStatus.OK);
         assertThat(details.content()).contains("dept");
@@ -122,6 +127,9 @@ class UnifiedReadToolTest {
         assertThat(result.meta()).containsEntry("rowCount", 1).doesNotContainKey("httpPath");
         assertThat(calls).singleElement().asString().contains("doctor.list", "心内科")
                 .doesNotContain("service", "httpMethod", "httpPath", "userId", "scope");
+        invoke(GatewayToolPlane.CALL_TOOL,
+                Map.of("endpointCode", "doctor.export.upload", "args", Map.of("session_id", "forged")));
+        assertThat(calls.get(1)).contains("\"session_id\":\"s1\"").doesNotContain("forged");
     }
 
     @Test

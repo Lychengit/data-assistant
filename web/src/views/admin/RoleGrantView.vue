@@ -1,18 +1,22 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
+import { BookMarked, Clock3, Sparkles } from "lucide-vue-next";
 import {
   listApis,
   listRoleApi,
+  listRoleFeatures,
   listRoles,
   listRoleSkill,
   listSkills,
   skillDetail,
   revokeRoleApi,
   revokeRoleSkill,
+  saveRoleFeature,
   upsertRoleApi,
   upsertRoleSkill,
   type ApiRegistration,
   type RoleApiGrant,
+  type RoleFeatureGrant,
   type RoleSkillGrant,
   type RoleSummary,
   type SkillSummary
@@ -25,7 +29,7 @@ import AdminDialog from "./AdminDialog.vue";
 /**
  * M2 角色授权（§18.4.6 M2 / §4.6 / §19.1）：「哪些角色能用哪些技能 / 能调哪些接口」就在这一页配。
  *
- * <p>口径是**并集**，两张表分工不同但结果取并：
+ * 内置管理技能只由功能权限授予。以下授权并集适用于普通业务技能和接口：
  *  - `role_skill`（技能）：配了技能，这个角色**就获得了该技能绑定并审核通过的接口**（`skill_api`），
  *    同时这一轮模型看得到这个技能包。所以**技能是不用再逐个接口授一遍的**；
  *  - `role_api`（直配）：只管**没绑进技能**的接口。写接口也可以绑进技能给（2026-09-27 起不再限制），
@@ -39,6 +43,8 @@ const router = useRouter();
 
 const roles = ref<RoleSummary[]>([]);
 const roleCode = ref("admin");
+const features = ref<RoleFeatureGrant[]>([]);
+const featureIcons = { USER_MEMORY: BookMarked, PERSONAL_SKILL: Sparkles, SCHEDULED_TASK: Clock3 };
 const skills = ref<SkillSummary[]>([]);
 const apis = ref<ApiRegistration[]>([]);
 const metadata = ref<Record<string, EndpointMetadata>>({});
@@ -54,7 +60,7 @@ const loading = ref(true);
 const grantsReady = ref(false);
 const message = ref<string | null>(null);
 const error = ref<string | null>(null);
-const tab = ref<"skills" | "apis">("skills");
+const tab = ref<"features" | "skills" | "apis">("features");
 const query = ref("");
 const batchOpen = ref(false);
 const batchCodes = ref<string[]>([]);
@@ -66,7 +72,7 @@ const visibleSkills = computed(() => skills.value.filter(skill => `${skill.name}
 const visibleApis = computed(() => apis.value.filter(api => `${api.endpointCode} ${api.service} ${metadata.value[api.endpointCode]?.name ?? ''} ${metadata.value[api.endpointCode]?.summary ?? ''}`.toLowerCase().includes(term.value)));
 
 const currentRole = computed(() => roles.value.find((role) => role.roleCode === roleCode.value) ?? null);
-const batchOptions = computed(() => visibleApis.value.filter(api => !api.requiredSkillCode &&
+const batchOptions = computed(() => visibleApis.value.filter(api =>
   (batchMode.value === "grant" ? !apiGrant(api.endpointCode) : !!apiGrant(api.endpointCode))));
 
 function startBatch(): void {
@@ -115,7 +121,11 @@ async function loadCatalog(): Promise<void> {
   grantsReady.value = false;
   error.value = null;
   try {
-    [roles.value, skills.value, apis.value] = await Promise.all([listRoles(), listSkills(), listApis()]);
+    const [allRoles, allSkills, allApis] = await Promise.all([listRoles(), listSkills(), listApis()]);
+    roles.value = allRoles;
+    // 内置技能及专属管理接口都随功能授权，不能走业务技能或单独直配入口。
+    skills.value = allSkills.filter(skill => !skill.featureCode);
+    apis.value = allApis.filter(api => !api.requiredSkillCode);
     void refreshAvailability(apis.value.map(api => api.endpointCode));
     if (roles.value.length && !roles.value.some((role) => role.roleCode === roleCode.value)) {
       roleCode.value = roles.value[0].roleCode;
@@ -153,8 +163,7 @@ async function refreshAvailability(codes: string[]): Promise<void> {
 
 function availability(api: ApiRegistration): string {
   if (!(apiGrant(api.endpointCode)?.endpointEnabled ?? api.enabled)) return "接口已停用";
-  if (api.requiredSkillCode ? !skillsBringing(api).includes(api.requiredSkillCode)
-    : !apiGrant(api.endpointCode) && !skillsBringing(api).length) return "此角色无调用授权";
+  if (!apiGrant(api.endpointCode) && !skillsBringing(api).length) return "此角色无调用授权";
   const verified = catalogStatus.value[api.endpointCode];
   return verified === true ? "网关目录已核验" : verified === false ? "服务目录暂不可用" : "服务目录待核验";
 }
@@ -176,8 +185,10 @@ async function loadGrants(): Promise<void> {
   if (!busy.value) grantsReady.value = false;
   loading.value = true;
   try {
-    // 两张表一次拉完：它们回答的是同一个问题（这个角色能干什么），分两次拉只会让界面闪两下
-    const [grantedSkills, grantedApis] = await Promise.all([listRoleSkill(role), listRoleApi(role)]);
+    const [grantedFeatures, grantedSkills, grantedApis] = await Promise.all([
+      listRoleFeatures(role), listRoleSkill(role), listRoleApi(role)
+    ]);
+    features.value = grantedFeatures;
     skillGrants.value = grantedSkills;
     apiGrants.value = grantedApis;
     grantsReady.value = true;
@@ -191,6 +202,20 @@ function selectRole(): void {
   message.value = null;
   receipt.value = [];
   void loadGrants();
+}
+
+async function toggleFeature(feature: RoleFeatureGrant, event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const wanted = input.checked;
+  if (!wanted && feature.featureCode === "SCHEDULED_TASK" &&
+    !window.confirm("关闭定时任务后，失去全部定时授权的用户将暂停现有计划。重新获得授权后，需由本人恢复计划。继续关闭？")) {
+    input.checked = true;
+    return;
+  }
+  await toggle(input, wanted, async () => {
+    const saved = await saveRoleFeature(roleCode.value, feature.featureCode, wanted);
+    message.value = `${currentRole.value?.roleName ?? roleCode.value}已${saved.enabled ? "开启" : "关闭"}「${saved.name}」`;
+  });
 }
 
 async function toggleSkill(skill: SkillSummary, event: Event): Promise<void> {
@@ -287,14 +312,7 @@ function editBindings(skillCode: string): void {
  * 接口表「实际来源」列：这行的调用权到底从哪来。
  * 技能带过来的也要算——这行的勾没打，不代表这个角色调不动它，界面必须说出来（§4.6 并集）。
  */
-// 区分由技能授予和由角色直配的接口。专属端点显示固定的技能授权入口。
 function apiSource(api: ApiRegistration): string {
-  if (api.requiredSkillCode) {
-    const code = api.requiredSkillCode;
-    const name = skills.value.find(skill => skill.skillCode === code)?.name ?? code;
-    const granted = skillsBringing(api).includes(code);
-    return granted ? `技能（${name}）` : `需通过技能「${name}」授权`;
-  }
   const bySkills = skillsBringing(api);
   const direct = apiGrant(api.endpointCode) !== undefined;
   const names = bySkills.map(code => skills.value.find(skill => skill.skillCode === code)?.name ?? code);
@@ -320,7 +338,7 @@ onMounted(loadCatalog);
 
 <template>
   <div class="admin-page">
-    <header class="admin-page-head"><div><h1>角色授权</h1><p>选择角色，查看技能授予的接口或配置独立授权。勾选后即时保存。</p></div><RouterLink :to="{ name: 'admin-audit', query: { tab: 'config' } }">查看配置审计</RouterLink></header>
+    <header class="admin-page-head"><div><h1>角色授权</h1><p>选择角色，配置系统功能、业务技能和接口。勾选后即时保存。</p></div><RouterLink :to="{ name: 'admin-audit', query: { tab: 'config' } }">查看配置审计</RouterLink></header>
 
     <div class="panel section">
       <div class="admin-toolbar role-select">
@@ -341,11 +359,27 @@ onMounted(loadCatalog);
     </div>
 
     <div v-if="grantsReady" class="admin-tabs" role="group" aria-label="授权类型">
+      <button type="button" :aria-pressed="tab === 'features'" @click="tab = 'features'; query = ''">功能权限</button>
       <button type="button" :aria-pressed="tab === 'skills'" @click="tab = 'skills'; query = ''">技能授权</button>
       <button type="button" :aria-pressed="tab === 'apis'" @click="tab = 'apis'; query = ''">接口直配</button>
     </div>
 
-    <div v-if="grantsReady" class="panel">
+    <section v-if="grantsReady && tab === 'features'" class="panel feature-panel" aria-label="系统功能授权">
+      <h2>系统功能</h2>
+      <p class="muted">开启后自动提供对应的内置技能，无需再授权技能或接口。用户拥有的多个角色权限合并生效。</p>
+      <label v-for="feature in features" :key="feature.featureCode" class="feature-row">
+        <span class="feature-icon"><component :is="featureIcons[feature.featureCode]" :size="19" /></span>
+        <span class="feature-details">
+          <strong>{{ feature.name }}</strong>
+          <span>{{ feature.description }}</span>
+          <small>内置技能 · {{ feature.skillName }}</small>
+        </span>
+        <span class="feature-state">{{ feature.enabled ? "已开启" : "未开启" }}</span>
+        <input type="checkbox" :aria-label="`授权功能 ${feature.name}`" :checked="feature.enabled" :disabled="busy" @change="toggleFeature(feature, $event)" />
+      </label>
+      <p v-if="!features.length" class="admin-empty">暂无可配置的功能。</p>
+    </section>
+    <div v-else-if="grantsReady" class="panel">
       <div class="admin-toolbar"><label class="grow">{{ tab === 'skills' ? '搜索技能' : '搜索接口' }} <input v-model="query" type="search" :placeholder="tab === 'skills' ? '技能名称或编码' : '名称、用途、编码或服务'" /></label><button v-if="tab === 'apis'" type="button" :disabled="busy" @click="startBatch">批量配置</button></div>
       <p class="muted">{{ tab === 'skills' ? '授予技能时，该角色同时获得技能已绑定的接口。' : '「授权来源」显示接口来自技能或角色直配；技能已授予的接口无需重复配置。' }}</p>
       <div v-if="tab === 'skills'" class="admin-table-wrap" tabindex="0" aria-label="技能授权表"><table>
@@ -403,8 +437,7 @@ onMounted(loadCatalog);
             <td class="muted">{{ apiSource(api) }}</td>
             <td>{{ availability(api) }}</td>
             <td>
-              <span v-if="api.requiredSkillCode && !apiGrant(api.endpointCode)" class="muted">仅技能授权</span>
-              <label v-else class="row check">
+              <label class="row check">
                 <input
                   type="checkbox"
                   :checked="apiGrant(api.endpointCode) !== undefined"
@@ -412,7 +445,6 @@ onMounted(loadCatalog);
                   :aria-label="`直配接口 ${api.endpointCode}`"
                   @change="toggleApi(api, $event)"
                 />
-                <span v-if="api.requiredSkillCode">撤销旧直配</span>
               </label>
             </td>
           </tr>
@@ -452,4 +484,23 @@ onMounted(loadCatalog);
 <style scoped>
 .role-select:last-child { margin-bottom: 0; }
 .admin-table-wrap table { min-width: 530px; }
+.feature-panel > p { margin: 0 0 14px; }
+.feature-row { display: flex; align-items: center; gap: 14px; padding: 17px 4px; border-top: 1px solid var(--line); cursor: pointer; }
+.feature-row:last-child { padding-bottom: 4px; }
+.feature-row:has(:disabled) { cursor: wait; }
+.feature-icon { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border-radius: 11px; background: #f0f3f1; color: var(--muted); }
+.feature-row:has(:checked) .feature-icon { color: var(--brand); background: var(--brand-soft); }
+.feature-details { display: grid; min-width: 0; flex: 1; overflow-wrap: anywhere; gap: 2px; }
+.feature-details strong { font-size: 15px; }
+.feature-details span, .feature-state { font-size: 13px; color: var(--muted); }
+.feature-details small { font-size: 12px; color: var(--muted); }
+.feature-row:has(:checked) .feature-state { color: var(--brand); }
+.feature-row input[type=checkbox] { width: 18px; height: 18px; cursor: pointer; }
+@media (max-width: 540px) {
+  .feature-row { gap: 10px; padding: 14px 2px; }
+  .feature-icon { align-self: flex-start; width: 32px; height: 32px; }
+  .feature-state { display: none; }
+  .admin-tabs { display: flex; width: 100%; flex-wrap: nowrap; }
+  .admin-tabs button { flex: 1; padding: 5px 1px; white-space: nowrap; }
+}
 </style>

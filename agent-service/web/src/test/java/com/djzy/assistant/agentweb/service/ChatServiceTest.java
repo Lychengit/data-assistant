@@ -82,7 +82,13 @@ class ChatServiceTest {
         stateStore = new InMemoryAgentStateStore();
         liveTurns = new PlatformLiveTurnStore(stateStore);
         registry = new ChatSessionRegistry(256, 64);
-        catalog = new SessionCatalog(stateStore, new PlatformSessionStore(stateStore), liveTurns);
+        var owners = org.mockito.Mockito.mock(com.djzy.assistant.agentstate.SessionOwnership.class);
+        org.mockito.Mockito.when(owners.owns(org.mockito.Mockito.anyString(), org.mockito.Mockito.anyString()))
+                .thenAnswer(call -> stateStore.exists(call.getArgument(0), call.getArgument(1)));
+        org.mockito.Mockito.when(owners.sessions(org.mockito.Mockito.anyString()))
+                .thenAnswer(call -> List.copyOf(stateStore.listSessionIds(call.getArgument(0))));
+        catalog = new SessionCatalog(stateStore, new PlatformSessionStore(stateStore), liveTurns,
+                new io.agentscope.core.journal.InMemoryThreadJournalStore(), owners);
         tickets = new EntryTicketService(new InMemoryEntryTicketStore(), Duration.ofSeconds(60));
         EventLogConfig config = new EventLogConfig(dir.resolve("log"), "test", 0, 0, 0, Duration.ofHours(1));
         eventLog = new AppendOnlyEventLog(config, new FileEventLogCursorStore(config.cursorFile()));

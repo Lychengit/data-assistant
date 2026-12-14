@@ -1,5 +1,7 @@
 package com.djzy.assistant.management.repo;
 
+import com.djzy.assistant.common.api.SystemFeature;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -14,5 +16,8 @@ public interface SkillRepository {
     boolean setSkillEnabled(String skillCode, boolean enabled);
 
     record SkillSummary(String skillCode, String name, String description, String status,
-            String latestVersion, String latestStatus, Instant updatedAt, boolean databaseSkill) {}
+            String latestVersion, String latestStatus, Instant updatedAt, boolean databaseSkill) {
+        @JsonProperty("featureCode")
+        public SystemFeature featureCode() { return SystemFeature.forSkill(skillCode); }
+    }
 }

@@ -12,12 +12,12 @@ import com.djzy.assistant.agentweb.session.InMemoryTurnStopSignalStore;
 import com.djzy.assistant.agentweb.session.LiveTurnChannel;
 import com.djzy.assistant.agentweb.session.bus.InMemoryMessageBus;
 import com.djzy.assistant.agentweb.session.bus.RedisMessageBus;
+import com.djzy.assistant.agentweb.session.bus.SessionEventBus;
 import com.djzy.assistant.agentweb.session.RedisTurnStopSignalStore;
 import com.djzy.assistant.agentweb.session.InMemorySessionTurnGate;
 import com.djzy.assistant.agentweb.session.RedisSessionTurnGate;
 import com.djzy.assistant.agentweb.session.TurnStopSignalStore;
 import com.djzy.assistant.agentweb.session.TurnStopChannel;
-import io.agentscope.harness.agent.bus.MessageBus;
 import io.agentscope.harness.agent.gateway.SessionTurnGate;
 import com.djzy.assistant.agentweb.gateway.GatewayClient;
 import com.djzy.assistant.agentweb.gateway.GatewayToolPlane;
@@ -32,6 +32,9 @@ import com.djzy.assistant.agentweb.service.TurnRateLimiter;
 import com.djzy.assistant.agentweb.session.ChatSessionRegistry;
 import com.djzy.assistant.agentweb.session.CrossInstanceTurnRelay;
 import com.djzy.assistant.agentweb.session.SessionCatalog;
+import com.djzy.assistant.agentstate.ConversationJournalStore;
+import com.djzy.assistant.agentstate.SessionOwnership;
+import io.agentscope.core.journal.ThreadJournalStore;
 import com.djzy.assistant.agentweb.tool.ToolPlane;
 import com.djzy.assistant.common.eventlog.AppendOnlyEventLog;
 import com.djzy.assistant.common.bus.EventPersistConsumer;
@@ -169,7 +172,7 @@ public class AgentServiceConfig {
      * 这两条路的关系写在 {@link com.djzy.assistant.agentweb.session.TurnStopChannel} 的类注释里。
      */
     @Bean(destroyMethod = "close")
-    public TurnStopChannel turnStopChannel(MessageBus liveMessageBus) {
+    public TurnStopChannel turnStopChannel(SessionEventBus liveMessageBus) {
         return new TurnStopChannel(liveMessageBus);
     }
 
@@ -287,18 +290,21 @@ public class AgentServiceConfig {
         return new PlatformLiveTurnStore(agentStateStore);
     }
 
-    /**
-     * 会话目录（§19.4）：建会话、会话列表、历史、归档——全部**现读会话状态现算**。
-     *
-     * <p>它是「历史不再自建一套台账」的落点：从前那套 journal 既是回放位又是列表来源，
-     * 于是同一件事有两个真相；现在正文只有框架状态一份，这里只负责把它翻译成前端认的形状。
-     */
+    @Bean
+    @org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization
+    public ThreadJournalStore threadJournalStore(DataSource dataSource) {
+        return ConversationJournalStore.create(dataSource);
+    }
+
+    /** 列表读小档案，正文从共享 EVENT_LOG 还原，压缩模型上下文不会改动历史。 */
     @Bean
     public SessionCatalog sessionCatalog(
             io.agentscope.core.state.AgentStateStore agentStateStore,
             PlatformSessionStore platformSessionStore,
-            PlatformLiveTurnStore platformLiveTurnStore) {
-        return new SessionCatalog(agentStateStore, platformSessionStore, platformLiveTurnStore);
+            PlatformLiveTurnStore platformLiveTurnStore,
+            ThreadJournalStore threadJournalStore, DataSource dataSource) {
+        return new SessionCatalog(agentStateStore, platformSessionStore, platformLiveTurnStore,
+                threadJournalStore, new SessionOwnership(dataSource));
     }
 
     /**
@@ -427,7 +433,7 @@ public class AgentServiceConfig {
             ConfiguredModelProvider modelProvider,
             AgentServiceProperties properties,
             io.agentscope.core.state.AgentStateStore agentStateStore,
-            DataSource dataSource) {
+            DataSource dataSource, ThreadJournalStore threadJournalStore) {
         return new com.djzy.assistant.runtime.agentscope.AgentscopeRuntimeAdapter(
                 modelProvider,
                 agentStateStore,
@@ -436,7 +442,7 @@ public class AgentServiceConfig {
                 java.nio.file.Path.of(properties.getWorkspaceDir(), "agentscope-workspace"),
                 workspaceStore(properties, dataSource),
                 sandboxSettings(properties, dataSource),
-                confirmRegistrar(dataSource));
+                confirmRegistrar(dataSource), threadJournalStore);
     }
 
     /**
@@ -586,22 +592,11 @@ public class AgentServiceConfig {
     }
 
     /**
-     * 跨副本实时续看用的共享总线（H-01）：框架 {@code MessageBus} 的 Redis 实现。
-     *
-     * <p>为什么是我们实现框架的接口、而不是用框架自带的实现：框架 2.0.3 只带了一个
-     * {@code WorkspaceMessageBus}，它把消息写进「工作区文件系统」，服务的是 agent **内部**的
-     * 收件箱 / 异步工具 / 子代理——那些能力平台一律关闭（ADR-31 基线）。接入层要的是「会话时间线」
-     * 那组语义（{@code sessionPublishEvent / sessionReadEvents}），所以这里保留框架的接口与默认方法，
-     * 只把底座换成 Redis（细节与理由都在 RedisMessageBus 的类注释里）。
-     *
-     * <p>键前缀带上 {@code agent-service}：与事件队列、轮次闸门同一条纪律——同一个 Redis 上
-     * 可能有别的系统在跑，键必须自带归属。
-     *
-     * <p>日志 TTL 两小时：它只是「这一轮正在跑」的临时数据（会话正文的权威始终是 PG 里的框架状态），
-     * 跑完一段时间后自己消失，不需要任何清理任务。
+     * 会话事件总线只负责短期回放和停止推送。Redis 中的会话日志在最后一次写入两小时后过期，
+     * 每个会话最多保留 1000 条事件。完整聊天记录由会话存储负责。
      */
     @Bean(destroyMethod = "close")
-    public MessageBus liveMessageBus(
+    public SessionEventBus liveMessageBus(
             AgentServiceProperties properties,
             ObjectProvider<StringRedisTemplate> redisProvider,
             ObjectProvider<RedisConnectionFactory> connectionProvider) {
@@ -620,15 +615,9 @@ public class AgentServiceConfig {
         return new InMemoryMessageBus();
     }
 
-    /**
-     * 「这一轮正在产出什么」的跨副本共享口（H-01）：写与读都在这里，调用方（ChatService /
-     * CrossInstanceTurnRelay）只跟它打交道，不直接碰框架的总线接口。
-     *
-     * <p>每次读的上限 200 条：日志本身有上限（框架每条会话事件给的是 1000 条），一次读太多
-     * 也没有意义——追实时是一批一批往前赶的，读到多少、游标就走到哪。
-     */
+    /** 每次按游标读取至多 200 条实时事件，连接恢复后分批下发。 */
     @Bean
-    public LiveTurnChannel liveTurnChannel(MessageBus liveMessageBus) {
+    public LiveTurnChannel liveTurnChannel(SessionEventBus liveMessageBus) {
         return new LiveTurnChannel(liveMessageBus, 200);
     }
 

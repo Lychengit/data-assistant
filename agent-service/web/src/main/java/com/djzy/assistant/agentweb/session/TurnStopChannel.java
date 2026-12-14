@@ -1,6 +1,6 @@
 package com.djzy.assistant.agentweb.session;
 
-import io.agentscope.harness.agent.bus.MessageBus;
+import com.djzy.assistant.agentweb.session.bus.SessionEventBus;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -10,50 +10,20 @@ import org.slf4j.LoggerFactory;
 import reactor.core.Disposable;
 
 /**
- * 「这一轮请停下来」的**推送口**（H-09）：别的实例一点停止，本实例当场把这一轮取消掉。
- *
- * <h2>它补的是哪一段</h2>
- *
- * <p>停止这件事本来就能跨实例：{@link TurnStopSignalStore} 会把信号写进共享存储，
- * 真正在跑那一轮的实例**在下一个流事件上**看到它，然后取消运行时。正确性没问题，
- * 但延迟取决于「下一个事件什么时候来」——模型正卡在一次很慢的工具调用上时，
- * 用户点了停止，界面上要愣好一会儿才停（台账 L-07 记的就是这一条）。
- *
- * <p>现在多一条路：点停止的实例顺手往共享总线上推一条消息，**每个实例都常驻订阅**，
- * 收到就把本地那一轮取消掉，不用等下一个事件。两条路同时存在、互不依赖：
- * <ul>
- *   <li><b>推送</b>负责快：能不能收到取决于订阅在不在线（单实例内存版、订阅断线时收不到）；</li>
- *   <li><b>信号键</b>负责一定能到：接不到推送时，下一个流事件照样会看到那个带 TTL 的键（就是原来那套）。</li>
- * </ul>
- * 也就是说：推送丢了不会「停不下来」，只会「慢一点」——这正是它能做得这么简单的原因。
- *
- * <h2>为什么底座用框架的 {@link MessageBus}，不自己写一套 Redis Pub/Sub</h2>
- *
- * <p>平台已经有这条总线的两套实现（{@code RedisMessageBus} / {@code InMemoryMessageBus}，H-01 落地的），
- * 连订阅容器与停机都在里面处理好了。停止推送需要的正是「指定频道、推一条、订一条」这三件事，
- * 所以这里只做一个**薄适配**：把「哪个用户的哪一轮」装进信封，别的都交给总线。
- * 换来的是：不用多一套 Redis 连接管理、不用多一套配置开关，多副本该有的行为它已经验证过。
- *
- * <p>随之而来的一个口径：**推送的传输跟着 {@code agent-service.live-bus} 走**（默认 redis）。
- * 单机开发把它设成 {@code memory} 时，推送就只在本进程里生效——跨实例停止仍然成立（走信号键），
- * 只是回到「下一个事件才停」的旧延迟。这两件事的关系写在 {@code application.yml} 里。
+ * 实时推送停止请求，让执行端在等待工具返回期间也能尽快取消。
+ * 推送随 agent-service.live-bus 配置走 Redis 或进程内订阅。
+ * 如果推送未到，执行端仍会在下一个流事件检查 {@link TurnStopSignalStore} 中的信号。
  */
 public final class TurnStopChannel implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(TurnStopChannel.class);
-
-    /**
-     * 频道名。带 {@code agent-service} 前缀是纪律：同一个 Redis 上可能有别的系统在跑，
-     * 频道名和键一样必须自带归属（与轮次闸门、事件队列同一条规矩）。
-     */
-    private static final String CHANNEL = "agent-service:turn-stop";
 
     /** 信封字段。三个都是必填，缺一个就不知道该停谁的哪一轮。 */
     private static final String FIELD_USER = "userId";
     private static final String FIELD_SESSION = "sessionId";
     private static final String FIELD_TURN = "turnId";
 
-    private final MessageBus bus;
+    private final SessionEventBus bus;
 
     /**
      * 收到推送后要做什么。正常部署只有一个（{@code ChatService} 在构造时注册自己那一个）。
@@ -67,7 +37,7 @@ public final class TurnStopChannel implements AutoCloseable {
     /** 订阅句柄：只为停机时能干净地退订，业务上不需要它。 */
     private volatile Disposable subscription;
 
-    public TurnStopChannel(MessageBus bus) {
+    public TurnStopChannel(SessionEventBus bus) {
         this.bus = bus;
     }
 
@@ -85,7 +55,7 @@ public final class TurnStopChannel implements AutoCloseable {
         if (subscription != null) {
             return;
         }
-        subscription = bus.subscribe(CHANNEL)
+        subscription = bus.stopSignals()
                 .subscribe(this::dispatch, error -> log.warn(
                         "停止推送订阅中断（跨实例停止会退回按键轮询）：{}", error.toString()));
     }
@@ -102,9 +72,7 @@ public final class TurnStopChannel implements AutoCloseable {
         envelope.put(FIELD_SESSION, sessionId);
         envelope.put(FIELD_TURN, turnId);
         try {
-            bus.publish(CHANNEL, envelope).subscribe(ignored -> {}, error -> log.warn(
-                    "停止推送失败（将退回按键轮询，停得掉但慢一点）：sessionId={} turnId={}",
-                    sessionId, turnId, error));
+            bus.publishStop(envelope);
         } catch (RuntimeException e) {
             log.warn("停止推送失败（将退回按键轮询，停得掉但慢一点）：sessionId={} turnId={}", sessionId, turnId, e);
         }

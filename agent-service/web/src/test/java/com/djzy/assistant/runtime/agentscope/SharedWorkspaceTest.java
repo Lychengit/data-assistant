@@ -19,10 +19,8 @@ import io.agentscope.harness.agent.filesystem.model.ReadResult;
 import io.agentscope.harness.agent.filesystem.remote.RemoteFilesystem;
 import io.agentscope.harness.agent.filesystem.remote.store.BaseStore;
 import java.nio.file.Path;
-import java.sql.Connection;
 import java.util.ArrayList;
 import java.util.List;
-import java.sql.Statement;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -65,12 +63,11 @@ class SharedWorkspaceTest {
     void setUp() throws Exception {
         dataSource = new JdbcDataSource();
         dataSource.setURL("jdbc:h2:mem:shared-workspace-" + System.nanoTime()
-                + ";DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;MODE=PostgreSQL");
+                + ";DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
         dataSource.setUser("sa");
         dataSource.setPassword("");
         createTables();
-        // 会话状态也必须是「分布式」的：框架在装共享工作区时会检查这一点（见下面那条用例），
-        // 所以这里用的是生产同一个实现（JDBC 状态库 + H2 方言）。
+        // 使用生产同一个 JDBC 实现，测试方言为 H2。
         stateStore = PlatformAgentStateStore.create(dataSource);
         storeForA = PlatformWorkspaceStore.create(dataSource);
         storeForB = PlatformWorkspaceStore.create(dataSource);
@@ -120,17 +117,16 @@ class SharedWorkspaceTest {
     }
 
     @Test
-    void 会话状态是本机实现时_框架不许接共享工作区() {
-        // 这是框架自己的规矩：工作区共享了、会话状态却只在本进程里，多副本就会「文件是同一份、状态各是各的」，
-        // 于是它干脆拒绝装配。这条用例把这个规矩钉住——将来谁想把状态库换成本地实现，会在这里被拦住。
-        AgentscopeRuntimeAdapter localState = new AgentscopeRuntimeAdapter(NO_MODEL, null, workspaceDir("local-state"), storeForA);
-
-        IllegalStateException failure = assertThrows(
-                IllegalStateException.class, () -> filesystem(localState, "u-1", "s-1"));
-
-        assertTrue(
-                String.valueOf(failure.getMessage()).contains("distributed"),
-                "报错要说清是「缺分布式会话状态」：" + failure.getMessage());
+    void 会话日志由平台显式配置为共享存储() {
+        // beta2 已不检查本地状态与工作区的组合，验证项目实际依赖的跨节点日志。
+        var journalA = com.djzy.assistant.agentstate.ConversationJournalStore.create(dataSource);
+        var journalB = com.djzy.assistant.agentstate.ConversationJournalStore.create(dataSource);
+        var state = io.agentscope.core.state.AgentState.builder().sessionId("s-1").userId("u-1").build();
+        new com.djzy.assistant.agentweb.session.SessionJournal(journalA).initialize("u-1", "s-1", state);
+        var rc = ctx("u-1", "s-1");
+        var key = new io.agentscope.core.agent.ThreadKey("u-1", AgentscopeRuntimeAdapter.AGENT_NAME,
+                "s-1", rc.getThreadId());
+        assertEquals(1, journalB.open(key, rc).head().seq());
     }
 
     @Test
@@ -191,28 +187,7 @@ class SharedWorkspaceTest {
 
     /** 表由迁移脚本建，不由应用建；用例里就地建两张同口径的表（H2 侧两处 CLOB/TEXT 差异照着框架方言抄）。 */
     private void createTables() throws Exception {
-        String ddl = "CREATE TABLE agentscope_store ("
-                + "  namespace_path VARCHAR(2048) NOT NULL,"
-                + "  item_key       VARCHAR(255)  NOT NULL,"
-                + "  value_json     CLOB          NOT NULL,"
-                + "  version        BIGINT        NOT NULL,"
-                + "  updated_at     BIGINT        NOT NULL,"
-                + "  PRIMARY KEY (namespace_path, item_key)"
-                + ")";
-        String sessions = "CREATE TABLE agentscope_sessions ("
-                + "  session_id  VARCHAR(255) NOT NULL,"
-                + "  state_key   VARCHAR(255) NOT NULL,"
-                + "  item_index  INT          NOT NULL DEFAULT 0,"
-                + "  state_data  CLOB         NOT NULL,"
-                + "  version     BIGINT       NOT NULL DEFAULT 0,"
-                + "  created_at  TIMESTAMP    DEFAULT CURRENT_TIMESTAMP,"
-                + "  updated_at  TIMESTAMP    DEFAULT CURRENT_TIMESTAMP,"
-                + "  PRIMARY KEY (session_id, state_key, item_index)"
-                + ")";
-        try (Connection conn = dataSource.getConnection();
-                Statement stmt = conn.createStatement()) {
-            stmt.execute(ddl);
-            stmt.execute(sessions);
-        }
+        // 测试内存库由 SDK 根据当前版本建全套表，生产仍统一使用迁移。
+        io.agentscope.extensions.jdbc.dialect.AbstractJdbcDialect.from(dataSource).autoCreateTable(true).build();
     }
 }

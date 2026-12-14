@@ -204,7 +204,7 @@ class SandboxIsolationTest {
         middleware.releaseForCall(aliceCall);
 
         assertEquals(
-                List.of("enter:USER:alice", "create:c-1", "exit:USER:alice"),
+                List.of("enter:USER:" + AGENT_NAME + "/alice", "create:c-1", "exit:USER:" + AGENT_NAME + "/alice"),
                 timeline,
                 "顺序必须是「先拿锁 → 再建容器 → 整轮跑完才松手」。锁名里带用户，否则就退化成一把全局锁（一个人跑脚本、全院排队）；松手在 release 之后，所以「同一个用户两轮并发」的那个窗口正好被挡住");
     }

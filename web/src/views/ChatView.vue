@@ -1,15 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
-import { ArrowDown, ArrowRight, ArrowUp, ChartNoAxesCombined, ChevronRight, CircleAlert, Clock3, Database, LibraryBig, Menu, SlidersHorizontal, Square } from "lucide-vue-next";
+import { ArrowDown, ArrowRight, ArrowUp, ChartNoAxesCombined, ChevronRight, CircleAlert, Clock3, Database, LibraryBig, Menu, MessageCircleOff, SlidersHorizontal, Sparkles, Square } from "lucide-vue-next";
 import * as agent from "@/api/agent";
 import { ApiError } from "@/api/http";
 import { currentCapabilities, type EndpointMetadata } from "@/api/workbench";
+import { setTemporary, type PersonalSource } from "@/api/personal";
 import ChatHistory from "@/components/ChatHistory.vue";
+import PersonalPanel from "@/components/PersonalPanel.vue";
 import TurnBlock from "@/components/TurnBlock.vue";
 import AdminDialog from "./admin/AdminDialog.vue";
 import { ChatStream, type StreamEvent, type StreamStatus } from "@/lib/sse";
 import { applyEvent, newTurn, type Turn } from "@/lib/turn";
+import { usePersonalState } from "@/lib/usePersonalState";
 import { auth, ensureFreshToken } from "@/stores/auth";
 
 /**
@@ -51,20 +54,25 @@ const sessionsLoaded = ref(false);
 const sessionsFailed = ref(false);
 /** 正在归档 / 取消归档的会话号：期间禁掉那个按钮，免得连点两下发两次相反的请求 */
 const archiving = ref<string | null>(null);
-const navigationLocked = computed(() => busy.value || confirming.value || stopping.value);
+const changingTemporary = ref(false);
+const navigationLocked = computed(() => busy.value || confirming.value || stopping.value || changingTemporary.value);
 const currentTitle = computed(() =>
   sessions.value.find((item) => item.sessionId === sessionId.value)?.title
   || turns.value.find((turn) => !turn.scheduledLabel)?.question
   || (sessionId.value ? "当前对话" : "新对话")
 );
 const endpoints = ref<EndpointMetadata[]>([]);
-const plansAvailable = computed(() => endpoints.value.some(item => item.endpointCode === "scheduled-task.list"));
+const { personal, personalFailed, refreshPersonal, memoryAvailable, skillsAvailable, plansAvailable } = usePersonalState(sessionId);
+type PanelSection = "preference" | "skill" | "settings";
+const panel = ref<{ initial: PanelSection; skillCode?: string } | null>(null);
+// 记忆建议里可能有用户原话。预填草稿只在输入框中保留，用户发送后按正常聊天处理。
+let personalDraft = false;
 const suggestions = computed(() => [
   { icon: LibraryBig, tone: "sage", name: "查知识库", prompt: "我可以访问哪些知识库？列出它们支持的检索方式。" },
   { icon: Database, tone: "blue", name: "分析业务数据", prompt: "我可以查询哪些业务数据？给出一个适合我的分析示例。" },
   { icon: Clock3, tone: "sand", name: "查看定时任务", prompt: "查看我有哪些定时任务，并列出各任务的下次执行时间。" }
 ].filter((_, index) => index === 0 ? endpoints.value.some(item => item.endpointCode.startsWith("knowledge."))
-  : index === 1 ? endpoints.value.some(item => !/^(knowledge\.|scheduled-task\.)/.test(item.endpointCode))
+  : index === 1 ? endpoints.value.some(item => !item.requiredSkillCode && !item.endpointCode.startsWith("knowledge."))
   : plansAvailable.value));
 const renaming = ref(false);
 const renameBusy = ref(false);
@@ -78,6 +86,8 @@ const renameError = ref("");
  * 按钮就会「点不动」或者「停不下来」。
  */
 const runningTurn = computed(() => turns.value.find((turn) => turn.status === "running") ?? null);
+const usedSkill = computed(() => skillsAvailable.value && !runningTurn.value && !historyLoading.value && !historyFailed.value
+  ? personal.value?.usedSkill : null);
 /** 停下之后状态行上的那句话：接口响应和收流事件两处都会用到，抽出来免得同一件事两种说法 */
 const STOPPED_HINT = "已停止这一轮，可以接着问下一轮";
 
@@ -86,7 +96,7 @@ let stream: ChatStream | null = null;
 let pendingTicket: string | null = null;
 let active: Turn | null = null;
 
-/** 会话快照：刷新页面后靠它把会话与光标接回来（§19.4 刷新不丢答案）。 */
+/** 只保存上次打开的会话编号。刷新后由服务端按登录人回放，不在本地缓存回答、工具参数或记忆。 */
 const storageKey = `doctor-assistant.chat.${encodeURIComponent(auth.userId ?? "")}`;
 
 function draftKey(id: string | null): string { return `${storageKey}.draft.${id ?? "new"}`; }
@@ -97,9 +107,65 @@ function readDraft(id: string | null): string {
 function writeDraft(id: string | null, text: string): void {
   if (!auth.userId) return;
   try {
-    if (text) sessionStorage.setItem(draftKey(id), text);
+    if (text && !personalDraft) sessionStorage.setItem(draftKey(id), text);
     else sessionStorage.removeItem(draftKey(id));
   } catch { /* 草稿仍保留在当前输入框。 */ }
+}
+
+async function showPanel(initial: PanelSection, skillCode?: string): Promise<void> {
+  historyDrawer.value?.close();
+  await refreshPersonal();
+  if (!personal.value || disposed) return;
+  const allowed = initial === "preference" ? memoryAvailable.value : initial === "skill" ? skillsAvailable.value : true;
+  panel.value = allowed ? { initial, skillCode } : { initial: "settings" };
+}
+
+function prefillPersonal(text: string): void {
+  if (question.value.trim() && !window.confirm("要用这条提示替换输入框里的草稿吗？")) return;
+  panel.value = null;
+  personalDraft = true;
+  question.value = text;
+  void nextTick(() => composerInput.value?.focus({ preventScroll: true }));
+}
+
+function saveSkill(turn: Turn): void {
+  const subject = turn.question.length > 60 ? turn.question.slice(0, 60) + "…" : turn.question;
+  const ref = turn.runtimeTurnId ? "（原轮次 " + turn.runtimeTurnId + "）" : "";
+  prefillPersonal("请回看本次对话中关于「" + subject + "」的回答" + ref + "，将相关步骤、规则和输出要求保存为我的个人技能。");
+}
+
+function showSource(source: PersonalSource): void {
+  if (navigationLocked.value) return;
+  panel.value = null;
+  void openSession(source.sessionId, sessionId.value === source.sessionId, source.turnId);
+}
+
+async function ensureSession(): Promise<string> {
+  if (!sessionId.value) {
+    const id = await agent.createSession();
+    if (disposed) return id;
+    sessionId.value = id;
+    writeDraft(sessionId.value, question.value);
+    writeDraft(null, "");
+  }
+  return sessionId.value;
+}
+
+async function toggleTemporary(): Promise<void> {
+  if (!personal.value || navigationLocked.value || historyLoading.value || historyFailed.value || runningTurn.value) return;
+  changingTemporary.value = true;
+  const enabled = !personal.value.temporary;
+  try {
+    const id = await ensureSession();
+    if (disposed) return;
+    await setTemporary(id, enabled);
+    streamDetail.value = null;
+  } catch (reason) {
+    reportError(reason);
+  } finally {
+    await refreshPersonal();
+    changingTemporary.value = false;
+  }
 }
 
 async function saveTitle(): Promise<void> {
@@ -116,52 +182,19 @@ async function saveTitle(): Promise<void> {
   finally { renameBusy.value = false; }
 }
 
-interface ChatSnapshot {
-  sessionId: string;
-  lastSeq: number | null;
-  turns: Turn[];
-}
-
-function persist(): void {
+watch(sessionId, id => {
   if (!auth.userId) return;
   try {
-    if (!sessionId.value) {
-      sessionStorage.removeItem(storageKey);
-      return;
-    }
-    const snapshot: ChatSnapshot = { sessionId: sessionId.value, lastSeq: lastSeq.value, turns: turns.value };
-    sessionStorage.setItem(storageKey, JSON.stringify(snapshot));
-  } catch {
-    // 完整历史仍在服务端。浏览器缓存空间耗尽时不影响继续接收回复。
-  }
-}
+    if (id) sessionStorage.setItem(storageKey, id);
+    else sessionStorage.removeItem(storageKey);
+  } catch { /* 浏览器存储不可用时仍可从历史列表重新进入对话。 */ }
+});
 
-function restoreChat(): void {
-  sessionStorage.removeItem("doctor-assistant.chat");
-  const raw = sessionStorage.getItem(storageKey);
-  if (!raw) {
-    return;
-  }
+function lastSession(): string | null {
   try {
-    const saved = JSON.parse(raw) as ChatSnapshot;
-    if (!saved.sessionId || !Array.isArray(saved.turns) || !saved.turns.length) {
-      sessionStorage.removeItem(storageKey);
-      return;
-    }
-    sessionId.value = saved.sessionId;
-    lastSeq.value = saved.lastSeq ?? null;
-    turns.value = saved.turns;
-    // 必须从 ref 里读回来：读取时才拿得到响应式代理（见 pushTurn）
-    active = turns.value[turns.value.length - 1];
-    // 只有「还没跑完」的轮次值得续看：已收过 done 的轮次没有可补的尾巴，
-    // 拿末尾的 afterSeq 去连只会挂在那儿等服务端超时。
-    if (active.status === "running") {
-      streamStatus.value = "closed";
-      streamDetail.value = "已接回上次的会话，点「重新连接」从上次的位置接着看";
-    }
-  } catch {
-    sessionStorage.removeItem(storageKey);
-  }
+    const id = sessionStorage.getItem(storageKey);
+    return sessions.value.some(item => item.sessionId === id) ? id : null;
+  } catch { return null; }
 }
 
 /**
@@ -207,7 +240,7 @@ async function toggleArchive(item: agent.SessionSummary): Promise<void> {
 }
 
 /** 切换历史会话：先摘掉旧连接，再用回放事件重建整个对话。 */
-async function openSession(id: string, refresh = false): Promise<void> {
+async function openSession(id: string, refresh = false, sourceTurn?: string): Promise<void> {
   if (navigationLocked.value || disposed) return;
   historyDrawer.value?.close();
   if (!refresh && id === sessionId.value) return;
@@ -216,6 +249,7 @@ async function openSession(id: string, refresh = false): Promise<void> {
   detachStream();
   sessionId.value = id;
   if (!refresh) {
+    personalDraft = false;
     question.value = readDraft(id);
     followLatest.value = true;
     turns.value = [];
@@ -265,10 +299,12 @@ async function openSession(id: string, refresh = false): Promise<void> {
   } finally {
     if (!disposed && request === historyRequest) {
       historyLoading.value = false;
-      persist();
-      const turn = typeof route.query.turn === "string" && route.query.session === id ? route.query.turn : "";
+      const turn = sourceTurn ?? (typeof route.query.turn === "string" && route.query.session === id ? route.query.turn : "");
       await nextTick();
-      const target = turn ? document.getElementById(`turn-${turn}`) : null;
+      if (disposed || request !== historyRequest) return;
+      // 记忆来源记录原始轮次号，聊天回放的展示编号可能随历史重建而变化。
+      const linked = turn && (turns.value.find(t => t.runtimeTurnId === turn) ?? turns.value.find(t => t.id === turn));
+      const target = linked ? document.getElementById(`turn-${linked.id}`) : null;
       if (target) target.scrollIntoView({ block: "start" });
       else if (turn && !historyFailed.value) streamDetail.value = "找不到这条原回复";
       else await scrollToEnd();
@@ -284,7 +320,7 @@ let scheduleSession: string | null = null;
 // 当前聊天空闲时，比较后台执行修订号。只有发生变化才重新请求完整聊天历史。
 async function checkScheduledReplies(): Promise<void> {
   const id = sessionId.value;
-  if (!id || disposed || checkingSchedule || document.hidden || historyLoading.value || navigationLocked.value || runningTurn.value || needsReconnect.value) return;
+  if (!plansAvailable.value || !id || disposed || checkingSchedule || document.hidden || historyLoading.value || navigationLocked.value || runningTurn.value || needsReconnect.value || panel.value) return;
   checkingSchedule = true;
   try {
     const revision = await agent.scheduledRevision(id);
@@ -295,6 +331,7 @@ async function checkScheduledReplies(): Promise<void> {
     }
     if (scheduleRevision !== revision) {
       await openSession(id, true);
+      void refreshPersonal();
       if (sessionId.value === id && !streamDetail.value) scheduleRevision = revision;
     }
   } catch {
@@ -315,14 +352,10 @@ async function send(): Promise<void> {
   streamDetail.value = null;
   try {
     if (!(await ensureFreshToken()) || disposed) return;
-    if (!sessionId.value) {
-      sessionId.value = await agent.createSession();
-      if (disposed) return;
-      writeDraft(sessionId.value, question.value);
-      writeDraft(null, "");
-    }
+    const id = await ensureSession();
+    if (disposed) return;
     // 先向已登录接口提交文字拿到入场券，再用券订阅 SSE，登录令牌留在正常 API 请求头。
-    const ticket = await agent.startTurn(sessionId.value, text);
+    const ticket = await agent.startTurn(id, text);
     if (disposed) return;
     if (question.value.trim() === text) question.value = "";
     // 游标**不清零**：同一会话的下一轮从上一轮结束的 seq 往后接，否则服务端会把整段重播回来
@@ -330,7 +363,6 @@ async function send(): Promise<void> {
     active.runtimeTurnId = ticket.turnId;
     followLatest.value = true;
     pendingTicket = ticket.ticket;
-    persist();
     attach();
     // 这一轮把新会话带进了列表（标题就是刚问的这句），刷新一次让左侧跟上
     void loadSessions();
@@ -398,6 +430,7 @@ function attach(): void {
         lastSeq.value = event.seq;
       }
       if (event.name === "done") {
+        void refreshPersonal();
         // 收流后主动关：不自闭的话服务端会一直挂着这条连接
         self.close();
         streamStatus.value = "closed";
@@ -407,7 +440,6 @@ function attach(): void {
           streamDetail.value = STOPPED_HINT;
         }
       }
-      persist();
       void scrollToEnd();
     },
     onStatus: (status, detail) => {
@@ -422,7 +454,6 @@ function attach(): void {
         needsReconnect.value = true;
         streamDetail.value = reason;
       }
-      persist();
     }
   });
   stream = self;
@@ -444,7 +475,6 @@ async function reconnect(): Promise<void> {
   streamDetail.value = null;
   active.status = "running";
   active.error = null;
-  persist();
   attach();
 }
 
@@ -479,7 +509,6 @@ async function stopGenerating(): Promise<void> {
     const result = await agent.stopTurn(sessionId.value, turn.runtimeTurnId ?? turn.id);
     if (turn.status === "running") streamDetail.value = result.state === "switched"
       ? "当前轮次已切换，请刷新聊天" : result.stopped ? "已请求停止，等待执行结束" : "这一轮已结束，可重新读取聊天";
-    persist();
   } catch (error) {
     reportError(error);
   } finally {
@@ -498,6 +527,7 @@ function newSession(): void {
   historyRequest++;
   detachStream();
   sessionId.value = null;
+  personalDraft = false;
   turns.value = [];
   active = null;
   question.value = readDraft(null);
@@ -508,7 +538,6 @@ function newSession(): void {
   streamStatus.value = "idle";
   streamDetail.value = null;
   needsReconnect.value = false;
-  persist();
   void nextTick(() => composerInput.value?.focus({ preventScroll: true }));
 }
 
@@ -577,16 +606,14 @@ onMounted(async () => {
   await loadSessions();
   if (disposed) return;
   if (firstRead === historyRequest && !busy.value && !sessionId.value && !question.value) {
-    restoreChat();
     // 新标签页优先接回最近未归档的对话。
     const linked = typeof route.query.session === "string" ? route.query.session : null;
-    const previous = linked ?? sessionId.value ?? sessions.value.find((item) => !item.archived)?.sessionId;
-    if (previous) {
-      if (sessionId.value === previous) question.value = readDraft(previous);
-      await openSession(previous, sessionId.value === previous);
-    } else question.value = readDraft(null);
+    const previous = linked ?? lastSession() ?? sessions.value.find((item) => !item.archived)?.sessionId;
+    if (previous) await openSession(previous);
+    else question.value = readDraft(null);
   }
   if (disposed) return;
+  if (!sessionId.value) void refreshPersonal();
   void checkScheduledReplies();
   schedulePoll = window.setInterval(checkScheduledReplies, 5000);
   document.addEventListener("visibilitychange", checkScheduledReplies);
@@ -596,11 +623,11 @@ onBeforeUnmount(() => {
   disposed = true;
   window.clearInterval(schedulePoll);
   document.removeEventListener("visibilitychange", checkScheduledReplies);
-  persist();
   detachStream();
 });
 
 watch(question, async () => {
+  if (!question.value) personalDraft = false;
   writeDraft(sessionId.value, question.value);
   await nextTick();
   const input = composerInput.value;
@@ -608,6 +635,7 @@ watch(question, async () => {
   input.style.height = "auto";
   input.style.height = `${Math.min(input.scrollHeight, 170)}px`;
 });
+watch(personalFailed, failed => { if (failed) panel.value = null; });
 watch(() => [route.query.session, route.query.turn], () => {
   if (typeof route.query.session === "string") void openSession(route.query.session, route.query.session === sessionId.value);
 });
@@ -615,6 +643,9 @@ watch(() => [route.query.session, route.query.turn], () => {
 
 <template>
   <div class="chat-layout">
+    <PersonalPanel v-if="panel && personal" :initial="panel.initial" :state="personal" :skill-code="panel.skillCode"
+      @close="panel = null" :refresh="refreshPersonal" @prompt="prefillPersonal" @source="showSource"
+      @fresh="panel = null; newSession()" />
     <AdminDialog :open="renaming" title="修改聊天名称" :busy="renameBusy" @close="renaming = false">
       <form @submit.prevent="saveTitle">
         <label>聊天名称<input v-model="renameTitle" maxlength="120" required /></label>
@@ -624,11 +655,13 @@ watch(() => [route.query.session, route.query.turn], () => {
     </AdminDialog>
     <div class="desktop-history">
       <ChatHistory :sessions="sessions" :selected="sessionId" :loaded="sessionsLoaded" :failed="sessionsFailed"
+        :memory-available="memoryAvailable" :skills-available="skillsAvailable" @personal="showPanel"
         :archiving="archiving" :navigation-locked="navigationLocked"
         @new="newSession" @open="openSession" @archive="toggleArchive" @retry="loadSessions" />
     </div>
     <dialog ref="historyDrawer" class="history-drawer" aria-label="历史对话" @click.self="historyDrawer?.close()">
       <ChatHistory drawer :sessions="sessions" :selected="sessionId" :loaded="sessionsLoaded" :failed="sessionsFailed"
+        :memory-available="memoryAvailable" :skills-available="skillsAvailable" @personal="showPanel"
         :archiving="archiving" :navigation-locked="navigationLocked"
         @new="newSession" @open="openSession" @archive="toggleArchive" @retry="loadSessions" @close="historyDrawer?.close()" />
     </dialog>
@@ -661,6 +694,10 @@ watch(() => [route.query.session, route.query.turn], () => {
         <button v-if="historyFailed && sessionId" type="button" @click="openSession(sessionId, true)">重新加载</button>
         <button v-else-if="needsReconnect" type="button" @click="reconnect">继续接收</button>
       </div>
+      <div v-if="personalFailed" class="chat-notice" role="status">
+        <CircleAlert :size="16" /><span>暂时无法核对功能权限与临时对话设置。</span>
+        <button type="button" @click="refreshPersonal">重试</button>
+      </div>
       <div class="transcript-pane">
         <div ref="scroller" class="transcript-scroll" @scroll.passive="updateScroll">
           <div v-if="historyLoading && !turns.length" class="loading-state" role="status">正在加载对话…</div>
@@ -678,6 +715,7 @@ watch(() => [route.query.session, route.query.turn], () => {
           </div>
           <div v-else-if="turns.length" class="transcript">
             <TurnBlock v-for="turn in turns" :id="`turn-${turn.id}`" :key="turn.id" :turn="turn" :session-id="sessionId" :show-reasoning="showReasoning"
+              :skills-available="skillsAvailable" @save-skill="saveSkill(turn)"
               :confirm-pending="confirming" @confirm="(id, approved) => answerConfirm(turn, id, approved)"
               @use-candidate="suggest" />
           </div>
@@ -688,10 +726,24 @@ watch(() => [route.query.session, route.query.turn], () => {
       </div>
 
       <footer class="composer-area">
+        <div v-if="usedSkill" class="usage" role="status">
+          <Sparkles :size="14" /><span :title="usedSkill.name">上次采用「{{ usedSkill.name }}」</span>
+          <button type="button" @click="showPanel('skill', usedSkill.skillCode)">查看步骤</button>
+          <button type="button" title="在输入框中要求不使用此技能，发送后重新处理"
+            @click="prefillPersonal('这次请不要使用我的个人技能「' + usedSkill.name + '」，重新处理上一条请求。')">本次不用</button>
+        </div>
+        <div v-if="memoryAvailable && personal?.temporary" class="usage" role="status">
+          临时对话仍保留聊天记录，不使用跨对话记忆，也不会自动学习。{{ skillsAvailable ? '个人技能仍可使用。' : '' }}
+        </div>
         <form class="composer" @submit.prevent="send">
           <textarea ref="composerInput" v-model="question" rows="1" placeholder="输入你的问题…"
             aria-label="给数据助手发消息" :disabled="historyFailed" @keydown.enter="onComposerEnter"></textarea>
           <div class="composer-toolbar">
+            <button v-if="memoryAvailable && (personal?.memoryEnabled || personal?.temporary)" type="button" class="temporary"
+              :aria-pressed="personal?.temporary" :disabled="navigationLocked || !!runningTurn || historyFailed || historyLoading"
+              title="本对话保留聊天记录，暂停跨对话记忆和自动学习" @click="toggleTemporary">
+              <MessageCircleOff :size="15" /> {{ changingTemporary ? '正在设置' : personal?.temporary ? '临时对话已开启' : '临时对话' }}
+            </button>
             <span class="keyboard-hint"><kbd>Enter</kbd> 发送<span class="shortcut-divider"></span><kbd>Shift + Enter</kbd> 换行</span>
             <button v-if="runningTurn" type="button" class="send-button stop-button" aria-label="停止生成" title="停止生成"
               :disabled="stopping" @click="stopGenerating"><Square :size="15" fill="currentColor" /> <span>停止</span></button>
@@ -769,6 +821,13 @@ watch(() => [route.query.session, route.query.turn], () => {
 .jump-button { display: flex; align-items: center; gap: 6px; position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%); padding: 6px 11px; border: 1px solid var(--chat-line); border-radius: 999px; background: #fff; color: var(--chat-accent); box-shadow: 0 3px 12px #233b271c; font-size: 12px; }
 .jump-button:hover { background: var(--chat-accent-soft); }
 .composer-area { flex: none; padding: 10px 28px max(18px, env(safe-area-inset-bottom)); background: var(--chat-paper); }
+.usage { width: min(var(--chat-width), 100%); display: flex; align-items: center; gap: 6px; margin: 0 auto 7px; color: var(--chat-muted); font-size: 12px; }
+.usage span { overflow: hidden; min-width: 0; white-space: nowrap; text-overflow: ellipsis; }
+.usage svg, .usage button { flex: none; }
+.usage button, .temporary { border: none; background: transparent; padding: 4px; font-size: 12px; color: var(--chat-accent); }
+.usage button:hover { text-decoration: underline; }
+.temporary { display: flex; align-items: center; gap: 5px; color: var(--chat-muted); }
+.temporary[aria-pressed="true"], .temporary:hover:not(:disabled) { background: var(--chat-accent-soft); color: var(--chat-accent); }
 .composer { width: min(var(--chat-width), 100%); margin: 0 auto; border-radius: 15px; border: 1px solid #cedbd2; background: #fff; box-shadow: 0 5px 20px #1833220e; padding: 12px 12px 9px; transition: border-color .15s, box-shadow .15s; }
 .composer:focus-within { border-color: #88ae97; box-shadow: 0 0 0 3px #dceee2a6, 0 5px 20px #1833220e; }
 .composer textarea { display: block; min-height: 43px; max-height: 170px; border: 0; border-radius: 0; background: transparent; padding: 4px 6px; resize: none; outline: none !important; font: inherit; font-size: 15px; line-height: 1.6; }
@@ -784,6 +843,7 @@ kbd { font: inherit; background: var(--chat-side); padding: 0 5px; border: 1px s
 .stop-button:hover:not(:disabled) { background: var(--chat-accent-soft); }
 .history-drawer { position: fixed; inset: 0 auto 0 0; width: min(330px, calc(100% - 36px)); height: 100%; height: 100dvh; max-height: none; margin: 0; padding: 0; border: 0; background: var(--chat-side); }
 .history-drawer::backdrop { background: #17251eb0; }
+@media (max-width: 795px) { .keyboard-hint { display: none; } }
 @media (max-width: 760px) {
   .chat-layout { grid-template-columns: minmax(0, 1fr); }
   .desktop-history { display: none; }

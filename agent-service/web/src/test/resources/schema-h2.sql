@@ -109,9 +109,21 @@ CREATE TABLE sys_skill (
 -- 装配时 PlatformWorkspaceStore 会确认这张表在，缺表直接启动失败。
 CREATE TABLE agentscope_store (
     namespace_path VARCHAR(2048) NOT NULL,
-    item_key       VARCHAR(255)  NOT NULL,
+    item_key       VARCHAR(2048)  NOT NULL,
     value_json     CLOB          NOT NULL,
     version        BIGINT        NOT NULL,
     updated_at     BIGINT        NOT NULL,
     PRIMARY KEY (namespace_path, item_key)
+);
+
+-- 原生日志使用共享工作区，SDK 在启动时也会校验快照表。
+CREATE TABLE agentscope_snapshots (
+    snapshot_id VARCHAR(512) PRIMARY KEY,
+    data BYTEA NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE agent_session_owner (
+    session_id VARCHAR(64) PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES sys_user(id) ON DELETE CASCADE,
+    import_pending BOOLEAN NOT NULL DEFAULT FALSE
 );

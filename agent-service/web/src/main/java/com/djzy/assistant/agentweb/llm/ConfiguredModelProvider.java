@@ -10,6 +10,9 @@ import com.djzy.assistant.spi.RuntimeMisconfiguredException;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.model.ModelCreationContext;
 import io.agentscope.core.model.ModelRegistry;
+import io.agentscope.core.model.transport.HttpTransport;
+import io.agentscope.core.model.transport.JdkHttpTransport;
+import io.agentscope.extensions.model.openai.OpenAIChatModel;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -33,6 +36,12 @@ public final class ConfiguredModelProvider implements ModelProvider {
 
     private final JdbcLlmProviderStore store;
     private final BooleanSupplier defaultEnableThinking;
+    // 2.1 默认 HTTP/2 探活需要较新的 Reactor Netty。保留 SDK 的超时设置，流式与非流式共用一个 JDK 客户端。
+    private final JdkHttpTransport transport = JdkHttpTransport.builder()
+            .config(OpenAIChatModel.httpTransportDefaults().build()).build();
+
+    @jakarta.annotation.PreDestroy
+    public void close() { transport.close(); }
 
     public ConfiguredModelProvider(JdbcLlmProviderStore store, BooleanSupplier defaultEnableThinking) {
         this.store = store;
@@ -57,12 +66,32 @@ public final class ConfiguredModelProvider implements ModelProvider {
         return build(config, false, false);
     }
 
+    private record Window(String key, int size) {}
+    private volatile Window window;
+
+    /** 同一模型配置只解析一次上下文窗口。读取 SDK 元数据不向模型发起推理请求。 */
+    public int contextWindow() {
+        var config = store.findEnabled().orElseThrow(NoModelConfiguredException::new);
+        var cached = window;
+        var key = key(config, false);
+        if (cached != null && cached.key().equals(key)) return cached.size();
+        window = new Window(key, contextWindow(build(config, false, false)));
+        return window.size();
+    }
+
+    /** 后台整理使用即将实际推理的模型计算窗口，避免在两次读取配置之间换了供应商。 */
+    public static int contextWindow(Model model) {
+        int size = model.getContextWindowSize();
+        return size > 0 ? size : 8192;
+    }
+
     private Model build(LlmProviderConfig config, boolean streaming, boolean thinking) {
         LlmAdapter adapter = LlmAdapter.byId(config.adapter())
                 .orElseThrow(() -> new IllegalStateException(
                         "生效的供应商 " + config.providerId() + " 使用了当前版本不认识的适配器：" + config.adapter()));
 
         ModelCreationContext context = ModelCreationContext.builder()
+                .component(HttpTransport.class, transport)
                 .apiKey(config.apiKey())
                 .baseUrl(config.baseUrl())
                 .stream(streaming)

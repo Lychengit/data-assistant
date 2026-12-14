@@ -7,19 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.djzy.assistant.spi.AgentRunRequest;
-import com.djzy.assistant.spi.AgentSession;
-import com.djzy.assistant.spi.tool.ToolCatalog;
-import com.djzy.assistant.spi.tool.ToolSpec;
 import io.agentscope.core.agent.RuntimeContext;
-import io.agentscope.core.message.Msg;
-import io.agentscope.core.model.ChatResponse;
-import io.agentscope.core.model.GenerateOptions;
-import io.agentscope.core.model.Model;
-import io.agentscope.core.model.ToolSchema;
 import io.agentscope.core.state.InMemoryAgentStateStore;
-import io.agentscope.harness.agent.HarnessAgent;
-import io.agentscope.harness.agent.filesystem.remote.store.InMemoryStore;
 import io.agentscope.harness.agent.sandbox.SandboxContext;
 import io.agentscope.harness.agent.sandbox.WorkspaceSpec;
 import io.agentscope.harness.agent.sandbox.layout.BindMountEntry;
@@ -27,11 +16,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
-import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
-import reactor.core.publisher.Flux;
 
 /**
  * 沙箱工件目录的护栏（2026-09-27）：容器里 {@code <工作区根>/out} 必须挂在宿主机的按用户目录上，
@@ -49,17 +35,6 @@ class SandboxArtifactMountTest {
 
     private static final Path WORKSPACE = Path.of("target", "sandbox-artifact-mount-workspace");
 
-    private static final Model UNUSED_MODEL = new Model() {
-        @Override
-        public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
-            return Flux.error(new UnsupportedOperationException("这些用例不跑模型：只看工件目录"));
-        }
-
-        @Override
-        public String getModelName() {
-            return "unused-model";
-        }
-    };
 
     @Test
     void 沙箱打开时_容器里的out目录挂在宿主机的按用户目录上() throws IOException {
@@ -116,7 +91,7 @@ class SandboxArtifactMountTest {
                 "带 .. 的路径必须被挡掉：这条路径最终是模型给的，不能让它读任意宿主文件");
         assertTrue(
                 mount.hostPathFor("alice", "/workspace", "/workspace/skills/demo/SKILL.md").isEmpty(),
-                "不在 out/ 下的路径不归这条挂载管，要留给容器那条路");
+                "工件上传只允许读取 out/ 目录");
         assertTrue(mount.hostPathFor("alice", "/workspace", "").isEmpty(), "空路径不该翻出任何宿主文件");
     }
 
@@ -136,18 +111,10 @@ class SandboxArtifactMountTest {
 
     private static Fixture fixture(String userId) throws IOException {
         recreate(WORKSPACE);
-        AgentscopeRuntimeAdapter runtime = new AgentscopeRuntimeAdapter(
-                request -> UNUSED_MODEL,
-                new InMemoryAgentStateStore(),
-                WORKSPACE,
-                new InMemoryStore(),
-
-                enabledSandbox());
+        SandboxLifecycle lifecycle = new SandboxLifecycle(
+                enabledSandbox(), new InMemoryAgentStateStore(), WORKSPACE, "test-agent");
         RuntimeContext ctx = RuntimeContext.builder().userId(userId).sessionId("s1").build();
-        AgentSession session = runtime.start(request(userId));
-        HarnessAgent agent = ((AgentscopeRuntimeAdapter.AgentscopeSession) session).agent;
-        runtime.sandboxLifecycle().prepareSandbox(ctx);
-        runtime.sandboxLifecycle().mountSandboxArtifactReader(agent, ctx);
+        lifecycle.prepareSandbox(ctx);
         return new Fixture(ctx);
     }
 
@@ -163,20 +130,6 @@ class SandboxArtifactMountTest {
                 null);
     }
 
-    private static AgentRunRequest request(String userId) {
-        return AgentRunRequest.builder()
-                .userId(userId)
-                .sessionId("s1")
-                .requestId("req-s1")
-                .tools(ToolCatalog.of(List.of(ToolSpec.read(
-                        "iface_ping", "测试工具", Map.of("type", "object"),
-                        com.djzy.assistant.spi.tool.ToolCategory.IFACE))))
-                .toolInvoker(invocation -> null)
-                .deadlineEpochMs(System.currentTimeMillis() + 30_000)
-                .maxIters(3)
-                .systemPromptPrefix("提示词")
-                .build();
-    }
 
     private static void recreate(Path dir) throws IOException {
         if (Files.exists(dir)) {

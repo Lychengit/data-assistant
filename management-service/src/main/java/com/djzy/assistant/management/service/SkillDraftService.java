@@ -3,7 +3,7 @@ package com.djzy.assistant.management.service;
 import static com.djzy.assistant.common.persistence.mybatis.SqlMapper.params;
 
 import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
-import com.djzy.assistant.common.api.ScheduledTaskCapability;
+import com.djzy.assistant.common.api.SystemFeature;
 import com.djzy.assistant.common.config.ConfigAuditEntry;
 import com.djzy.assistant.common.config.ConfigAuditWriter;
 import com.djzy.assistant.management.repo.SkillRepository;
@@ -96,6 +96,7 @@ public class SkillDraftService {
         }
         if (draft.description().isBlank() || draft.content().isBlank())
             throw new IllegalArgumentException("发布前请填写技能说明和执行步骤");
+        checkBuiltinBindings(code, draft.endpointCodes());
         // 发布前复核绑定的接口可用且允许被该技能使用，运行时仍由网关按实时授权判断。
         for (String endpoint : draft.endpointCodes().stream().sorted().toList()) {
             requireAssignable(code, endpoint);
@@ -171,6 +172,7 @@ public class SkillDraftService {
         if (valid.revision() == null || valid.revision() < 1) throw new IllegalArgumentException("缺少草稿版本");
         requireEditable(code, valid.revision());
         Draft before = get(code);
+        checkBuiltinBindings(code, valid.endpointCodes());
         var scripts = SkillScriptContract.apply(before.scriptEntries(), valid.scriptEntries());
         int changed = sqlMapper.write("updateDraft", params(
                         "name", valid.name(),
@@ -192,6 +194,7 @@ public class SkillDraftService {
 
     /** 附件修改产生新的草稿版本；已经发布的版本仍引用原对象。 */
     public Draft attach(String code, long revision, String filename, byte[] bytes, String who) {
+        if (SystemFeature.forSkill(code) != null) throw new IllegalArgumentException("内置管理技能不接收脚本附件");
         if (revision < 1 || filename == null || filename.isBlank() || filename.length() > 255 || filename.contains("/")
                 || filename.contains("\\") || filename.chars().anyMatch(Character::isISOControl))
             throw new IllegalArgumentException("附件或草稿版本无效");
@@ -234,6 +237,7 @@ public class SkillDraftService {
 
     @Transactional
     public Draft detach(String code, long revision, String who) {
+        if (SystemFeature.forSkill(code) != null) throw new IllegalArgumentException("内置管理技能不接收脚本附件");
         requireEditable(code, revision);
         Draft before = get(code);
         String oldKey = sqlMapper.one("findDraftAttachmentKey", params("code", code));
@@ -286,13 +290,15 @@ public class SkillDraftService {
         catch (Exception e) { throw new IllegalStateException("脚本入口数据无效", e); }
     }
 
+    private void checkBuiltinBindings(String code, List<String> endpoints) {
+        if (SystemFeature.forSkill(code) != null
+                && !new LinkedHashSet<>(skills.listBoundEndpointCodes(code)).equals(new LinkedHashSet<>(endpoints)))
+            throw new IllegalArgumentException("内置管理技能的接口由系统维护");
+    }
+
     private static void requireAssignable(String skillCode, String endpointCode) {
-        boolean planEndpoint = ScheduledTaskCapability.isManagementEndpoint(endpointCode);
-        boolean planSkill = ScheduledTaskCapability.SKILL_CODE.equals(skillCode);
-        if (planEndpoint && !planSkill)
-            throw new IllegalArgumentException("此接口只能绑定到「聊天定时任务」技能：" + endpointCode);
-        if (planSkill && !planEndpoint)
-            throw new IllegalArgumentException("「聊天定时任务」只能绑定计划管理接口：" + endpointCode);
+        if (SystemFeature.forEndpoint(endpointCode) != SystemFeature.forSkill(skillCode))
+            throw new IllegalArgumentException("内置管理技能和专属接口必须匹配：" + endpointCode);
     }
 
     private static String text(String value, int limit) {

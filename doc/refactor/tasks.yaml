@@ -2,13 +2,13 @@
 # 与 doc/refactor/TASKS.md 的 id 一一对应；状态口径见 TASKS.md 第 0 节。
 # 提醒机制：每次开工前先读本文件，主动汇报 status 不是「已完成」的任务与阻塞项。
 meta:
-  updated: "2026-12-07"
+  updated: "2026-12-13"
   source: "2026-09-26 设计会话（AgentScope Java v2 官方文档 + agentscope-java 源码 + 本仓库代码核查）"
   human_readable: "doc/refactor/TASKS.md"
   status_values: ["未开始", "进行中", "阻塞", "待验收", "已完成"]
   invariants:
-    - "AgentScope 已有的不重复实现；框架没有的保留且不断线"
-    - "会话状态权威 = AgentStateStore（PG）；会话记录权威 = AgentState"
+    - "先核对需求与实际版本，按职责、代码简洁性、性能和维护成本决定复用范围。AgentScope 负责 Agent 的运行机制，数据助手平台负责用户记忆的业务管理。跨节点续看与停止由平台 SessionEventBus 提供。"
+    - "会话状态、原生日志和共享工作区均使用 PostgreSQL。T1-55 已切换至 AgentScope Java 2.1.0-beta2，完整历史统一通过原生日志读取。"
     - "跨副本替换实例后必须能继续同一会话"
     - "技能脚本为可选能力，现状默认关闭；后续启用时须验证隔离和授权，不允许退回本机不隔离执行（T1-20）"
 
@@ -53,7 +53,7 @@ decisions:
     decision: "跨副本 turn 互斥实现框架的 SessionTurnGate 接口（平台提供 Redis 与内存两套实现，T1-14）；不用框架自带的 LocalSessionTurnGate（阻塞式公平信号量，会把 HTTP / SSE 请求挂住好几分钟）；CAS 仍是正确性底线"
     rationale: "框架 2.0.3 确实有 SessionTurnGate；但它的本地实现语义是排队等而不是抢不到就说，与平台当场告诉用户上一轮还在处理中的口径相反"
   - id: "DR-09"
-    decision: "A 先降级；跨副本实时列为独立任务 H-01（已于 2026-09-26 完成，形态见 DR-34：平台实现框架 MessageBus 接口，不是接线框架自带实现）"
+    decision: "A 最初跨副本等本轮结束后补发。H-01 已实现实时续看，现使用平台 SessionEventBus，见 DR-34。"
     rationale: "不与 P1 混期"
   - id: "DR-10"
     decision: "前端历史从 AgentStateStore 投影；conversation_* 事实表照旧由事件管线写"
@@ -62,8 +62,8 @@ decisions:
     decision: "不设 maxContextTokens；同时产品侧要处理「关闭 compaction 后上下文超窗直接报错」"
     rationale: "核查纠正：该参数是工作区上下文注入预算（默认 8000），不是模型上下文上限；超窗是报错而非静默截断"
   - id: "DR-12"
-    decision: "框架工作区平面保持关闭；P2 加技能与沙箱时不得顺手打开"
-    rationale: "避免三套聊天记录与远端日志写放大"
+    decision: "启用 AgentScope 2.1 原生会话日志和压缩。保持工作区转录、本机会话副本、原生长期记忆工具和自动写入关闭，模型只用平台授权工具。"
+    rationale: "原生日志保留原话，压缩控制模型上下文开销，用户记忆管理和工具权限归平台。"
   - id: "DR-13"
     decision: "stop 停单轮、保留已产出、状态 canceled、幂等、跨副本靠自建信号通道"
     rationale: "框架 interrupt 不持久化、不跨副本"
@@ -111,8 +111,8 @@ decisions:
     rationale: "投影源必须是宿主本地目录——框架的 WorkspaceProjectionApplier 用 Files.readAllBytes 读源、只收 isRegularFile，不认共享存储；所以先在本地摆好再交给框架打 tar 灌进容器，框架自己给中心化技能用的 MarketplaceStager 也是这个套路。为什么每轮都抄：技能可见性来自网关授权、随时会变（H-06a 也是每轮跑），而容器只在它活着的时候存在，所以每轮重新同步。为什么投影要落在 <workspaceRoot>/skills/：框架提示词里给模型的路径就是 <workspaceRoot>/skills/<技能>，投影路径必须与之一致，否则模型会照着一个容器里不存在的路径去跑脚本"
     followup: "2026-09-26 落地：SandboxSkillStaging + AgentscopeRuntimeAdapter#prepareSandbox / #clearStaleSandboxState + SandboxSettings#toProjectingFilesystemSpec + WorkspaceSkillProvisioner 的脚本提示语按沙箱分岔；用例 SandboxSkillStagingTest 3 例（不碰 Docker）、SandboxWiringTest 10 例、SandboxDockerEndToEndTest 2 例（真容器）。见 TASKS.md §6「H-06b 落地说明」"
   - id: "DR-46"
-    decision: "H-09 形态：stop 从「拉」改「推」，但只在框架总线上加一个「推送口」（TurnStopChannel，2026-09-26 落地）。发布顺序是「先写信号键、再推一条」，两条路并存：信号键（带 TTL）负责「一定到得了」，推送负责「快」——订阅方收到就当场取消本地那一轮，不用等下一个流事件。底座直接用框架的 MessageBus（H-01 那条 live-bus），不自己写 Redis Pub/Sub；live-bus=memory 时推送自然退回「等下一个事件」"
-    rationale: "用户口径是「能用框架的别自己造」：H-01 已经把框架 MessageBus 接口 + 订阅容器 + 停机做完了，停止只是复用同一条总线多开一个频道，没有第二套连接要运维。为什么不让信号键直接消失：广播是尽力而为，订阅方可能正好没订阅上（滚动重启、网络抖动），信号键是兜底，保证「最迟下一次推进事件时也会停」；反过来只靠信号键就是原来那个延迟问题。为什么推送要带 turnId：一个用户可能同时有别的会话/轮次在跑，只有（用户、会话、轮次）三元组全对上才是「停我这一轮」，对不上就静默忽略——广播下「不是我的」是常态，不是异常（记日志只会变噪音）"
+    decision: "停止请求先写信号键，再通过 SessionEventBus 推送到各实例，TurnStopChannel 只取消用户、会话与轮次匹配的执行。"
+    rationale: "推送让等待工具的轮次及时取消，信号键在订阅中断时提供保障。2026-12-13 保留独立停止频道，移除无人订阅的回复广播。"
     followup: "2026-09-26 落地：TurnStopChannel（频道 agent-service:turn-stop，订阅者可多个、发布失败只告警）+ ChatService.stop() 写完信号键后推一条 + onPushedStop 收到即取消（三问过滤）；没有新增开关，推送跟着 live-bus 走。用例 ChatServiceTest 14→16 例（刻意不推任何流事件也能当场停、推送里不是本实例这一轮时不受影响）、TurnStopChannelTest 4 例（含 1 例真 Redis：A 实例推、B 实例收）。见 TASKS.md §6「H-09 落地说明」"
   - id: "DR-47"
     decision: "H-10 结论（2026-09-26 逐项核框架源码取证）：DistributedStore 的那些子项，除「沙箱执行锁」外一律不接。①agentStateStore / baseStore：平台已有显式接线（T1-13 的 JDBC 状态库、H-04 的 filesystem(RemoteFilesystemSpec)），框架的 injectStoreIfAbsent 只在「没设」时才注入，走聚合不会改变现状；②sandboxSnapshotSpec：框架默认就是 NoopSnapshotSpec，显式写 noop 与现状逐字一致；③messageBus：H-01 平台自建实现已在用，聚合接线拿不到额外能力；④asyncToolRegistry：框架只是透传赋值、没有消费点，且平台不用异步工具（ADR-31）；⑤taskRepository：只在为空时才建 WorkspaceTaskRepository，而平台不用后台任务/子代理（ADR-31），接了等于给「开后台任务」铺路；⑥sessionTurnGate：框架那个接线目标是 HarnessGateway，而平台的调用链走 agent.streamEvents(...)，gateway 那条路根本没被用到，平台自己的 SessionTurnGate（T1-14）已经在接入层生效；⑦teamClient：团队功能平台关闭"
@@ -156,14 +156,14 @@ decisions:
     rationale: "自研 CAS 已被证明是重复实现（框架那份同样正确）；手写 SQL 一旦带上方言特性，测试库与生产库就会变成两套语义"
 
   - id: "DR-28"
-    decision: "历史 = AgentState 的投影，不再另存会话台账；会话档案 platform_session 只存算不出来的字段（建档时刻与归档标记）"
-    rationale: "存两份就有两个真相；标题、提问条数、最后活跃时间都能从状态现算"
+    decision: "历史从 PostgreSQL 的原生日志恢复，会话列表只读 platform_session 档案，包括标题、提问数、创建和最后活动时间、归档信息。"
+    rationale: "原生日志独立于模型的压缩上下文，保留完整历史。列表无需逐条重放会话。"
   - id: "DR-29"
-    decision: "框架写死的存储键 agent_state 是显式耦合点；AgentScope 升级必须先跑 AgentStateContractTest"
-    rationale: "历史完全寄托在框架状态文档结构上，框架改结构会变成历史全空这种静默故障，需要护栏用例"
+    decision: "升级 AgentScope 时运行 AgentStateContractTest，核对 ThreadKey 与 ThreadHistory.transcript。"
+    rationale: "2.1 历史回放依赖原生日志地址和消息结构。平台只在导入 2.0 存量上下文时使用旧键 agent_state。"
   - id: "DR-30"
     decision: "跨实例接流降级为等本轮结束再整段补（CrossInstanceTurnRelay）：轮询共享状态库，等这一轮落盘后一次性补齐；等待窗口 = SSE 超时 - 5 秒，每秒看一次"
-    rationale: "轮询读的是状态库投影，天然跨实例、不需要额外中间件，也不会引入事件总线连没连上这种新失败模式；实时推送属于 H-01（已由 DR-34 落地：平台实现框架 MessageBus 接口），不与 P1 混期"
+    rationale: "轮询读的是状态库投影，天然跨实例、不需要额外中间件，也不会引入事件总线连没连上这种新失败模式；实时推送属于 H-01（DR-34，当前使用平台 SessionEventBus），不与 P1 混期"
   - id: "DR-31"
     decision: "接流票据 EntryTicket.turnId 允许空串（= 不指定轮次）；换券时若本机没有这一轮，就从共享的开始标记 platform_turn_live 里取轮次号"
     rationale: "一次性券是跨实例核销的：发券的实例与接流的实例可能不是同一台，票据里没带轮次号时不能当成没有可续看的"
@@ -174,8 +174,8 @@ decisions:
     decision: "数据范围归接口服务：网关只判定接口可用性（apiSet）并下发身份（userId + requestId）与签名，不算也不下发范围；范围由接口服务基于登录人自行推导（推导不出来即 403）；列级没有白名单，返回哪些列由接口自己的 SQL 与返回类型写死"
     rationale: "用户拍板（2026-09-26）：范围是业务表结构 + 登录人的知识，只有接口服务具备；让权限库猜业务表结构，接口一复杂就得改权限库。规格书写进 ADR-37（台账 T1-16）"
   - id: "DR-34"
-    decision: "跨副本实时续看（原 H-01）由平台实现框架 MessageBus 接口：RedisMessageBus（默认）/ InMemoryMessageBus 两套实现，平台用 LiveTurnChannel 收口读写，CrossInstanceTurnRelay 先按游标追日志拿实时内容、追不到再退回等落盘整段补；不接进 HarnessAgent.Builder.distributedStore（agent 内部那条总线是关闭的）"
-    rationale: "① 纠正判断：框架只带 WorkspaceMessageBus（写工作区文件系统、服务 agent 内部），没有 Redis 实现，DR-32 的接线活不成立；② 用框架接口而不是自造一套：语义（会话事件流 + 游标）正好复用 sessionPublishEvent / sessionReadEvents，将来框架补上 Redis 实现可原样替换；③ 追日志不订阅：我已经错过了一段是重连场景的常态，订阅在断线那一瞬就丢消息，追日志按游标自愈；④ 实时只是加速不是权威：总线带 TTL，写失败只 warn，权威始终是 PG 的 AgentState；⑤ 无人管了的判定与整段补只在 CrossInstanceTurnRelay 一处决定，避免同一段下发两遍"
+    decision: "跨副本实时续看由平台 SessionEventBus 提供，RedisMessageBus 和 InMemoryMessageBus 分别用于共享与单实例。LiveTurnChannel 按游标追读，CrossInstanceTurnRelay 处理落盘补发。"
+    rationale: "框架 2.0.3 只带工作区总线。早期实现框架 MessageBus 时必须维护无调用方的收件箱和逐条广播。2026-12-13 改用平台接口，保留临时日志及独立停止通知。"
 
   - id: "DR-39"
     decision: "工作区共享（原 H-03 / H-04）用框架的 JdbcStore + PG（RemoteFilesystemSpec），不引入阿里云 OSS SDK；隔离范围取 USER；开关 agent-service.workspace-store（none 默认 / jdbc），改这一项不动代码；平台侧 PlatformWorkspaceStore 只是一处装配点，不包装饰器、不改写框架 SQL"
@@ -397,8 +397,8 @@ tasks:
   - id: "T1-17"
     phase: "P1"
     title: "数据库管理技能内容、场景、版本、脚本引用和接口授权"
-    status: "进行中"
-    notes: "业务侧为权威来源，系统生成稳定编码；提供按用户授权的摘要与详情，具体规则见 TASKS.md 技能配置与脚本简化改造。"
+    status: "已完成"
+    notes: "平台管理稳定编码、文案、发布版本、附件与接口绑定，按当前授权提供摘要与详情。普通技能按角色授权，内置管理技能按功能权限开放。生命周期和授权见 T1-46、T1-37。"
   - id: "T1-18"
     phase: "P1"
     title: "完善技能编辑并支持一句话生成六项草稿文案"
@@ -408,21 +408,21 @@ tasks:
   - id: "T1-19"
     phase: "P1"
     title: "技能摘要和详情按需加载并适配 AgentScope"
-    status: "进行中"
+    status: "已完成"
     depends_on: ["T1-17"]
-    notes: "数据库技能提供授权摘要与按需详情，旧工作区技能链已移除；相似技能选择和部分撤权已有验证，更多实际业务场景验证暂缓。具体范围见 TASKS.md。"
+    notes: "通过 AgentScope 工具定义提供授权摘要，按需用 skill_details 读取平台技能详情。已验证模型可见内容、相似技能选择和部分撤权。更多业务样本见 T1-23。"
   - id: "T1-20"
     phase: "P1"
     title: "共享存储与受控沙箱执行技能脚本"
-    status: "进行中"
+    status: "已完成"
     depends_on: ["T1-17"]
-    notes: "已验证真实模型跨两实例运行、60 秒超时和一次超出内存加交换空间上限；大结果原生转存读取已有真实 Docker、PG 与本机跨 JVM 验证，模型和附件为替身。进一步故障、跨机器、并发验收，续轮 409 调查及无引用附件对象回收按用户决定暂缓。"
+    notes: "脚本附件授权、修订号及入口复核、Python、Shell、JS 和混合 ZIP 按次执行已接通，默认 180 秒。大结果已在真实 Docker、PostgreSQL 和本机多个 JVM 验证。T1-46 已支持变更后核对引用再回收，遗留对象全库扫描与可靠重试未实现。"
   - id: "T1-21"
     phase: "P1"
     title: "技能接口编码授权与统一调用、HITL 接线"
-    status: "进行中"
+    status: "已完成"
     depends_on: ["T1-17"]
-    notes: "真实模型确认、跨实例接手及部分撤权已冒烟；更多权限与分布式组合验收暂缓。领取后实例崩溃的自动恢复按用户决定暂缓，用户重新发起任务及生成新确认卡的流程尚未单独验证。沿用现有确认、网关授权与一次性凭据检查。"
+    notes: "统一调用、执行时授权、按策略确认及一次性凭据已接通。已验证批准、拒绝、未领取确认卡跨实例接手、同卡并发领取和撤权。已领取后崩溃的边界见 T1-23。"
   - id: "T1-22"
     phase: "P1"
     title: "移除旧技能包上传、评审及运行链路"
@@ -434,7 +434,7 @@ tasks:
     title: "技能主流程、选择准确性与分布式验收"
     status: "进行中"
     depends_on: ["T1-18", "T1-19", "T1-20", "T1-21", "T1-22"]
-    notes: "读写确认、技能选择、PY/ZIP 脚本和部分跨实例及故障场景已验证，具体范围见 TASKS.md；剩余组合、跨机器、故障和并发等进一步验收按用户决定暂缓，不表示已经通过。"
+    notes: "主流程及部分跨实例和故障场景已验证。本轮选跑 16 个类共 78 项全部通过，含真实 Docker 和隔离 PostgreSQL。更多业务样本、权限组合、跨物理机、故障与并发、续轮 409 归因暂缓。普通确认卡领取后崩溃的自动恢复暂缓，重新发起生成新卡尚未单独验证。"
 
   - id: "T1-24"
     phase: "P1"
@@ -621,11 +621,87 @@ tasks:
     status: "已完成"
     notes: "2026-12-12 已接入医生绩效。方法签名提供入参与出参类型。自动选列通过真实 HTTP 与隔离多 SQL 场景验证，覆盖嵌套对象、数组、类型化 Map、空值、必返字段和非法路径。相关 88 项测试通过。见 doc/refactor/agent-interface-contract-audit.md。"
 
+  - id: "T1-55"
+    phase: "P1"
+    title: "升级 AgentScope 2.1 接入原生会话日志和原生压缩"
+    status: "已完成"
+    notes: "2026-12-13 已接入 2.1.0-beta2 的 PostgreSQL 原生日志和压缩，禁止本机 SQLite 回退。thread_history 按授权回读本人原文，thread_search 检索可见消息索引。V50 本机 158 份档案中 141 份完成归属登记，其中 83 份含旧状态并导入原生日志。另 17 份归属无法核实，留原表不接管。admin 列表迁移前后均为 100 份。隔离 PostgreSQL 配合固定模型响应，三个 JVM 验证续聊、同名重建隔离、取消确认和重复压缩，首次来源 52 条，再次压缩 63 条，旧引用不变。运行时 80 项、跨节点 9 项、PostgreSQL 工作区 3 项通过。ConfiguredModelProvider 通过 ModelCreationContext 注入 SDK JdkHttpTransport，五种适配器的普通与 SSE 响应经回环模拟端点验证共 10 项。真实模型跨聊天回查与定时投递已通过。独立 PostgreSQL 和 Docker 已验证大结果分段读取与跨用户隔离。未做生产规模压测。详见 TASKS.md T1-55。"
+
+  - id: "T1-56"
+    phase: "P1"
+    title: "AgentScope 2.1 正式版升级与适配"
+    status: "未开始"
+    notes: "2026-12-13 查询 Maven Central 时 2.1 正式版尚不可用。当前使用 2.1.0-beta2。后续核对官方发布记录和 Maven Central，正式版可用后统一升级，适配 API、配置、数据库、存量对话和日志格式，复验 T1-55、JDK 传输、大结果读取、工具白名单和沙箱隔离。"
+
+  - id: "T1-57"
+    phase: "P1"
+    title: "用户记忆与个人技能"
+    status: "已完成"
+    notes: >-
+      2026-12-13 已完成本机部署。真实模型实测保存和遗忘偏好、从新聊天回读原话、自动整理与固定工作进度、建立和复用个人技能，以及只授予个人技能时的复用。依托 T1-55 的会话日志和 T1-58 的统一功能权限，分阶段实现主动偏好与个人技能、跨会话工作摘要及后台增量提炼。第一阶段按角色分别授予用户记忆和个人技能功能权限，自动提供对应的用户记忆管理、个人技能管理内置技能，禁止删除或单独授权。网关在目录、详情、接口执行时复核。定时使用个人技能须同时具备定时任务与个人技能权限。撤权停用并保留数据，验证跨节点撤权、后台写回和用户隔离。
+      大模型判断 ADD、UPDATE、MERGE、DELETE、NO_CHANGE 及目标条目，程序复核权限、属主、来源、版本后提交。主动保存、纠正和忘记本轮生效。临时例外不改长期偏好，后台不得凭推断覆盖或删除用户明确设置。
+      当前聊天可回读本人可见消息。只开个人技能可在当前聊天创建并跨聊天复用已保存步骤。Agent 跨聊天搜索及回读须有用户记忆权限且本人启用跨聊天记忆。
+      允许自动学习时工作摘要自动更新，推断的长期偏好须本人采纳后生效，重复流程只建议保存为技能。未固定工作摘要连续 30 天无活动后过期。固定摘要、已保存的长期偏好和个人技能不自动过期。聊天原文与工具大结果沿用原有保留规则。
+      平台技能和个人技能共用目录、内容结构、skill_details 和执行流程。个人技能独立存储，依赖说明不构成授权。聊天与定时执行按当前权限使用接口及已发布脚本。
+      已确认聊天和定时执行按记忆类型、本轮内容及上下文预算动态加载，不设固定条数限制。预算允许时提供全部精简全局偏好和小型个人技能目录。候选不全时明确提示可继续检索，点名优先，选中后再读完整步骤。
+      平台按条管理 PostgreSQL 结构化记忆，用 MyBatis XML 直接检索，验证遗忘后跨节点失效，禁止通过 Markdown 维护第二份正文。暂不引入额外搜索引擎或向量检索。XXL-JOB 初始每 5 分钟扫描一次，会话空闲满 10 分钟后增量提炼，低峰期整理。无新增有效内容不调模型，避免轮末和压缩前额外提取。不改变用户自建计划。详见 doc/refactor/user-memory-research.md 第 4.1 至 4.3、5、6、7 节。
+
+  - id: "T1-58"
+    phase: "P1"
+    title: "统一功能权限与聊天定时任务授权"
+    status: "已完成"
+    notes: >-
+      2026-12-13 已完成本机切换。原计划数为零，保留 19 条执行记录和 1 条回执。实测一次性与每日执行、撤权后拒绝、再授权后手动恢复，已清理临时验收数据。先让 T1-44 的预置聊天定时任务技能使用 SCHEDULED_TASK 功能权限，再由 T1-57 接入 USER_MEMORY 和 PERSONAL_SKILL。三项内置技能不可删除、不可单独授权。普通业务技能授权保持不变。
+      仅本次开发环境切换清空全部旧聊天计划，取消排队和待确认期次，核实在途操作，使旧凭据失效。移除该技能的旧 role_skill 和初始化授权路径，不兼容旧授权。保留聊天、报告、执行历史、回执、审计和 XXL-JOB 调度配置。
+      聊天、网页、网关、到期调度、确认续跑、故障恢复和后台凭据校验及续期共用当前功能权限。日常撤销最后一份授权后暂停并保留计划，重新授权由本人主动恢复，不补跑撤权期间的任务。验证旧路径失效、跨节点撤权和新计划投递。详见 TASKS.md 同名任务。
+
+  - id: "T1-59"
+    phase: "P1"
+    title: "定时任务按用户主键隔离与长消息自动学习"
+    status: "已完成"
+    notes: >-
+      定时任务全链路使用 sys_user.id 隔离，旧记录须能验证账号归属。模型根据原话和当前个人技能目录自主选择，按需搜索和读步骤，不增加强制技能绑定或使用证明，暂不锁定技能版本。
+      长消息按模型上下文动态合批或分段综合，读完并复核后才提交。每人每天默认 30,000 Token、12 次后台模型调用，同账号跨会话和节点共享，每段及最终合并都计入，预算不足保留进度。详见 TASKS.md 和 user-memory-research.md。
+      本机已应用 V54 和 V55，19 条执行历史、1 条回执均保留。隔离库验证同名账号、会话、凭证和撤权。长消息采用固定模型响应验证整条与分段、额度独立、模拟跨日续读、失败重试和撤回清理，未评估真实长文本总结质量。
+
+  - id: "T1-60"
+    phase: "P1"
+    title: "后台学习用完每日调用次数后次日续读"
+    status: "待验收"
+    notes: >-
+      同一账号用完每日调用次数后，后台学习保留进度，最早在上海时间次日零点参与原有扫描。新消息不能提前唤醒，保留较晚的会话空闲或失败重试时间。只有本批 Token 不足时仍按 15 分钟重查，不影响其他账号。
+      39 项 Agent 测试和 15 项 PostgreSQL 临时表验证已通过。隔离部署真实 XXL-JOB 执行器，4 次触发和回调成功，模拟跨日仅处理剩余原话，重复扫描无重复写入。调度中心与学习模型为本地替身。
+      自动审批拦截本机 Agent 重启，8081 未切换。下一次正常启动后核对现有调度中心触发、回调和续读，无需新增迁移或调度配置。
+
+  - id: "T1-61"
+    phase: "P1"
+    title: "用户记忆可靠性与个人技能选择验收"
+    status: "已完成"
+    notes: >-
+      两阶段验收已执行。第一阶段不调用外部模型，覆盖 204 万条消息索引、原生压缩与原文回查、多进程中断恢复、在途修改与遗忘、用户与技能隔离。
+      第二阶段 DeepSeek 6 个场景 8 次调用，输入 25,969、输出 619，共 26,588 Token，共用上限 30,000，剩余 3,412，未结算 0。技能选对 3/3，对照误触发 0/1，记忆取回 2/2，严格符合证据 1/2。实测见 user-memory-research.md 第 7.2 节，未通过项转 T1-62、T1-63。
+
+  - id: "T1-62"
+    phase: "P1"
+    title: "优化跨聊天历史检索"
+    status: "未开始"
+    notes: >-
+      用户决定暂缓。保留 204 万条消息下普通账号 4 并发搜“门诊”P95 为 6.29 秒的记录和备选方案。暂不修改 SQL、索引、驱动或执行计划设置。
+
+  - id: "T1-63"
+    phase: "P1"
+    title: "历史回查答复只使用有依据的信息"
+    status: "待验收"
+    notes: >-
+      按 user-memory-research.md 第 7.3 节统一聊天、定时执行、历史回查及分段与最终提炼的证据规则。区分原话与推断、发言时间与业务时间、临时要求与长期偏好、暂定与已确认。缺失关键条件先查证，必要时再询问。不增加独立推理步骤。
+      42 项现有测试通过，隔离服务已从新聊天按来源回读原话。DeepSeek 一次请求核对 5 组给定材料符合预期，新增 605 Token，与 T1-61 合计 27,193 / 30,000，剩余 2,807。详见 user-memory-research.md 第 7.3 节。
+      日常 8081 未切换，待切换后复验真实模型从新聊天主动查证到答复的完整流程。
+
 backlog:
   - id: "H-01"
-    title: "跨副本实时的续看本轮：平台实现框架 MessageBus 接口（RedisMessageBus 默认 / InMemoryMessageBus），LiveTurnChannel 收口读写"
+    title: "跨节点实时续看使用平台 SessionEventBus，LiveTurnChannel 统一读写"
     status: "已完成"
-    deferred_because: "原判断「框架 2.0.3 自带 RedisDistributedStore 与 Redis 总线、属接线活」不成立：框架只有 WorkspaceMessageBus（写工作区文件系统、服务 agent 内部）。实际形态是按框架接口自己写实现 + 平台接入层收发"
+    deferred_because: "框架没有提供匹配的 Redis 实现。2026-12-13 去掉无调用方的收件箱和逐条广播。"
     resume_when: "已于 2026-09-26 完成，无需恢复"
     default_approach: "CrossInstanceTurnRelay 先按游标追总线实时补、追不到再退回等落盘整段补；live-bus=redis|memory 一个开关，单实例也能跑同一份代码"
     evidence: "RedisMessageBusTest 3 例（真 Redis）、CrossInstanceTurnRelayTest 4 例、AgentWebMultiInstanceTest 5 例；当时全量 17 模块 BUILD SUCCESS、351 例 0 失败（H-04 落地后全量已是 364 例）"
@@ -679,9 +755,9 @@ backlog:
     evidence: "取证而非改代码：解包 agentscope-agui-spring-boot-starter:2.0.3 与 agentscope-extensions-agui:2.0.3 逐类核对（AguiEventType / AguiRestController / AguiMvcController / ThreadSessionManager / AguiEventEncoder / AguiProperties / pom），结论与逐条对照见 DR-50"
 
   - id: "H-09"
-    title: "stop 信号通道由「拉」改「推」—— 已完成（2026-09-26）：复用框架 MessageBus 多开一个停止频道，收到即取消"
+    title: "停止通知由平台 SessionEventBus 推送，收到后立即取消对应轮次"
     status: "已完成"
-    deferred_because: "原判断「推送是自研活、要另起一套 Redis Pub/Sub」不成立：H-01 已经把框架总线接好了，停止只是同一条总线上多一个频道（DR-46）"
+    deferred_because: "停止请求需要及时通知执行节点。保留信号键作为订阅中断时的保障。"
     resume_when: "已于 2026-09-26 完成，无需恢复"
     default_approach: "先写带 TTL 的信号键（兜底）再推一条（快）；订阅方按（用户、会话、轮次）三元组过滤后当场取消本地那一轮。没有新增开关，推送跟着 live-bus 走"
     evidence: "ChatServiceTest 14→16 例（刻意不推任何流事件也能当场停、推送里不是本实例这一轮时不受影响）、TurnStopChannelTest 4 例（内存总线推→订阅者收到、字段不全被忽略、订阅者抛异常不带崩推送方、真 Redis 上 A 实例推 B 实例收）；顺带修掉一个真问题（DR-48：停止原来喊的是框架的无参 interrupt，打不到本会话的槽位，界面停了但模型照跑）并补 TurnInterruptTest 2 例；全量 17 模块 BUILD SUCCESS、421 例 0 失败（2 例真 PG 默认跳过）"
@@ -751,8 +827,8 @@ limitations:
     limitation: "工作区远端模式（P2）下 write 是 create-if-absent，文件已存在必须走 edit"
     mitigation: "已按此落地：WorkspaceSkillProvisioner.writeText 统一处理（读得到就走 edit 整段替换、读不到才 write）。H-06a 的用例先撞上了它——不处理的话技能索引永远停在第一版"
   - id: "L-04"
-    limitation: "已 disableCompaction：上下文超窗会直接报错（Context overflow: no compaction configured），不会静默截断，也没有自动摘要恢复"
-    mitigation: "产品侧可解释降级（提示开新会话或清空上下文），并把错误映射成用户可读文案"
+    limitation: "T1-55 已启用原生压缩。单条消息过大、模型不可用或压缩后仍超窗时请求仍可能失败。"
+    mitigation: "原生日志保留先前消息。通过 thread_history 按摘要来源回读，无法取得原话时明确提示。"
   - id: "L-05"
     limitation: "调用若不带 sessionId，框架会把 sessionId 兜底成 agent 名字，导致这些调用塌缩到同一个 slot（会话串台）"
     mitigation: "所有调用必须显式带 sessionId；加断言与测试守护"

@@ -3,7 +3,7 @@ package com.djzy.assistant.gateway.web;
 import static com.djzy.assistant.common.persistence.mybatis.SqlMapper.params;
 
 import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
-import com.djzy.assistant.common.api.ScheduledTaskCapability;
+import com.djzy.assistant.common.api.SystemFeature;
 import com.djzy.assistant.common.error.UnifiedErrors;
 import com.djzy.assistant.common.permission.AuthorizationService;
 import com.djzy.assistant.common.skill.SkillScriptContract;
@@ -98,8 +98,9 @@ public final class SkillDefinitionController {
     }
 
     private boolean available(UserContext user, String code) {
+        var feature = SystemFeature.forSkill(code);
         return ScheduledGatewayIdentity.skillVisible(user, code)
-                && (!ScheduledTaskCapability.SKILL_CODE.equals(code) || catalogs.hasAvailableManagementEndpoint());
+                && (feature == null || catalogs.hasAvailableManagementEndpoint(feature));
     }
 
     private SqlMapper database() {

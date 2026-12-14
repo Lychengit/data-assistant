@@ -9,7 +9,7 @@ import com.djzy.assistant.common.api.ApiDescriptor;
 import com.djzy.assistant.common.api.ApiEnvelope;
 import com.djzy.assistant.common.api.ApiRegistry;
 import com.djzy.assistant.common.api.CallerInfo;
-import com.djzy.assistant.common.api.ScheduledTaskCapability;
+import com.djzy.assistant.common.api.SystemFeature;
 import com.djzy.assistant.common.confirm.ConfirmStore;
 import com.djzy.assistant.common.error.UnifiedErrors;
 import com.djzy.assistant.common.permission.ApiCallDecision;
@@ -95,10 +95,11 @@ public class GatewayDataController {
             audit.deny("ENDPOINT_CODE_INVALID");
             return error(HttpStatus.BAD_REQUEST, UnifiedErrors.NOT_FOUND_OR_FORBIDDEN);
         }
-        // 计划管理只接受交互 Agent 和指定技能，后台凭据无法再次创建或修改计划。
-        boolean managePlan = ScheduledTaskCapability.isManagementEndpoint(request.endpointCode());
-        if (managePlan && (!Boolean.TRUE.equals(interactiveAgent) || scheduled != null
-                || !ScheduledTaskCapability.SKILL_CODE.equals(request.skillCode()) || isBlank(request.sessionId()))) {
+        // 两侧都要匹配，普通技能不能越权管理系统功能，内置技能也不能冒充业务授权。
+        var feature = SystemFeature.forEndpoint(request.endpointCode());
+        if (feature != SystemFeature.forSkill(request.skillCode())
+                || (feature != null && (!Boolean.TRUE.equals(interactiveAgent) || scheduled != null
+                        || isBlank(request.sessionId())))) {
             audit.deny("INTERACTIVE_SKILL_REQUIRED");
             return error(HttpStatus.FORBIDDEN, UnifiedErrors.FORBIDDEN);
         }
@@ -228,7 +229,7 @@ public class GatewayDataController {
         String traceId = userContext.traceId() == null ? requestId : userContext.traceId();
         CallerInfo caller = new CallerInfo(userId, requestId, traceId, request.skillCode(), verifiedConfirmId,
                 endpointCode, metadata.metadataVersion(),
-                ScheduledTaskCapability.isManagementEndpoint(endpointCode) ? request.sessionId() : null);
+                SystemFeature.forEndpoint(endpointCode) != null ? request.sessionId() : null);
         // 网关装入可信用户信息和模型提交的业务参数，下游可据此应用本业务的数据范围。
         ApiEnvelope<Map<String, Object>> envelope = new ApiEnvelope<>(caller, request.args());
         boolean uncertain = true;

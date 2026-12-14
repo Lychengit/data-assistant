@@ -1,0 +1,344 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.agentweb.memory.MemoryMapper">
+  <select id="owner" resultType="long">
+    SELECT id FROM sys_user WHERE username=#{username} AND lower(status)='active'
+  </select>
+  <insert id="init">
+    INSERT INTO agent_memory_setting(user_id) VALUES(#{uid}) ON CONFLICT DO NOTHING
+  </insert>
+  <sql id="settingsRow">
+    SELECT memory_enabled, auto_learn, revision, COALESCE((extract(epoch FROM cleared_at)*1000)::bigint,0)
+    FROM agent_memory_setting WHERE user_id=#{uid}
+  </sql>
+  <select id="settings" resultType="com.djzy.assistant.agentweb.memory.MemoryMapper$Settings">
+    <include refid="settingsRow"/>
+  </select>
+  <select id="lock" resultType="com.djzy.assistant.agentweb.memory.MemoryMapper$Settings">
+    <include refid="settingsRow"/> FOR UPDATE
+  </select>
+  <update id="setSettings">
+    UPDATE agent_memory_setting SET memory_enabled=#{enabled},auto_learn=#{learn},revision=revision+1 WHERE user_id=#{uid}
+  </update>
+  <update id="invalidate">
+    UPDATE agent_memory_setting SET revision=revision+1
+    <if test="clear">,cleared_at=clock_timestamp()</if> WHERE user_id=#{uid}
+  </update>
+  <select id="session" resultType="com.djzy.assistant.agentweb.memory.MemoryMapper$SessionInfo">
+    SELECT temporary,current_turn,used_skill FROM agent_memory_session WHERE user_id=#{uid} AND session_id=#{sid}
+  </select>
+  <insert id="temporary">
+    INSERT INTO agent_memory_session(user_id,session_id,temporary) VALUES(#{uid},#{sid},#{value})
+    ON CONFLICT (user_id,session_id) DO UPDATE SET temporary=excluded.temporary
+  </insert>
+  <insert id="beginSession">
+    INSERT INTO agent_memory_session(user_id,session_id,current_turn) VALUES(#{uid},#{sid},#{turn})
+    ON CONFLICT (user_id,session_id) DO UPDATE SET current_turn=excluded.current_turn,used_skill=null
+  </insert>
+  <update id="useSkill">
+    UPDATE agent_memory_session SET used_skill=#{code}
+    WHERE user_id=#{uid} AND session_id=#{sid} AND current_turn=#{turn}
+  </update>
+  <update id="rememberSize">
+    WITH updated AS (
+      UPDATE agent_memory_turn SET visible_chars=#{chars} WHERE user_id=#{uid} AND session_id=#{sid} AND turn_id=#{turn}
+    )
+    UPDATE agent_memory_session SET index_watermark=-1 WHERE user_id=#{uid} AND session_id=#{sid}
+  </update>
+  <select id="recentSize" resultType="int">
+    SELECT COALESCE(sum(visible_chars),0) FROM agent_memory_turn WHERE user_id=#{uid} AND session_id=#{sid}
+  </select>
+  <update id="removeUsedSkill">
+    UPDATE agent_memory_session SET used_skill=null WHERE user_id=#{uid}
+    <if test="code != null"> AND used_skill=#{code}</if>
+  </update>
+  <insert id="beginTurn">
+    INSERT INTO agent_memory_turn(user_id,session_id,turn_id,private_turn,learning)
+    VALUES(#{uid},#{sid},#{turn},#{privateTurn},#{learn}) ON CONFLICT DO NOTHING
+  </insert>
+  <update id="finishTurn">
+    UPDATE agent_memory_turn SET finished_at=clock_timestamp(),learning=(learning AND #{success} AND NOT withdrawn)
+    WHERE user_id=#{uid} AND session_id=#{sid} AND turn_id=#{turn} AND finished_at IS NULL
+  </update>
+  <select id="privateTurn" resultType="boolean">
+    SELECT EXISTS(SELECT 1 FROM agent_memory_turn WHERE user_id=#{uid} AND session_id=#{sid}
+      AND turn_id=#{turn} AND (private_turn OR withdrawn))
+  </select>
+  <select id="excluded" resultType="string">
+    SELECT turn_id FROM agent_memory_turn WHERE user_id=#{uid} AND session_id=#{sid}
+      AND (withdrawn <if test="cross">OR private_turn</if>)
+  </select>
+  <insert id="withdraw">
+    WITH forgotten AS (
+      UPDATE agent_memory_process SET partial_turn=null,partial_hash=null,partial_offset=0,partial_notes=null
+      WHERE user_id=#{uid} AND session_id=#{sid} AND partial_turn=#{turn}
+    )
+    INSERT INTO agent_memory_turn(user_id,session_id,turn_id,withdrawn) VALUES(#{uid},#{sid},#{turn},true)
+    ON CONFLICT (user_id,session_id,turn_id) DO UPDATE SET withdrawn=true,learning=false
+  </insert>
+  <delete id="discardDerived">
+    DELETE FROM agent_memory_entry e WHERE user_id=#{uid} AND kind IN ('work','suggestion')
+      AND EXISTS (SELECT 1 FROM jsonb_array_elements(CAST(#{sources} AS jsonb)) s WHERE e.sources @> jsonb_build_array(s.value))
+  </delete>
+  <delete id="dropIndex">
+    DELETE FROM agent_message_index WHERE user_id=#{uid}
+    <if test="sid != null"> AND session_id=#{sid} AND turn_id=#{turn}</if>
+  </delete>
+
+  <!-- 详情和管理列表共享同一份输出字段。只选一种来源，表名不接受客户端传参。 -->
+  <sql id="table">
+    <choose><when test="skill">agent_personal_skill</when><otherwise>agent_memory_entry</otherwise></choose>
+  </sql>
+  <sql id="json">
+    jsonb_build_object('id',id,'content',content,'enabled',enabled,'revision',revision,'updatedAt',updated_at,'sources',sources,
+    <choose>
+      <when test="skill">
+        'kind','skill','title',name,'description',description,'skillCode',skill_code,'whenToUse',when_to_use,
+        'whenNotToUse',when_not_to_use,'examples',examples,'endpointCodes',endpoint_codes,'pinned',false,'scope',''
+      </when>
+      <otherwise>'kind',kind,'title',title,'scope',scope,'pinned',pinned</otherwise>
+    </choose>)::text
+  </sql>
+  <sql id="unexpired">
+    AND (kind!='work' OR pinned OR last_activity &gt; clock_timestamp()-INTERVAL '30 days')
+  </sql>
+  <select id="items" resultType="string">
+    <bind name="skill" value="kind == 'skill'"/>
+    SELECT <include refid="json"/> FROM <include refid="table"/> WHERE user_id=#{uid}
+    <if test="!skill">AND kind=#{kind} <include refid="unexpired"/></if>
+    <if test="active">AND enabled</if>
+    <if test="q != null and q != ''">
+      <choose>
+        <when test="skill">AND (skill_code=#{q} OR strpos(lower(concat_ws(' ',name,description,when_to_use::text,content)),lower(#{q}))&gt;0)</when>
+        <otherwise>AND strpos(lower(concat_ws(' ',title,content,scope)),lower(#{q}))&gt;0</otherwise>
+      </choose>
+    </if>
+    ORDER BY updated_at DESC,id LIMIT #{limit} OFFSET #{offset}
+  </select>
+  <select id="item" resultType="string">
+    SELECT <include refid="json"/> FROM <include refid="table"/>
+    WHERE user_id=#{uid} AND (id=#{id} <if test="skill"> OR skill_code=#{id}</if>)
+    <if test="!skill"><include refid="unexpired"/></if>
+  </select>
+  <select id="candidates" resultType="com.djzy.assistant.agentweb.memory.MemoryMapper$Candidate">
+    <choose>
+      <when test="kind == 'skill'">
+        SELECT id,'skill',name,left(description,320),'',skill_code,'[]' FROM agent_personal_skill
+        WHERE user_id=#{uid} AND enabled
+        ORDER BY (strpos(lower(#{q}),lower(name))&gt;0) DESC,
+          similarity(lower(name||' '||description||' '||when_to_use::text),lower(#{q})) DESC,
+          updated_at DESC,id
+      </when>
+      <otherwise>
+        SELECT id,kind,title,left(content,600),scope,null,sources::text FROM agent_memory_entry
+        WHERE user_id=#{uid} AND kind=#{kind} AND enabled <include refid="unexpired"/>
+        ORDER BY (scope='' OR scope='global') DESC,pinned DESC,
+          similarity(lower(title||' '||scope||' '||content),lower(#{q})) DESC,updated_at DESC,id
+      </otherwise>
+    </choose>
+    LIMIT #{limit} OFFSET #{offset}
+  </select>
+  <insert id="newEntry">
+    INSERT INTO agent_memory_entry(id,user_id,kind,title,content,scope,sources,last_activity)
+    SELECT #{id},#{uid},#{kind},#{title},#{content},#{scope},CAST(#{sources} AS jsonb),
+      COALESCE(to_timestamp(CAST(#{activity} AS bigint)/1000.0),clock_timestamp())
+    <if test="kind == 'suggestion'">
+      WHERE NOT EXISTS (SELECT 1 FROM agent_memory_dismissal WHERE user_id=#{uid}
+          AND fingerprint=md5(#{scope} || ':' || lower(trim(#{content}))))
+        AND NOT EXISTS (SELECT 1 FROM agent_memory_entry WHERE user_id=#{uid} AND kind='preference'
+          AND scope=#{scope} AND lower(trim(content))=lower(trim(#{content})))
+    </if>
+    ON CONFLICT DO NOTHING
+  </insert>
+  <update id="updateEntry">
+    UPDATE agent_memory_entry SET title=#{title},kind=#{kind},content=#{content},scope=#{scope},
+      revision=revision+1,enabled=#{enabled},pinned=#{pinned},sources=CAST(#{sources} AS jsonb),updated_at=clock_timestamp()
+      <if test="activity != null">,last_activity=to_timestamp(#{activity}/1000.0)</if>
+    WHERE user_id=#{uid} AND id=#{id} AND revision=#{revision}
+  </update>
+  <insert id="newSkill">
+    INSERT INTO agent_personal_skill(id,user_id,skill_code,name,description,content,when_to_use,when_not_to_use,examples,endpoint_codes,sources)
+    VALUES(#{id},#{uid},#{code},#{name},#{description},#{content},CAST(#{use} AS jsonb),CAST(#{avoid} AS jsonb),
+      CAST(#{examples} AS jsonb),CAST(#{endpoints} AS jsonb),CAST(#{sources} AS jsonb))
+  </insert>
+  <update id="updateSkill">
+    UPDATE agent_personal_skill SET name=#{name},description=#{description},content=#{content},enabled=#{enabled},
+      when_to_use=CAST(#{use} AS jsonb),when_not_to_use=CAST(#{avoid} AS jsonb),examples=CAST(#{examples} AS jsonb),
+      endpoint_codes=CAST(#{endpoints} AS jsonb),sources=CAST(#{sources} AS jsonb),revision=revision+1,updated_at=clock_timestamp()
+    WHERE user_id=#{uid} AND id=#{id} AND revision=#{revision}
+  </update>
+  <delete id="delete">
+    DELETE FROM <include refid="table"/> WHERE user_id=#{uid} AND id=#{id} AND revision=#{revision}
+  </delete>
+  <delete id="clear">DELETE FROM <include refid="table"/> WHERE user_id=#{uid}</delete>
+  <insert id="dismiss">
+    INSERT INTO agent_memory_dismissal(user_id,fingerprint)
+    VALUES(#{uid},md5(#{scope} || ':' || lower(trim(#{content})))) ON CONFLICT DO NOTHING
+  </insert>
+  <delete id="clearDismissals">DELETE FROM agent_memory_dismissal WHERE user_id=#{uid}</delete>
+
+  <!-- 搜索先缩小到本人的可见消息，命中后用原生日志校验。 -->
+  <select id="staleSessions" resultType="string">
+    SELECT t.sid FROM (VALUES
+      <foreach collection="sessions" item="s" separator=",">(#{s.sessionId},#{s.lastActiveMs})</foreach>
+    ) t(sid,stamp)
+    LEFT JOIN agent_memory_session m ON m.user_id=#{uid} AND m.session_id=t.sid
+    WHERE m.session_id IS NULL OR m.index_watermark &lt; t.stamp ORDER BY t.stamp DESC
+  </select>
+  <insert id="index">
+    INSERT INTO agent_message_index(user_id,session_id,message_id,turn_id,role,body,at_ms)
+    SELECT v.* FROM (VALUES <foreach collection="messages" item="m" separator=",">
+      (#{uid},#{sid},#{m.messageId},#{m.turnId},#{m.role},#{m.text},COALESCE(CAST(#{m.atMs} AS bigint),0))
+    </foreach>) v(uid,sid,mid,tid,role,body,stamp)
+    JOIN agent_memory_setting s ON s.user_id=v.uid
+    WHERE (s.cleared_at IS NULL OR v.stamp &gt; extract(epoch FROM s.cleared_at)*1000)
+      AND NOT EXISTS (SELECT 1 FROM agent_memory_turn t WHERE t.user_id=v.uid AND t.session_id=v.sid
+        AND t.turn_id=v.tid AND (t.private_turn OR t.withdrawn))
+    ON CONFLICT (user_id,session_id,message_id) DO UPDATE SET body=excluded.body,at_ms=excluded.at_ms
+    WHERE agent_message_index.body IS DISTINCT FROM excluded.body
+  </insert>
+  <insert id="watermark">
+    INSERT INTO agent_memory_session AS s(user_id,session_id,index_watermark) VALUES(#{uid},#{sid},#{stamp})
+    ON CONFLICT (user_id,session_id) DO UPDATE SET index_watermark=greatest(s.index_watermark,excluded.index_watermark)
+  </insert>
+  <select id="search" resultType="com.djzy.assistant.agentweb.memory.MemoryMapper$SearchHit">
+    SELECT m.session_id,m.turn_id,m.message_id,m.role,left(m.body,260),m.at_ms
+      FROM agent_message_index m LEFT JOIN agent_memory_turn t USING(user_id,session_id,turn_id)
+    WHERE m.user_id=#{uid} AND NOT coalesce(t.withdrawn,false)
+    <choose>
+      <when test="sid != null">AND m.session_id=#{sid}</when>
+      <otherwise>
+        AND NOT coalesce(t.private_turn,false)
+        AND NOT EXISTS(SELECT 1 FROM agent_memory_setting s WHERE s.user_id=#{uid} AND m.at_ms&lt;=extract(epoch FROM s.cleared_at)*1000)
+      </otherwise>
+    </choose>
+    AND (
+    <foreach collection="words" item="word" index="i">
+      <if test="i > 0"><choose><when test="any"> OR </when><otherwise> AND </otherwise></choose></if>
+      lower(m.body) LIKE '%' || replace(replace(replace(lower(#{word}),'!','!!'),'%','!%'),'_','!_') || '%' ESCAPE '!'
+    </foreach>)
+    ORDER BY m.at_ms DESC,m.session_id,m.message_id LIMIT #{limit} OFFSET #{offset}
+  </select>
+
+  <!-- 新消息只能推迟已有任务，不能提前唤醒因次数用完或故障退避而等待的任务。 -->
+  <update id="defer">
+    UPDATE agent_memory_process SET ready_at=greatest(ready_at,clock_timestamp()+#{delay}*interval '1 second')
+      WHERE user_id=#{uid} AND session_id=#{sid}
+  </update>
+  <insert id="enqueue">
+    INSERT INTO agent_memory_process(user_id,session_id,ready_at)
+    SELECT #{uid},#{sid},clock_timestamp()+#{delay}*interval '1 second'
+    WHERE EXISTS (SELECT 1 FROM agent_memory_turn WHERE user_id=#{uid} AND session_id=#{sid} AND learning AND finished_at IS NOT NULL)
+    ON CONFLICT(user_id,session_id) DO UPDATE SET ready_at=greatest(agent_memory_process.ready_at,excluded.ready_at)
+  </insert>
+  <update id="skipLearning">
+    UPDATE agent_memory_turn SET learning=false WHERE user_id=#{uid} AND session_id=#{sid} AND turn_id=#{turn} AND learning
+  </update>
+  <update id="cancelLearning">
+    UPDATE agent_memory_turn SET learning=false WHERE user_id=#{uid} AND learning
+    <if test="sid != null">AND session_id=#{sid}</if>
+  </update>
+  <delete id="dropJobs">
+    DELETE FROM agent_memory_process WHERE user_id=#{uid}
+    <if test="sid != null">AND session_id=#{sid}</if>
+  </delete>
+  <sql id="usageDay">(now() AT TIME ZONE 'Asia/Shanghai')::date</sql>
+  <!-- 次数用完才返回次日零点。用量按用户主键+日期唯一，Token 校正不会退还调用次数。 -->
+  <sql id="requestResetAt">
+    (SELECT (u.usage_day+1)::timestamp AT TIME ZONE 'Asia/Shanghai' FROM agent_memory_usage u
+     WHERE u.user_id=p.user_id AND u.usage_day=<include refid="usageDay"/> AND u.requests &gt;= #{calls})
+  </sql>
+  <select id="claim" resultType="com.djzy.assistant.agentweb.memory.MemoryMapper$Job" affectData="true" flushCache="true">
+    <!-- 同账号其他会话或新入队的任务也可能遇到次数已满。首次到期时直接推迟，跳过读取原话和装配模型。 -->
+    WITH due AS (SELECT p.user_id,p.session_id,<include refid="requestResetAt"/> AS reset_at
+     FROM agent_memory_process p WHERE ready_at &lt;= now() AND (lease_until IS NULL OR lease_until &lt; now())
+     ORDER BY ready_at LIMIT 1 FOR UPDATE OF p SKIP LOCKED)
+    UPDATE agent_memory_process j SET ready_at=coalesce(d.reset_at,j.ready_at),
+      claim=CASE WHEN d.reset_at IS NULL THEN #{claim} END,
+      lease_until=CASE WHEN d.reset_at IS NULL THEN now()+#{lease}*interval '1 second' END
+    FROM due d,sys_user u WHERE j.user_id=d.user_id AND j.session_id=d.session_id AND u.id=j.user_id
+    RETURNING j.user_id,u.username,j.session_id,j.claim,j.attempts,
+              j.partial_turn,j.partial_hash,j.partial_offset,CASE WHEN j.claim IS NOT NULL THEN j.partial_notes END
+  </select>
+  <select id="pending" resultType="com.djzy.assistant.agentweb.memory.MemoryMapper$Input">
+    SELECT t.turn_id,string_agg(m.body,chr(10) ORDER BY m.at_ms,m.message_id),max(m.at_ms)
+    FROM agent_memory_turn t JOIN agent_message_index m USING(user_id,session_id,turn_id)
+    WHERE t.user_id=#{uid} AND t.session_id=#{sid} AND t.learning AND NOT t.withdrawn AND NOT t.private_turn
+      AND t.finished_at IS NOT NULL AND m.role='user'
+    GROUP BY t.started_at,t.turn_id ORDER BY t.started_at,t.turn_id LIMIT 100
+  </select>
+  <select id="relatedWork" resultType="string">
+    <bind name="skill" value="false"/>
+    SELECT <include refid="json"/> FROM agent_memory_entry
+    WHERE user_id=#{uid} AND kind='work' AND enabled <include refid="unexpired"/>
+    ORDER BY (sources @> jsonb_build_array(jsonb_build_object('sessionId',CAST(#{sid} AS text)))) DESC,
+      similarity(title || ' ' || content,#{query}) DESC,last_activity DESC LIMIT 4
+  </select>
+  <select id="priorInputs" resultType="com.djzy.assistant.agentweb.memory.MemoryMapper$Previous">
+    SELECT t.session_id,t.turn_id,m.body FROM agent_memory_turn t
+      JOIN agent_message_index m USING(user_id,session_id,turn_id)
+      JOIN agent_memory_setting s USING(user_id)
+    WHERE t.user_id=#{uid} AND t.learned_at &gt; now()-interval '30 days'
+      AND (s.cleared_at IS NULL OR t.started_at &gt; s.cleared_at)
+      AND NOT t.withdrawn AND NOT t.private_turn AND m.role='user' AND length(m.body)&lt;=400
+      AND similarity(m.body,#{query}) &gt; 0
+    ORDER BY similarity(m.body,#{query}) DESC, t.learned_at DESC LIMIT 5
+  </select>
+  <select id="awaiting" resultType="boolean">
+    SELECT EXISTS (SELECT 1 FROM agent_memory_turn WHERE user_id=#{uid} AND session_id=#{sid}
+        AND learning AND NOT withdrawn AND NOT private_turn AND finished_at IS NOT NULL)
+  </select>
+  <select id="occupied" resultType="boolean">
+    SELECT EXISTS (SELECT 1 FROM agent_memory_process WHERE user_id=#{uid} AND session_id!=#{sid}
+      AND lease_until &gt; now())
+  </select>
+  <!-- 低峰只清理完全相同或已采纳的建议，语义判断仍由模型完成。 -->
+  <delete id="consolidate">
+    DELETE FROM agent_memory_entry s USING agent_memory_entry p
+    WHERE s.kind='suggestion' AND p.kind='preference' AND s.user_id=p.user_id
+      AND s.scope=p.scope AND lower(trim(s.content))=lower(trim(p.content))
+  </delete>
+  <select id="owns" resultType="boolean">
+    SELECT EXISTS(SELECT 1 FROM agent_memory_process WHERE user_id=#{owner} AND session_id=#{session}
+      AND claim=#{claim} AND lease_until &gt; now() AND ready_at &lt;= now() FOR UPDATE)
+  </select>
+  <update id="savePartial">
+    UPDATE agent_memory_process SET partial_turn=#{turn},partial_hash=#{hash},partial_offset=#{offset},partial_notes=#{notes}
+    WHERE user_id=#{job.owner} AND session_id=#{job.session} AND claim=#{job.claim}
+  </update>
+  <update id="markDone">
+    WITH completed AS (
+      UPDATE agent_memory_process SET partial_turn=null,partial_hash=null,partial_offset=0,partial_notes=null
+      WHERE user_id=#{uid} AND session_id=#{sid} AND partial_turn IS NOT NULL
+    )
+    UPDATE agent_memory_turn SET learning=false,learned_at=now()
+      WHERE user_id=#{uid} AND session_id=#{sid} AND learning AND NOT withdrawn AND NOT private_turn
+      AND turn_id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+  </update>
+  <update id="release">
+    UPDATE agent_memory_process p SET claim=null,lease_until=null,
+       failure_type=#{failure},attempts=CASE WHEN CAST(#{failure} AS text) IS NOT NULL THEN attempts+1 ELSE 0 END,
+       ready_at=greatest(p.ready_at,
+       <choose>
+         <!-- 仅预占失败时传空延迟。次数已满即等到次日，否则仍等 15 分钟。 -->
+         <when test="retrySeconds == null">coalesce(<include refid="requestResetAt"/>,now()+interval '15 minutes')</when>
+         <otherwise><include refid="requestResetAt"/>,now()+#{retrySeconds}*interval '1 second'</otherwise>
+       </choose>)
+    WHERE user_id=#{job.owner} AND session_id=#{job.session} AND claim=#{job.claim}
+  </update>
+  <!-- 以数据库时间划分上海自然日。跨零点收到模型回包时仍在预占的那一天校正用量。 -->
+  <select id="reserve" resultType="java.time.LocalDate" affectData="true" flushCache="true">
+    INSERT INTO agent_memory_usage AS u(user_id,usage_day,requests,reserved_tokens)
+      SELECT #{uid},<include refid="usageDay"/>,1,#{tokens} WHERE #{tokens} &lt;= #{daily} AND #{calls}&gt;0
+    ON CONFLICT(user_id,usage_day) DO UPDATE SET requests=u.requests+1,reserved_tokens=u.reserved_tokens+excluded.reserved_tokens
+    WHERE u.requests &lt; #{calls} AND u.reserved_tokens+excluded.reserved_tokens &lt;= #{daily}
+    RETURNING usage_day
+  </select>
+  <update id="account">
+    UPDATE agent_memory_usage SET reserved_tokens=greatest(0,reserved_tokens+#{difference})
+      WHERE user_id=#{uid} AND usage_day=#{day}
+  </update>
+  <delete id="expire">
+    DELETE FROM agent_memory_entry WHERE kind='work' AND NOT pinned AND last_activity &lt;= now()-interval '30 days'
+  </delete>
+</mapper>

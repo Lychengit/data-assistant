@@ -15,6 +15,9 @@ public interface PermissionRepository {
 
     List<String> roleIdsOf(String userId);
 
+    /** 仅返回当前有效账号通过角色获授的系统功能。无功能授权来源时一律关闭。 */
+    default List<String> featureCodesOfUser(String userId) { return List.of(); }
+
     /** {@code role_skill} 命中的技能（可见即可执行，§4.7）。 */
     List<String> skillCodesOfRoles(List<String> roleIds);
 

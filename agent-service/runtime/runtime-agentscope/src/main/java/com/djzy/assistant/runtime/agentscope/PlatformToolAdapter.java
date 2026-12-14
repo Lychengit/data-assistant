@@ -54,31 +54,16 @@ final class PlatformToolAdapter extends ToolBase {
 
     private static final Logger log = LoggerFactory.getLogger(PlatformToolAdapter.class);
 
-    /** 模型给路径、宿主代理读字节时用的入参名（见 {@link #fillContentFromSandbox}）。 */
-    static final String SANDBOX_PATH_ARG = "sandbox_path";
-
-    /** 宿主代理会替模型填好的入参名（见 {@link #modelFacingSchema}）。 */
-    static final String CONTENT_BASE64_ARG = "content_base64";
-
-    /** 模型面的 {@code sandbox_path} 说明：把「只给路径就行」写进 schema，而不是只写在技能文档里。 */
-    private static final String SANDBOX_PATH_HINT =
-            "沙箱内产物路径（如 /workspace/out/perf.xlsx）。**推荐只给这个**：宿主代理会按路径把文件读出来，"
-                    + "不需要你自己提供 content_base64。";
-
-    /** 模型面的 {@code content_base64} 说明：它不是模型该填的东西。 */
-    private static final String CONTENT_BASE64_HINT =
-            "不用填：给了 sandbox_path 时由宿主代理把文件读出来填好。只有在没有 sandbox_path 时才自己提供内容。";
+    private static final String SANDBOX_PATH_ARG = "sandbox_path";
 
     private final ToolSpec spec;
 
     PlatformToolAdapter(ToolSpec spec) {
-        // readOnly 直接取副作用声明：这不是给模型看的提示，而是**给框架看的**只读标记。
-        // 用位置构造器而不是 builder：框架 2.0.3 的 ToolBase.Builder **没有 build()**，
-        // 它只负责把参数搬给这个构造器（源码里就是这么写的），照它抄最省事也最不容易抄错。
+        // 工具定义直接来自本轮目录，具体业务入参由 interface_details 提供。
         super(
                 spec.name(),
                 spec.description(),
-                modelFacingSchema(spec.inputSchema()),
+                spec.inputSchema(),
                 !spec.sideEffect().isWrite(),
                 true,
                 false,
@@ -86,43 +71,6 @@ final class PlatformToolAdapter extends ToolBase {
                 false,
                 false);
         this.spec = spec;
-    }
-
-    /** 调整传入工具定义的模型视图；业务接口仍以自身 DTO 校验参数。 */
-    static Map<String, Object> modelFacingSchema(Map<String, Object> schema) {
-        if (schema == null || schema.isEmpty()) {
-            return schema == null ? Map.of() : schema;
-        }
-        Object rawProperties = schema.get("properties");
-        if (!(rawProperties instanceof Map<?, ?> properties) || !properties.containsKey(SANDBOX_PATH_ARG)) {
-            return schema;
-        }
-        Map<String, Object> relaxed = new LinkedHashMap<>(schema);
-        Map<String, Object> modelProperties = new LinkedHashMap<>();
-        properties.forEach((key, value) -> modelProperties.put(String.valueOf(key), value));
-        modelProperties.computeIfPresent(SANDBOX_PATH_ARG, (key, value) -> withDescription(value, SANDBOX_PATH_HINT));
-        modelProperties.computeIfPresent(CONTENT_BASE64_ARG, (key, value) -> withDescription(value, CONTENT_BASE64_HINT));
-        relaxed.put("properties", Map.copyOf(modelProperties));
-        Object required = schema.get("required");
-        if (required instanceof List<?> list && list.contains(CONTENT_BASE64_ARG)) {
-            relaxed.put(
-                    "required",
-                    list.stream()
-                            .filter(item -> !CONTENT_BASE64_ARG.equals(item))
-                            .toList());
-        }
-        return Map.copyOf(relaxed);
-    }
-
-    /** 换掉一个属性对象的说明文字，其余字段原样保留（属性本身可能是任意 JSON Schema 片段）。 */
-    private static Object withDescription(Object property, String description) {
-        if (!(property instanceof Map<?, ?> map)) {
-            return property;
-        }
-        Map<String, Object> copy = new LinkedHashMap<>();
-        map.forEach((key, value) -> copy.put(String.valueOf(key), value));
-        copy.put("description", description);
-        return Map.copyOf(copy);
     }
 
     /**
@@ -166,26 +114,24 @@ final class PlatformToolAdapter extends ToolBase {
             return Mono.just(errorBlock(toolUse, "工具暂不可用，请稍后重试"));
         }
         Map<String, Object> input = param.getInput() == null ? new LinkedHashMap<>() : new LinkedHashMap<>(param.getInput());
-        Map<String, Object> arguments = input;
-        if (EndpointToolPolicy.TOOL_NAME.equals(spec.name()) && input.get("args") instanceof Map<?, ?> raw) {
-            arguments = new LinkedHashMap<>();
-            for (var entry : raw.entrySet()) {
-                if (!(entry.getKey() instanceof String key)) return Mono.just(errorBlock(toolUse, "接口参数无效"));
-                arguments.put(key, entry.getValue());
-            }
-            input.put("args", arguments);
-        }
-        Optional<String> artifactFailure = fillContentFromSandbox(arguments, attributes);
-        if (artifactFailure.isPresent()) {
-            // 读不到文件就**不要**往下走：放过去只会变成一次"上传成功、内容是空"的写操作，
-            // 用户拿到一个打不开的链接，比直接失败更难查（2026-09-27 实测的坏文件就是这个味道）。
-            return Mono.just(errorBlock(toolUse, artifactFailure.get()));
-        }
         // 绑定框架上下文给出的身份和轮次，再调用平台工具适配器。
         Map<String, Object> invocationAttributes = new LinkedHashMap<>(attributes);
         if (EndpointToolPolicy.TOOL_NAME.equals(spec.name())) {
-            EndpointToolPolicy.isWrite(spec.tags(), input.get("endpointCode"))
+            Object endpoint = input.get("endpointCode");
+            EndpointToolPolicy.isWrite(spec.tags(), endpoint)
                     .ifPresent(write -> invocationAttributes.put(EndpointToolPolicy.WRITE_CONTEXT, write));
+            // 只转换目录声明的上传接口的 args，保留模型原始参数供历史和确认续跑使用。
+            if (EndpointToolPolicy.allowsSandboxUpload(spec.tags(), endpoint)
+                    && input.get("args") instanceof Map<?, ?> raw) {
+                Map<String, Object> arguments = new LinkedHashMap<>();
+                for (var entry : raw.entrySet()) {
+                    if (!(entry.getKey() instanceof String key)) return Mono.just(errorBlock(toolUse, "接口参数无效"));
+                    arguments.put(key, entry.getValue());
+                }
+                Optional<String> failure = fillContentFromSandbox(arguments, attributes);
+                if (failure.isPresent()) return Mono.just(errorBlock(toolUse, failure.get()));
+                input.put("args", arguments);
+            }
         }
         ToolInvocationRequest invocation = new ToolInvocationRequest(
                 spec.name(),
@@ -207,36 +153,34 @@ final class PlatformToolAdapter extends ToolBase {
     /**
      * 沙箱产物的写操作：模型只给路径，字节由**宿主代理**读出来（§18.5.3）。
      *
-     * <p>约定：入参里带 {@code sandbox_path} 且没带 {@code content_base64} 时，就在沙箱里把那份文件
-     * 读出来、base64 后填进 {@code content_base64}，并把 {@code sandbox_path} 摘掉——
-     * 接口服务只认 {@code content_base64}，多带一个字段只会让入参对不上它的 schema。
+     * <p>提供 {@code sandbox_path} 时读取文件，将实际内容编码为 {@code content_base64}，
+     * 再移除只用于定位文件的路径。
      *
      * <p>为什么必须有这条路：让模型搬运 8.5KB 的不透明字符串，实测会翻车（它打印了截断预览，
      * 再凭碎片拼出一个 224 字节的坏 xlsx）。路径是短的、可校验的，字节是不可见的长串——只让模型碰前者。
      *
-     * @return 失败原因；空 = 没有需要补的内容（不涉及沙箱产物，或已经带了 content_base64）
+     * @return 读取失败时返回原因，调用方停止上传。
      */
     private static Optional<String> fillContentFromSandbox(
             Map<String, Object> input, Map<String, Object> attributes) {
         Object path = input.get(SANDBOX_PATH_ARG);
-        if (path == null || String.valueOf(path).isBlank()) {
-            return Optional.empty();
-        }
+        if (path == null) return Optional.empty();
+        if (!(path instanceof String filePath) || filePath.isBlank()) return Optional.of("请提供沙箱 out 目录中的文件路径");
         // 给了路径就**以路径为准**，无视模型同时填的 content_base64：它抄长串抄错过一次
         // （2026-09-27 拼出 224 字节的坏文件），路径是短的、能对得上的那一份。
         Object reader = attributes.get(CallAttributes.SANDBOX_ARTIFACT_READER);
         if (!(reader instanceof SandboxArtifactReader sandboxReader)) {
-            return Optional.empty();
+            return Optional.of("本轮无法使用沙箱工件目录，未上传文件");
         }
-        Optional<byte[]> content = sandboxReader.read(String.valueOf(path));
+        Optional<byte[]> content = sandboxReader.read(filePath);
         if (content.isEmpty()) {
-            return Optional.of("没有在沙箱里找到文件：" + path + "；请先确认脚本已经生成它，再重试上传");
+            return Optional.of("无法读取该文件，请确认它已生成在当前用户的沙箱 out 目录中");
         }
         // 摘掉 sandbox_path 再发车：它是平台与模型之间的约定，不属于接口的入参。
         input.remove(SANDBOX_PATH_ARG);
         input.put("content_base64", java.util.Base64.getEncoder().encodeToString(content.get()));
         if (input.get("file_name") == null || String.valueOf(input.get("file_name")).isBlank()) {
-            String name = String.valueOf(path);
+            String name = filePath.replace('\\', '/');
             int slash = name.lastIndexOf('/');
             input.put("file_name", slash < 0 ? name : name.substring(slash + 1));
         }

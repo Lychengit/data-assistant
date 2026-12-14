@@ -2,7 +2,7 @@ package com.djzy.assistant.agentweb.session.bus;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import io.agentscope.harness.agent.bus.BusEntry;
+import com.djzy.assistant.agentweb.session.bus.SessionEventBus.Entry;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.time.Duration;
@@ -60,46 +60,46 @@ class RedisMessageBusTest {
 
     @Test
     void 写进去的会话事件能按游标不重不漏地读回来() {
-        String slot = "session:events:alice:s-1";
-        bus.sessionPublishEvent(slot, Map.of("turnId", "t1", "event", "token", "data", Map.of("delta", "你")))
-                .block();
-        bus.sessionPublishEvent(slot, Map.of("turnId", "t1", "event", "token", "data", Map.of("delta", "好")))
-                .block();
+        String slot = "alice:s-1";
+        bus.append(slot, Map.of("turnId", "t1", "event", "token", "data", Map.of("delta", "你")));
+        bus.append(slot, Map.of("turnId", "t1", "event", "token", "data", Map.of("delta", "好")));
 
-        List<BusEntry> all = bus.sessionReadEvents(slot, "", 100).block();
+        List<Entry> all = bus.readSince(slot, "", 100);
 
+        assertThat(template.getExpire(prefix + "log:agentscope:session:events:" + slot)).isPositive();
         assertThat(all).hasSize(2);
         assertThat(all.get(0).payload()).containsEntry("event", "token");
         assertThat(all.get(0).entryId()).isLessThan(all.get(1).entryId());
         // 带上最后一条的条目号再读：不该再读到东西（游标就是「我读到哪儿了」）
-        assertThat(bus.sessionReadEvents(slot, all.get(1).entryId(), 100).block()).isEmpty();
+        assertThat(bus.readSince(slot, all.get(1).entryId(), 100)).isEmpty();
     }
 
     @Test
     void 日志超过上限时最老的条目会被裁掉() {
-        String log = "session:events:bob:s-2";
-        for (int n = 1; n <= 5; n++) {
-            bus.logAppend(log, Map.of("n", n), 3).block();
+        String slot = "bob:s-2";
+        for (int n = 1; n <= 1002; n++) {
+            bus.append(slot, Map.of("n", n));
         }
 
-        List<BusEntry> kept = bus.logRead(log, "", 100).block();
+        List<Entry> kept = bus.readSince(slot, "", 1002);
 
-        assertThat(kept).extracting(entry -> entry.payload().get("n")).containsExactly(3, 4, 5);
+        assertThat(kept).hasSize(1000);
+        assertThat(kept.getFirst().payload()).containsEntry("n", 3);
+        assertThat(kept.getLast().payload()).containsEntry("n", 1002);
     }
 
     @Test
-    void 两台实例之间能靠订阅收到推送() throws Exception {
-        String channel = "session:events:carol:s-3";
+    void 两台实例之间能靠订阅收到停止推送() throws Exception {
         // 第二个「实例」：同一个 Redis，另一份总线对象
         RedisMessageBus other = new RedisMessageBus(template, factory, prefix, Duration.ofMinutes(5));
         try {
             CompletableFuture<Map<String, Object>> firstMessage =
-                    other.subscribe(channel).next().toFuture();
+                    other.stopSignals().next().toFuture();
             // 订阅是异步建立的（Redis 的 SUBSCRIBE 要一个来回），所以这里连发几次，
             // 收到任意一次即算通过——用例要证的是「推送通不通」，不是「第几条到」
             for (int attempt = 0; attempt < 20 && !firstMessage.isDone(); attempt++) {
                 sleep(100);
-                bus.publish(channel, Map.of("n", attempt)).block();
+                bus.publishStop(Map.of("n", attempt));
             }
 
             assertThat(firstMessage.get(5, TimeUnit.SECONDS)).containsKey("n");

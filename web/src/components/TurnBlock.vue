@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { Activity, ChartNoAxesCombined, Check, ChevronDown, CircleHelp, Clock3, Copy, Download, ExternalLink, FileText, LibraryBig, ShieldAlert, TriangleAlert } from "lucide-vue-next";
+import { Activity, ChartNoAxesCombined, Check, ChevronDown, CircleHelp, Clock3, Copy, Download, ExternalLink, FileText, LibraryBig, ShieldAlert, Sparkles, TriangleAlert } from "lucide-vue-next";
 import { downloadScheduledReport, scheduledReport } from "@/api/agent";
 import AdminDialog from "@/views/admin/AdminDialog.vue";
 import MessageTime from "@/components/MessageTime.vue";
@@ -14,8 +14,8 @@ import type { Card, Turn } from "@/lib/turn";
  * 「需要用户做选择」按 §12.1 的硬要求画在**对话气泡内**，不用弹窗。
  * 弹窗会藏掉上下文，用户在不知道前因的情况下点确认才是真的危险。
  */
-const props = defineProps<{ turn: Turn; sessionId: string | null; showReasoning: boolean; confirmPending: boolean }>();
-const emit = defineEmits<{ confirm: [confirmId: string, approved: boolean]; useCandidate: [text: string] }>();
+const props = defineProps<{ turn: Turn; sessionId: string | null; showReasoning: boolean; confirmPending: boolean; skillsAvailable: boolean }>();
+const emit = defineEmits<{ confirm: [confirmId: string, approved: boolean]; useCandidate: [text: string]; saveSkill: [] }>();
 
 const downloading = ref(false);
 const downloadError = ref("");
@@ -240,6 +240,9 @@ async function copyAnswer(): Promise<void> {
             <Check v-if="copyState === 'copied'" :size="15" /><Copy v-else :size="15" />
             {{ copyState === "copied" ? "已复制" : "复制回复" }}
           </button>
+          <button v-if="skillsAvailable && turn.status === 'done' && !turn.scheduledLabel" class="copy-action" type="button" @click="emit('saveSkill')">
+            <Sparkles :size="15" /> 保存为技能
+          </button>
           <span v-if="copyState === 'failed'" class="hint" role="status">无法复制，请手动选取文字。</span>
         </div>
       </div>
@@ -326,7 +329,7 @@ a.reference:hover { background: var(--chat-accent-soft); text-decoration: underl
 .turn-error svg { margin-top: 2px; }
 .turn-error small { display: block; font: 11px/1.6 Consolas, monospace; }
 .error-text { color: #8b342e; }
-.reply-actions { display: flex; align-items: center; gap: 8px; }
+.reply-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .copy-action { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 28px; padding: 2px 4px; background: transparent; border: 0; color: var(--chat-muted); font-size: 12px; }
 .copy-action:hover { color: var(--chat-accent); background: var(--chat-accent-soft); }
 @media (max-width: 760px) {

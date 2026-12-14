@@ -11,8 +11,6 @@ import io.agentscope.harness.agent.filesystem.remote.store.StoreItem;
 import io.agentscope.harness.agent.filesystem.remote.store.InMemoryStore;
 import io.agentscope.harness.agent.filesystem.remote.RemoteFilesystem;
 import io.agentscope.core.agent.RuntimeContext;
-import java.sql.Connection;
-import java.sql.Statement;
 import java.util.List;
 import java.util.Map;
 import org.h2.jdbcx.JdbcDataSource;
@@ -151,7 +149,7 @@ class PlatformWorkspaceStoreTest {
     private static JdbcDataSource newDataSource(String name) {
         JdbcDataSource ds = new JdbcDataSource();
         // 用例之间互不干扰：每个用例一个独立的内存库
-        ds.setURL("jdbc:h2:mem:" + name + ";DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;MODE=PostgreSQL");
+        ds.setURL("jdbc:h2:mem:" + name + ";DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
         ds.setUser("sa");
         ds.setPassword("");
         return ds;
@@ -159,17 +157,7 @@ class PlatformWorkspaceStoreTest {
 
     /** 表由迁移脚本建，不由应用建；用例里就地建一张同口径的表（H2 的 value_json 用 CLOB）。 */
     private static void createStoreTable(JdbcDataSource ds) throws Exception {
-        String ddl = "CREATE TABLE agentscope_store ("
-                + "  namespace_path VARCHAR(2048) NOT NULL,"
-                + "  item_key       VARCHAR(255)  NOT NULL,"
-                + "  value_json     CLOB          NOT NULL,"
-                + "  version        BIGINT        NOT NULL,"
-                + "  updated_at     BIGINT        NOT NULL,"
-                + "  PRIMARY KEY (namespace_path, item_key)"
-                + ")";
-        try (Connection conn = ds.getConnection();
-                Statement stmt = conn.createStatement()) {
-            stmt.execute(ddl);
-        }
+        // 测试内存库由 SDK 根据当前版本建全套表，生产仍统一使用迁移。
+        io.agentscope.extensions.jdbc.dialect.AbstractJdbcDialect.from(ds).autoCreateTable(true).build();
     }
 }

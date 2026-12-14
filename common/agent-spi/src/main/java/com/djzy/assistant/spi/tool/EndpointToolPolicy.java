@@ -1,15 +1,17 @@
 package com.djzy.assistant.spi.tool;
 
+import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
 
-/** 统一调用工具使用的受信接口副作用及确认策略。 */
+/** 统一调用工具使用的受信接口副作用、确认及沙箱上传策略。 */
 public final class EndpointToolPolicy {
     public static final String TOOL_NAME = "call_interface";
     public static final String WRITE_CONTEXT = "platform.endpoint.write";
     private static final String READ = "endpoint-read:";
     private static final String WRITE = "endpoint-write:";
     private static final String NO_CONFIRMATION = "endpoint-no-confirmation:";
+    private static final String SANDBOX_UPLOAD = "endpoint-sandbox-upload:";
     private EndpointToolPolicy() {}
 
     public static String tag(String endpointCode, boolean write) {
@@ -19,9 +21,15 @@ public final class EndpointToolPolicy {
         return (write ? WRITE : READ) + endpointCode;
     }
 
-    public static Set<String> tags(String endpointCode, boolean write, boolean confirmationRequired) {
+    public static Set<String> tags(
+            String endpointCode, boolean write, boolean confirmationRequired, boolean sandboxUpload) {
         String sideEffect = tag(endpointCode, write);
-        return write && !confirmationRequired ? Set.of(sideEffect, NO_CONFIRMATION + endpointCode) : Set.of(sideEffect);
+        if (!write) return Set.of(sideEffect);
+        Set<String> tags = new HashSet<>();
+        tags.add(sideEffect);
+        if (!confirmationRequired) tags.add(NO_CONFIRMATION + endpointCode);
+        if (sandboxUpload) tags.add(SANDBOX_UPLOAD + endpointCode);
+        return Set.copyOf(tags);
     }
 
     /** 未列出或互相矛盾的编码没有执行权限。 */
@@ -32,7 +40,12 @@ public final class EndpointToolPolicy {
         return read == write ? Optional.empty() : Optional.of(write);
     }
 
-    /** 旧目录只有读写标记，写接口沿用原有确认规则。 */
+    /** 只有目录中明确标注的写接口可从沙箱读取上传内容。 */
+    public static boolean allowsSandboxUpload(Set<String> tags, Object endpointCode) {
+        return isWrite(tags, endpointCode).orElse(false) && tags.contains(SANDBOX_UPLOAD + endpointCode);
+    }
+
+    /** 写接口默认需要确认，目录明确免确认时才跳过。 */
     public static Optional<Boolean> requiresConfirmation(Set<String> tags, Object endpointCode) {
         return isWrite(tags, endpointCode).map(write -> write && !tags.contains(NO_CONFIRMATION + endpointCode));
     }

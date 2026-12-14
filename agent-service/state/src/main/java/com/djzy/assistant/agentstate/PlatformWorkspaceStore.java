@@ -22,7 +22,7 @@ import javax.sql.DataSource;
  *       {@code deploy/migrations/V17__workspace_store.sql}。让框架自己建的话，多实例同时启动会撞
  *       建表竞态，而且 DDL 就有了两处真相；</li>
  *   <li><b>装配时就确认表在</b>（见 {@link #requireTable}）：会话状态那边缺表是框架当场报错，
- *       工作区这边框架不查——不补这一下，缺表要等到「第一次真的用工作区」才炸，而且炸在某个用户的一轮对话里。
+ *       2.1 在创建方言时校验完整表组，平台另外核对迁移表名及读取权限。
  *       改成启动就失败，坏消息来得早、也来得集中。</li>
  * </ol>
  *
@@ -40,9 +40,13 @@ public final class PlatformWorkspaceStore {
      * @throws IllegalStateException 表不存在或读不到——直接让应用起不来，见类注释第 3 条
      */
     public static BaseStore create(DataSource dataSource) {
-        AbstractJdbcDialect dialect = AbstractJdbcDialect.from(dataSource)
-                .autoCreateTable(false)
-                .build();
+        AbstractJdbcDialect dialect;
+        try {
+            dialect = AbstractJdbcDialect.from(dataSource).autoCreateTable(false).build();
+        } catch (IllegalStateException failure) {
+            throw new IllegalStateException("请核对 V16、V17__workspace_store.sql 及 V50 迁移。"
+                    + failure.getMessage(), failure);
+        }
         requireTable(dataSource, dialect.storeTableName());
         return new CanonicalWorkspaceStore(JdbcStore.builder(dataSource).dialect(dialect).build());
     }

@@ -51,7 +51,7 @@ function edit(code?: string): void {
   editorOpen.value = true;
 }
 async function toggle(skill: SkillSummary): Promise<void> {
-  if (busy.value) return;
+  if (busy.value || skill.featureCode) return;
   if (skill.status === "active" && !window.confirm(`停用「${skill.name}」？角色授权会保留，单独授权的普通接口仍按其授权生效。`)) return;
   busy.value = true;
   try {
@@ -73,7 +73,7 @@ async function openDetail(skill: SkillSummary): Promise<void> {
 async function change(action: "archive" | "restore" | "delete"): Promise<void> {
   const skill = selectedSkill.value;
   const workspace = detail.value;
-  if (!skill || !workspace || busy.value) return;
+  if (!skill || !workspace || skill.featureCode || workspace.protectedSkill || busy.value) return;
   const title = { archive: "归档", restore: "恢复为停用", delete: "删除" }[action];
   if (!window.confirm(`${title}「${skill.name}」？${action === 'delete' ? '将移除关联接口、角色授权和编辑草稿，保留发布记录。' : '归档和恢复后的停用状态均停止新的技能调用。'}`)) return;
   busy.value = true;
@@ -111,16 +111,18 @@ onMounted(async () => {
     </header>
     <p v-if="error" class="banner error" role="alert">{{ error }}</p>
     <p v-if="message" class="banner" role="status">{{ message }}</p>
-    <SkillDraftEditor v-if="editorOpen" :selected-code="editCode" :published="!!editCode && skills.some(skill => skill.skillCode === editCode)" :apis="apis" :metadata="metadata" @saved="load" @published="tab = 'published'; load()" @close="editorOpen = false" />
+    <SkillDraftEditor v-if="editorOpen" :selected-code="editCode" :published="!!editCode && skills.some(skill => skill.skillCode === editCode)"
+      :built-in="skills.some(skill => skill.skillCode === editCode && skill.featureCode)" :apis="apis" :metadata="metadata"
+      @saved="load" @published="tab = 'published'; load()" @close="editorOpen = false" />
     <AdminDialog :open="!!selectedSkill" :title="selectedSkill?.name ?? '技能详情'" :busy="busy" wide @close="selectedSkill = undefined">
       <p v-if="detailError" class="banner error" role="alert">{{ detailError }} <button v-if="selectedSkill" type="button" @click="openDetail(selectedSkill)">重新读取</button></p>
       <p v-else-if="!detail" role="status">正在读取技能详情…</p>
       <div v-if="detail" class="admin-form">
         <p>{{ selectedSkill?.description || '暂无说明' }}</p>
-        <p>角色授权　{{ detail.roles.join('、') || '无' }}</p>
+        <p v-if="!detail.protectedSkill && !selectedSkill?.featureCode">角色授权　{{ detail.roles.join('、') || '无' }}</p>
         <p>关联接口　{{ detail.endpoints.map(code => metadata[code]?.name ?? code).join('、') || '无' }}</p>
         <div><h3>发布记录</h3><ul><li v-for="version in detail.versions" :key="version.revision">修订 {{ version.revision }} · {{ version.name }} · {{ display(version.publishedAt) }}<span v-if="version.attachment"> · {{ version.attachment }}</span></li></ul></div>
-        <p v-if="detail.protectedSkill" class="muted">预置技能可在角色授权中调整使用范围。</p>
+        <p v-if="detail.protectedSkill || selectedSkill?.featureCode" class="muted">系统内置技能随功能开启。请前往 <RouterLink :to="{ name: 'admin-role-grant' }">角色授权 → 功能权限</RouterLink> 调整使用范围。</p>
         <div v-else class="admin-actions">
           <button v-if="detail.status !== 'archived'" type="button" :disabled="busy" @click="change('archive')">归档</button>
           <template v-else><button type="button" :disabled="busy" @click="change('restore')">恢复为停用</button><button class="danger" type="button" :disabled="busy" @click="change('delete')">删除技能</button></template>
@@ -140,11 +142,11 @@ onMounted(async () => {
         <thead><tr><th>技能</th><th>状态</th><th>版本</th><th>更新时间</th><th>操作</th></tr></thead>
         <tbody>
           <tr v-for="skill in visibleSkills" :key="skill.skillCode">
-            <td><span class="admin-cell-main">{{ skill.name }}</span><span class="admin-cell-sub mono">{{ skill.skillCode }}</span></td>
+            <td><span class="admin-cell-main">{{ skill.name }} <span v-if="skill.featureCode" class="tag">系统内置</span></span><span class="admin-cell-sub mono">{{ skill.skillCode }}</span></td>
             <td><span class="tag" :class="skill.status === 'active' ? 'ok' : 'warn'">{{ skill.status === 'active' ? '已启用' : skill.status === 'archived' ? '已归档' : '已停用' }}</span></td>
             <td>{{ skill.latestVersion ?? '—' }}<span v-if="hasUnpublishedDraft(skill)" class="admin-cell-sub">有未发布改动</span></td><td>{{ display(skill.updatedAt) }}</td>
-            <td class="row"><button :disabled="busy" @click="openDetail(skill)">详情</button><template v-if="skill.status !== 'archived'"><button :disabled="busy" @click="edit(skill.skillCode)">编辑</button>
-              <button :disabled="busy" @click="toggle(skill)">{{ skill.status === 'active' ? '停用' : '启用' }}</button></template></td>
+            <td class="row"><button :disabled="busy" @click="openDetail(skill)">详情</button><template v-if="skill.status !== 'archived'"><button :disabled="busy" @click="edit(skill.skillCode)">{{ skill.featureCode ? '编辑说明' : '编辑' }}</button>
+              <button v-if="!skill.featureCode" :disabled="busy" @click="toggle(skill)">{{ skill.status === 'active' ? '停用' : '启用' }}</button></template></td>
           </tr>
         </tbody>
       </table></div>

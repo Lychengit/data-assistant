@@ -1,6 +1,6 @@
 package com.djzy.assistant.gateway.web;
 
-import com.djzy.assistant.common.api.ScheduledTaskCapability;
+import com.djzy.assistant.common.api.SystemFeature;
 import com.djzy.assistant.common.api.EndpointCatalogProtocol;
 import com.djzy.assistant.common.api.EndpointCatalogProtocol.FieldOptions;
 import com.djzy.assistant.common.error.UnifiedErrors;
@@ -96,7 +96,7 @@ public final class EndpointDetailsController {
                     .body(Map.of("error", UnifiedErrors.AUTHORIZATION_UNAVAILABLE));
         }
         if (catalog.endpoints().isEmpty() && catalog.unavailableEndpoints().stream()
-                .anyMatch(item -> !ScheduledTaskCapability.isManagementEndpoint(item.endpointCode()))) {
+                .anyMatch(item -> SystemFeature.forEndpoint(item.endpointCode()) == null)) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                     .body(Map.of("error", UnifiedErrors.SERVICE_UNAVAILABLE));
         }
@@ -114,7 +114,7 @@ public final class EndpointDetailsController {
             addRequiredSkill(summary, item.code());
             endpoints.add(summary);
         }
-        return ResponseEntity.ok(Map.of("skills", catalog.skills(), "endpoints", endpoints,
+        return ResponseEntity.ok(Map.of("skills", catalog.skills(), "endpoints", endpoints, "features", catalog.features(),
                 "skillEndpoints", catalog.skillEndpoints(), "unavailableEndpoints", catalog.unavailableEndpoints()));
     }
 
@@ -149,8 +149,7 @@ public final class EndpointDetailsController {
     }
 
     private static void addRequiredSkill(Map<String, Object> entry, String endpointCode) {
-        if (ScheduledTaskCapability.isManagementEndpoint(endpointCode)) {
-            entry.put("requiredSkillCode", ScheduledTaskCapability.SKILL_CODE);
-        }
+        var feature = SystemFeature.forEndpoint(endpointCode);
+        if (feature != null) entry.put("requiredSkillCode", feature.skillCode());
     }
 }
