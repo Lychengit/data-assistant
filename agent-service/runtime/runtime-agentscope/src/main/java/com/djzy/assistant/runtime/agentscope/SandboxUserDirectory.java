@@ -15,7 +15,8 @@ final class SandboxUserDirectory {
         return lossless ? usable : usable + "-" + digest(identity).substring(0, 12);
     }
 
-    private static String digest(String text) {
+    /** 固定长度的子目录名，不受文件系统大小写规则或用户输入中的分隔符影响。 */
+    static String digest(String text) {
         try {
             MessageDigest sha = MessageDigest.getInstance("SHA-256");
             byte[] hashed = sha.digest(text.getBytes(StandardCharsets.UTF_8));
@@ -24,9 +25,8 @@ final class SandboxUserDirectory {
                 hex.append(String.format("%02x", b));
             }
             return hex.toString();
-        } catch (Exception e) {
-            // 只可能发生在「本机没有 SHA-256」这种不可能的情况；退回长度，至少不会撞成同一个目录。
-            return String.format("%012x", (long) text.hashCode());
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("无法生成沙箱隔离目录", e);
         }
     }
 }

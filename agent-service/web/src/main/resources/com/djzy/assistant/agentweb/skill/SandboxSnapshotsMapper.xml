@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.djzy.assistant.agentweb.skill.SandboxSnapshots">
+    <select id="running" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM agent_scheduled_run r
+            JOIN active_user_feature f ON f.user_id=r.owner_user_id AND f.username=#{login}
+                                      AND f.feature_code='SCHEDULED_TASK'
+            WHERE r.id=CAST(#{run} AS uuid) AND r.owner_user_id=#{owner}
+              AND r.session_id=#{session} AND r.turn_id=#{turn}
+              AND r.state='running' AND r.revoked_at IS NULL
+              AND r.expires_at &gt; clock_timestamp() AND r.deadline_at &gt; clock_timestamp()
+        )
+    </select>
+</mapper>

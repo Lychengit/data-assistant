@@ -21,6 +21,8 @@ import com.djzy.assistant.agentweb.session.TurnStopChannel;
 import io.agentscope.harness.agent.gateway.SessionTurnGate;
 import com.djzy.assistant.agentweb.gateway.GatewayClient;
 import com.djzy.assistant.agentweb.gateway.GatewayToolPlane;
+import com.djzy.assistant.agentweb.skill.SandboxSnapshots;
+import com.djzy.assistant.common.storage.s3.ObjectStorageProperties;
 import com.djzy.assistant.agentweb.gateway.SkillAttachmentReader;
 import com.djzy.assistant.agentweb.skill.SkillScriptRunner;
 import com.djzy.assistant.common.storage.ObjectStorage;
@@ -433,7 +435,8 @@ public class AgentServiceConfig {
             ConfiguredModelProvider modelProvider,
             AgentServiceProperties properties,
             io.agentscope.core.state.AgentStateStore agentStateStore,
-            DataSource dataSource, ThreadJournalStore threadJournalStore) {
+            DataSource dataSource, ThreadJournalStore threadJournalStore,
+            ObjectProvider<SandboxSnapshots> snapshots) {
         return new com.djzy.assistant.runtime.agentscope.AgentscopeRuntimeAdapter(
                 modelProvider,
                 agentStateStore,
@@ -441,7 +444,7 @@ public class AgentServiceConfig {
                 // 钉到工作目录下，运行时自己的痕迹（若有）只落在平台管得到的地方。
                 java.nio.file.Path.of(properties.getWorkspaceDir(), "agentscope-workspace"),
                 workspaceStore(properties, dataSource),
-                sandboxSettings(properties, dataSource),
+                sandboxSettings(properties, dataSource, snapshots.getIfAvailable()),
                 confirmRegistrar(dataSource), threadJournalStore);
     }
 
@@ -493,7 +496,7 @@ public class AgentServiceConfig {
      * 因为那件事跟"装配运行时"没关系，是**这台机器是否具备条件**的问题。
      */
     private static com.djzy.assistant.runtime.agentscope.SandboxSettings sandboxSettings(
-            AgentServiceProperties properties, DataSource dataSource) {
+            AgentServiceProperties properties, DataSource dataSource, SandboxSnapshots snapshots) {
         AgentServiceProperties.Sandbox sandbox = properties.getSandbox();
         var settings = new com.djzy.assistant.runtime.agentscope.SandboxSettings(
                 sandbox.isEnabled(),
@@ -504,16 +507,15 @@ public class AgentServiceConfig {
                 sandbox.getCpuCount() > 0 ? sandbox.getCpuCount() : null,
                 sandbox.getNetwork(),
                 sandbox.getSharedPrefixes(),
-                sandboxExecutionGuard(sandbox, dataSource));
+                sandboxExecutionGuard(sandbox, dataSource),
+                sandbox.isEnabled() ? snapshots : null);
         log.info("沙箱：{}", settings.describe());
         return settings;
     }
 
     /**
-     * 沙箱的跨实例执行锁（H-11）：同一个用户同时只允许一轮真的在容器里跑。
+     * 整轮沙箱的跨实例执行锁（H-11）。启用快照时同一会话串行，关闭快照时按用户串行。
      *
-     * <p>为什么默认就打开：沙箱的隔离槽是<b>按用户</b>分的，同一个用户的两轮并发开始时会各起一个容器、
-     * 后写的状态覆盖先写的（L-21 有实测记录）。这属于「不报错但会悄悄坏」的一类，所以它跟着沙箱开关走：
      * 开了沙箱就默认上锁，不想上（比如单实例试跑）可以 {@code agent-service.sandbox.distributed-lock=false} 关掉。
      *
      * <p>锁的实现来自框架扩展（{@code JdbcSandboxExecutionGuard}），平台只负责把它接上；
@@ -551,9 +553,25 @@ public class AgentServiceConfig {
         return new SseProjector(() -> visibility);
     }
 
+    /** 快照只跟随已经启用的执行入口。选择 MinIO 时必须明确配置共享对象存储。 */
+    @Bean
+    @DependsOnDatabaseInitialization
+    public SandboxSnapshots sandboxSnapshots(AgentServiceProperties properties, DataSource dataSource,
+            ObjectStorageProperties storageConfig, ObjectStorage storage, PlatformLiveTurnStore live,
+            TurnStopSignalStore stops) {
+        var sandbox = properties.getSandbox();
+        String store = sandbox.getSnapshotStore();
+        if ("none".equals(store) || (!sandbox.isEnabled() && !properties.getSkillScript().isEnabled())) return null;
+        if ("minio".equals(store) && !"s3".equalsIgnoreCase(String.valueOf(storageConfig.getProvider()).strip())) {
+            throw new IllegalStateException("使用 MinIO 沙箱快照须配置 object-storage.provider=s3");
+        }
+        return new SandboxSnapshots(store, sandbox.getSnapshotMaxBytes(), dataSource, storage, live, stops);
+    }
+
     /** 工具面：配了网关地址就接数据面；否则为空清单（运行时调不到任何工具，而不是「都能调」）。 */
     @Bean
-    public ToolPlane toolPlane(AgentServiceProperties properties, ObjectProvider<SkillAttachmentReader> attachmentReaders) {
+    public ToolPlane toolPlane(AgentServiceProperties properties, ObjectProvider<SkillAttachmentReader> attachmentReaders,
+            ObjectProvider<SandboxSnapshots> snapshots) {
         if (!properties.gatewayConfigured()) {
             return ToolPlane.empty();
         }
@@ -564,7 +582,7 @@ public class AgentServiceConfig {
         AgentServiceProperties.SkillScript script = properties.getSkillScript();
         SkillScriptRunner scripts = script.isEnabled()
                 ? new SkillScriptRunner(attachmentReaders.getObject(), script.getImage(), script.getTimeout()) : null;
-        return new GatewayToolPlane(client, scripts);
+        return new GatewayToolPlane(client, scripts, snapshots.getIfAvailable());
     }
 
     /** 延迟装配，避免没有执行脚本需求时访问附件或创建网关请求。 */

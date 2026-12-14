@@ -9,8 +9,8 @@ import java.nio.file.Path;
 import java.util.Optional;
 
 /**
- * 整轮沙箱把 out 挂到当前用户的工件目录。即便容器在用户确认前释放，
- * 同一节点仍可从该目录读取文件。该挂载不提供跨节点文件共享。
+ * 整轮沙箱把 out 挂到授权的工件目录。启用快照时按用户、聊天和定时期次隔离。
+ * SDK 会排除挂载目录，out 只用于同节点的文件上传，跨节点恢复的文件应放在工作区内。
  */
 final class SandboxArtifactMount {
 
@@ -20,6 +20,15 @@ final class SandboxArtifactMount {
 
     SandboxArtifactMount(Path root) {
         this.root = root;
+    }
+
+    /** 聊天确认续跑沿用原目录，不同定时执行期次各用一个目录。三项均来自可信调用上下文。 */
+    static String sessionKey(String userId, String sessionId, String scheduledRunId) {
+        if (userId == null || userId.isBlank() || sessionId == null || sessionId.isBlank()) {
+            throw new IllegalArgumentException("沙箱工件目录缺少用户或会话");
+        }
+        return SandboxUserDirectory.digest(userId + "\0" + sessionId + "\0"
+                + (scheduledRunId == null ? "" : scheduledRunId));
     }
 
     /** 这个用户的工件目录（**会创建**；宿主侧挂载点必须真实存在，否则 docker 会当成要新建的匿名卷）。 */

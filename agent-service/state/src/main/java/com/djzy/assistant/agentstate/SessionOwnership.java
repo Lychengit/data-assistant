@@ -23,6 +23,11 @@ public final class SessionOwnership {
         return Boolean.TRUE.equals(sql.one("owns", Map.of("username", username, "sessionId", sessionId)));
     }
 
+    /** 登录名可复用，工作区必须绑定已经通过会话归属校验的账号主键。 */
+    public Long ownerId(String username, String sessionId) {
+        return sql.one("ownerId", Map.of("username", username, "sessionId", sessionId));
+    }
+
     public List<String> sessions(String username) {
         return sql.list("sessions", Map.of("username", username));
     }

@@ -101,6 +101,10 @@ agent-service:
   # AgentScope 每轮工作区沙箱默认关闭。启用后会在服务启动时检查 Docker。
   sandbox:
     enabled: ${AGENT_SANDBOX_ENABLED:false}
+    # 同时作用于独立脚本和整轮沙箱。切换后只查看当前后端，不迁移已有文件。
+    snapshot-store: "${AGENT_SANDBOX_SNAPSHOT_STORE:jdbc}" # jdbc / minio / none
+    # 原生打包会占用 Agent JVM 堆。在容器内预检 tar 大小，默认 32 MiB。
+    snapshot-max-bytes: ${AGENT_SANDBOX_SNAPSHOT_MAX_BYTES:33554432}
     # 镜像不存在时框架调 docker run 会自己拉；换镜像只动配置。
     image: "${AGENT_SANDBOX_IMAGE:ubuntu:22.04}"
     workspace-root: "${AGENT_SANDBOX_WORKSPACE_ROOT:/workspace}"
@@ -112,8 +116,7 @@ agent-service:
     # 仍然读写共享库（PG）的工作区前缀：目录边界写法、逐个枚举、逗号分隔。
     # 写成单个斜杠不会匹配任何路径（框架按前缀逐条比对），这是实测过的坑，见 TASKS.md L-15。
     shared-prefixes: "${AGENT_SANDBOX_SHARED_PREFIXES:skills/,large_tool_results/}"
-    # 跨实例执行锁（H-11）：同一个用户同时只允许一轮真的在容器里跑。沙箱的隔离槽是按用户分的，
-    # 关掉它则「同一个用户的两轮并发」会各起一个容器、后写的状态覆盖先写的（L-21 记的就是这个行为）。
+    # 整轮沙箱跨实例执行锁（H-11），启用快照时按会话加锁，关闭快照时按用户加锁。
     # 锁的后端跟着数据库方言走：生产 PG = advisory lock（进程挂了自动松），测试 H2 = 一张锁表。
     # 代价两条：抢不到的那一轮要等（等不到按超时失败）；PG 那条路会占一条连接，时长 = 这一轮沙箱活着的时间，
     # 所以并发使用每轮沙箱的用户数受连接池大小限制。单实例试跑时可以关掉。

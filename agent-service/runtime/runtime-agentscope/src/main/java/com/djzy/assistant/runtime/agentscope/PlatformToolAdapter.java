@@ -65,7 +65,8 @@ final class PlatformToolAdapter extends ToolBase {
                 spec.description(),
                 spec.inputSchema(),
                 !spec.sideEffect().isWrite(),
-                true,
+                // 同一轮中的多次脚本可能读写同一会话工作区，串行执行。是否需要确认仍由上面的权限策略决定。
+                !"run_skill_script".equals(spec.name()),
                 false,
                 null,
                 false,

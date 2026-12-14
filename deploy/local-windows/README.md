@@ -194,11 +194,15 @@ Windows PowerShell 5.1 读没有 BOM 的 `.ps1` 会按 GBK 解，中文注释被
 $env:AGENT_SANDBOX_ENABLED = 'false'
 $env:AGENT_SKILL_SCRIPT_ENABLED = 'true'
 $env:AGENT_SKILL_SCRIPT_IMAGE = 'doctor-assistant/sandbox-python:3.12'
+$env:AGENT_SANDBOX_SNAPSHOT_STORE = 'jdbc'
+$env:AGENT_SANDBOX_SNAPSHOT_MAX_BYTES = '33554432'
 ```
 
 Agent 按当前授权读取附件，每次脚本调用创建独立 Docker 容器。Docker 或脚本镜像不可用时，脚本工具调用失败，普通问答和知识库仍可用。管理服务与 Agent 必须使用同一对象存储，多实例部署应使用共享对象存储。共享工作区使用 `AGENT_WORKSPACE_STORE=jdbc`，默认共享路由包含 `skills/,large_tool_results/`。
 
-启用 JavaScript 前，在项目根目录用 `docker build -t doctor-assistant/sandbox-python:3.12 tools/sandbox-runner` 重建镜像。新版镜像包含 Python、`sh` 和 Node.js。
+工作区快照默认存 PostgreSQL。若要存 MinIO，先启动 MinIO，再将 `AGENT_SANDBOX_SNAPSHOT_STORE` 设为 `minio` 并在同一 PowerShell 窗口运行 `.\start-local.bat -ObjectStorage s3`。设为 `none` 可关闭快照。两个后端的历史文件互相独立。默认归档上限为 32 MiB，含 tar 头和填充。配置、目录和验收见[工作区快照](../../doc/沙箱运行与迁移手册.md#42-工作区快照)。
+
+在项目根目录用 `docker build -t doctor-assistant/sandbox-python:3.12 tools/sandbox-runner` 重建镜像。新版镜像包含 Python、`sh` 和 Node.js。启用快照的镜像还须支持 GNU tar 的 `--totals`。
 
 如需 AgentScope 每轮工作区沙箱，可另外开启 `AGENT_SANDBOX_ENABLED`。该开关启用时，服务在启动阶段检查 Docker。
 

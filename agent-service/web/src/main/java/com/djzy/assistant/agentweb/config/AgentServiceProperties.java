@@ -510,6 +510,24 @@ public class AgentServiceProperties {
      * 共享前缀继续读写配置的共享工作区，应用启动时检查 Docker 连通性。
      */
     public static class Sandbox {
+        /** 独立于整轮沙箱和技能脚本开关。只有真正创建容器时才访问快照。 */
+        private String snapshotStore = "jdbc";
+        private long snapshotMaxBytes = 32L * 1024 * 1024;
+
+        public String getSnapshotStore() { return snapshotStore; }
+        public void setSnapshotStore(String store) {
+            snapshotStore = store.strip().toLowerCase(java.util.Locale.ROOT);
+            if (!java.util.Set.of("jdbc", "minio", "none").contains(snapshotStore)) {
+                throw new IllegalArgumentException("agent-service.sandbox.snapshot-store 仅支持 jdbc、minio、none");
+            }
+        }
+        public long getSnapshotMaxBytes() { return snapshotMaxBytes; }
+        public void setSnapshotMaxBytes(long bytes) {
+            if (bytes < 10240 || bytes > Integer.MAX_VALUE) {
+                throw new IllegalArgumentException("沙箱快照上限须介于一个 tar 块（10240 字节）和 Java 字节数组上限之间");
+            }
+            snapshotMaxBytes = bytes;
+        }
 
         /** 是否启用容器沙箱（默认 false = 与改造前行为一致）。 */
         private boolean enabled = false;
@@ -540,8 +558,7 @@ public class AgentServiceProperties {
         /**
          * 沙箱开着时，是否上「跨实例执行锁」（H-11，默认 true）。
          *
-         * <p>要防的是：同一个用户的两轮几乎同时开始（一台实例上的两个会话、或者两台实例各一轮），
-         * 隔离槽是<b>按用户</b>分的，两边会各自新建一个容器，最后后写的覆盖先写的那个状态。
+         * <p>防止两轮同时操作同一份沙箱状态。启用快照时按会话加锁，关闭快照时按用户加锁。
          * 锁的后端跟着数据库方言走：生产 PG 用 advisory lock（进程挂了自动松），
          * 测试 H2 退化成一张锁表。
          *

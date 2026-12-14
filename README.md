@@ -328,20 +328,15 @@ GET    /v1/admin/audit/data-access | permission | config | reads | trace | overv
 - 技能发现：管理员发布数据库技能并授予角色后，网关按当前授权提供摘要；Agent 通过 `skill_details` 按需读取正文。旧技能包上传与工作区下发已移除；新技能支持上传并执行 PY、SH、JS 和 ZIP 附件。
 - AgentScope 每轮工作区沙箱默认关闭（`agent-service.sandbox.enabled`）。启用后使用 `DockerFilesystemSpec` 装配容器工作区，
   共享路径继续通过框架的 `RemoteFilesystemSpec` 访问共享库。服务启动时检查 Docker。技能脚本通过独立配置按需执行，见[技能脚本沙箱](#技能脚本沙箱)。
-  隔离粒度是**用户**（一个用户一个容器槽位），这条假设有用例钉着：`SandboxIsolationTest` 6 例（不需要 Docker）证明
-  「平台造出来的沙箱上下文确实带 `USER`」「不同用户不会捡到对方的沙箱、同一个用户换会话仍回到自己那台」——把隔离粒度改成 `AGENT`，它们会立刻变红；
-  H-11 又加 1 例，用真中间件驱动，钉住「先拿锁 → 建容器 → 整轮跑完松手」（手写 release 会录成「只拿不还」，见 DR-51b）。
+  启用快照时，整轮沙箱使用 `SESSION` 隔离，整轮和技能脚本各自按账号、聊天保存文件，定时执行另按执行编号区分。关闭快照时整轮沙箱使用 `USER` 隔离。大结果转存始终按用户授权读取。
 - H-08 AG-UI 调研结论（2026-09-26，**只验证不替换**）：`agentscope-agui-spring-boot-starter` 是**前端事件协议**（把框架 typed event 翻成
   `RUN_STARTED` / `TEXT_MESSAGE_*` / `TOOL_CALL_*` / `STATE_*` / `REASONING_*` 推给 AG-UI 客户端），所以不替换自研 SSE 层：§12.2 的
   `intent` / `skill_start` / `skill_step` / `sandbox_job` / `artifact` / `clarify` 与 `final` 的溯源标注 / figures 在它那里**没有语义位**（只能塞 `CUSTOM`）；
   它也不管权威与持久化 / 跨副本续看 / 轮次互斥 / 入场券 / 审计（入口只有 `POST /agui/run` 与 `/agui/run/{agentId}`）；
   它的 SSE **既没有 `event:` 名也没有 `id:`**（拿不到 `Last-Event-ID`），而且默认 `interruptOnDisconnect=true`（一断线就把这一轮打断）。
   结论与逐条对照表见 `doc/refactor/TASKS.md` §6「H-08 调研说明」与 DR-50。
-- H-11 沙箱跨实例执行锁（2026-09-26，**已完成；跟着沙箱开关默认打开**）：沙箱开着时，**同一个用户同时只放一轮**进容器——拿不到锁的那一轮等一会儿，等不到就按超时失败。
-  动手前先核实掉一条旧结论：台账原来写「接执行锁会**替换**框架自带的进程内实现」，实际上 2.0.3 里**框架默认就不锁**（`SandboxExecutionGuard` 的默认值是 `noop`），所以这是**纯新增**。
-  底座直接用框架扩展里的 `JdbcSandboxExecutionGuard`，锁的后端**跟着数据库方言走**（生产 PG = `pg_try_advisory_lock`，锁挂在连接上、进程崩了自动松；测试 H2 = 一张锁表），
-  平台只负责把它挂到 `DockerFilesystemSpec.executionGuard(...)` 上。不想要就关（单实例试跑）`agent-service.sandbox.distributed-lock=false`，等锁上限 `agent-service.sandbox.lock-timeout`（默认 `5m`）。
-  两条代价（记在 L-22）：后到的那一轮要等、等不到就失败；PG 这条路整轮占一条连接，所以同时在跑脚本的用户数不能超过连接池。详见 DR-51 / DR-51b 与 `doc/refactor/TASKS.md` §6「H-11 落地说明」。
+- H-11 整轮沙箱默认启用 `JdbcSandboxExecutionGuard` 跨实例执行锁。锁随整轮沙箱隔离范围生效，同一隔离键同时只执行一轮。
+  等锁上限由 `agent-service.sandbox.lock-timeout` 设置，默认 `5m`。PostgreSQL 持锁期间每轮占用一条连接，配置连接池时要为其他数据库操作留出余量。仅开启独立的脚本工具不会启用这把整轮锁。
 - §19.5 / §19.14 进程重启或换 pod 后，运行时句柄没了也能从 PG 快照把会话接回来续跑（`runtime.resume`）；快照缺失一律 409，**不凭空当作用户已确认**
 - §6.3 / §18.5.5 数字台账与算式复算的领域组件（`common/platform/ledger`）；当前未接入对话结果的端到端校验与降级流程。
 - 技能管理：管理员编辑数据库草稿、手动关联接口并发布；接口启用状态在发布时复核，角色授权单独管理。AI 草稿生成与脚本附件仍待实现。
@@ -420,11 +415,7 @@ GET    /v1/admin/audit/data-access | permission | config | reads | trace | overv
   客户端同源；`provider=local` 时端口默认实现返回空——本地文件系统没有签名 URL 这个概念）。因此接口服务也必须
   拿到 `OBJECT_STORAGE_*`：本机 `start-local.ps1 -ObjectStorage s3` 已一并发给三个服务（原先漏了接口服务，
   表现是「上传成功但下载地址为空」）。
-- §18.4.4 / §18.5.3 **宿主代理搬运产物**（`tools/sandbox-runner/`）：沙箱 `network("none")` + 非 root + 只读挂载
-  + `cap-drop ALL`（镜像 `doctor-assistant/sandbox-python:3.12`），脚本只读 `/in/input.json`、只写 `/out/*.xlsx`；
-  取数与上传都由**容器外的宿主代理**持令牌经网关代调。上传**不带 `skillCode`**，网关因此按「角色直配接口」判定；
-  这正是「沙箱永远拿不到凭据」那条边界。（技能现在也能绑写接口了——2026-09-27 取消旧 ADR-19 ② 的绑定禁令；
-  宿主代理这条路保持不变，绑不绑都不影响它。）
+- §18.4.4 / §18.5.3 整轮沙箱的产物交付由宿主代理完成。调用 `doctor.export.upload` 时，`sandbox_path` 只能读取整轮沙箱的 `out/` 挂载目录。Agent 把文件转为接口所需的内容，经网关校验授权和确认策略后上传。独立技能脚本的工作区快照不会自动生成下载链接。
 - 管理员通过管理端维护技能正文和接口绑定，可上传 PY、SH、JS 或 ZIP 脚本附件。
 
 - 管理端「Agent 与权限 → 角色授权」按角色区分功能、普通技能和接口。多角色按有效授权并集计算，每次执行重新核对。
@@ -433,7 +424,7 @@ GET    /v1/admin/audit/data-access | permission | config | reads | trace | overv
   - 业务接口的写入标记和二次确认分别配置。需要确认时由 AgentScope 收集决定，网关转发前复核权限及确认凭据。
 ## 尚未实现（按规格顺序）
 
-1. 技能和接口通过网关目录发现。技能脚本按调用启动临时容器。需要跨轮继续编辑同一文件的任务尚未接入工作区快照，详见[文件处理设计](doc/refactor/user-memory-research.md#45-连续文件处理按需保存沙箱快照)。
+1. 切换沙箱快照后端时不会自动搬迁历史文件。两个存储各自保留原有工作区，详见[快照切换说明](doc/沙箱运行与迁移手册.md#42-工作区快照)。
 2. agent-service 可观测性（指标/链路导出，`AGENT_EVENT_LOG_DIR` 目前只落 append-only 事件日志）与 agent-service 侧 Flyway 接入
    —— 指标那一格**目前是空壳**（`EventQueueMetrics.noop()` / `LogFirstEventMetrics`），用户 2026-09-26 明确先不做，台账记在 **H-14**
 3. RocketMQ 版队列：`EventQueue` 端口已就位（`pg-outbox` / `redis-stream` 两套实现已落地），
@@ -616,9 +607,11 @@ $env:AGENT_TCK_PASSED = "noop,agentscope"
 
 现有镜像需要用新版 Dockerfile 重建才能执行 JavaScript。在项目根目录运行 `docker build -t doctor-assistant/sandbox-python:3.12 tools/sandbox-runner`。混合 ZIP 可以在一次调用的容器里使用镜像中已安装的解释器。
 
-`AGENT_SANDBOX_ENABLED` 现在只控制 AgentScope 每轮工作区沙箱。此前通过该开关启用脚本的部署，升级时需设置 `AGENT_SKILL_SCRIPT_ENABLED=true`；自定义 Python 镜像需设置到 `AGENT_SKILL_SCRIPT_IMAGE`。
+`AGENT_SANDBOX_ENABLED` 只控制 AgentScope 每轮工作区沙箱。整轮和独立脚本共用快照配置，各自保存文件。默认 `AGENT_SANDBOX_SNAPSHOT_STORE=jdbc` 将归档写入 PostgreSQL。选 `minio` 时复用 S3 对象存储，选 `none` 时关闭快照。切换后端不会搬迁文件。单次归档默认上限为 32 MiB，包含 tar 头和填充，可用 `AGENT_SANDBOX_SNAPSHOT_MAX_BYTES` 按字节调整。
 
-共享工作区通过 `AGENT_WORKSPACE_STORE=jdbc` 配置；沙箱共享路径默认包含 `skills/,large_tool_results/`。其他沙箱配置及当前验证边界见 `agent-service/web/src/main/resources/application.yml` 和 `doc/refactor/TASKS.md`。
+启用快照时，脚本工作目录是 `/workspace`。同一账号在同一聊天中可以用相对路径续写文件。技能附件只读挂载到 `/workspace/skills`。脚本明确以非零状态码退出也会保存中间文件，下次使用前应检查文件是否完整。
+
+共享工作区通过 `AGENT_WORKSPACE_STORE=jdbc` 配置，默认共享路径包含 `skills/,large_tool_results/`。部署与切换见[工作区快照](doc/沙箱运行与迁移手册.md#42-工作区快照)，验收范围见 [T1-64](doc/refactor/TASKS.md#t1-64-沙箱工作区原生快照)。
 
 ### 运行时基线（ADR-31）：四条「不写就一定会悄悄坏掉」的规矩
 

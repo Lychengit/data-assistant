@@ -295,8 +295,8 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
         builder.disableDynamicSkills().disableDefaultWorkspaceSkills();
         if (sandbox.enabled()) {
             // 整轮沙箱用容器作为主文件系统。跨实例使用的大结果等目录必须逐个配置共享路由，
-            // 按目录边界匹配，单个斜杠无法匹配任何目录（台账 L-15）。容器和共享空间都按用户隔离。
-            builder.filesystem(sandbox.toFilesystemSpec());
+            // 会话快照隔离容器文件；大结果路由仍按用户授权，允许同一用户跨会话续读。
+            builder.filesystem(sandboxLifecycle.agentFilesystem());
             if (workspaceStore != null) {
                 for (Map.Entry<String, AbstractFilesystem> route : SandboxSharedRoutes.build(
                                 workspaceStore, workspace, AGENT_NAME, IsolationScope.USER, sandbox.sharedPrefixes())
@@ -305,9 +305,7 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
                     log.info("沙箱共享路径：{} 仍然读共享库（其余路径在容器里）", route.getKey());
                 }
             } else {
-                // 整轮沙箱仍可运行，其他实例无法通过共享工作区读取本轮文件。
-                log.warn("沙箱已启用，但 agent-service.workspace-store 仍是 none：工作区只在容器里，"
-                        + "多副本之间不共享");
+                log.warn("沙箱已启用，但 agent-service.workspace-store 仍是 none：大结果无法跨节点续读");
             }
         } else if (workspaceStore != null) {
             // USER 让同一用户可在不同聊天中读取自己的转存结果。SESSION 会阻断跨会话读取，
@@ -356,6 +354,10 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
                 .put(CallAttributes.DEADLINE_EPOCH_MS, request.deadlineEpochMs())
                 .put(CallAttributes.TOOL_INVOKER, request.toolInvoker())
                 .put(CallAttributes.SYSTEM_PROMPT, request.systemPromptPrefix());
+        // 定时期次从可信轮次属性传给整轮沙箱和按次脚本。脚本独立运行时也需要这个隔离键。
+        if (turn.attributes().get(AgentTurn.ATTR_SCHEDULED_RUN) instanceof String scheduledRunId) {
+            contextBuilder.put(AgentTurn.ATTR_SCHEDULED_RUN, scheduledRunId);
+        }
         // 用户刚批准过的写操作（§19.9）：把这一轮的一次性确认凭据带上，网关 G3 会消费它。
         // **取一次就清掉**：凭据是一次性的，留在会话上只会让后面几轮拿着废凭据去撞 403。
         String confirmIdForTurn = agentscope.takeConfirmIdForTurn();
@@ -365,9 +367,9 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
         // 身份、确认凭据、时限和授权后的调用器随框架上下文传递。
         RuntimeContext context = contextBuilder.build();
         // 沙箱装配只处理已经启用每轮沙箱的场景，脚本工具另按需创建执行容器。
-        sandboxLifecycle.prepareSandbox(context);
+        SandboxWorkspace.Save snapshot = sandboxLifecycle.prepareSandbox(context);
         Msg message = buildMessage(agentscope, turn);
-        return agentscope.agent
+        Flux<AgentEvent> events = agentscope.agent
                 .streamEvents(message, context)
                 .mapNotNull(event -> {
                     // 框架在**执行之前**拦下写调用、要求用户确认（§19.9）：这里把被拦下的调用记在会话上。
@@ -378,9 +380,23 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
                             .map(translated -> withConfirmPrompt(agentscope, translated))
                             .orElse(null);
                 })
-                .onErrorMap(AgentscopeRuntimeAdapter::actionableOrOriginal)
-                // 本轮一结束就把沙箱状态作废（为什么必须在这里做，见 SandboxLifecycle#forgetSandboxState）。
-                .doFinally(signal -> sandboxLifecycle.forgetSandboxState(context));
+                .onErrorMap(AgentscopeRuntimeAdapter::actionableOrOriginal);
+        if (snapshot == null) {
+            return events.doFinally(signal -> sandboxLifecycle.forgetSandboxState(context));
+        }
+        // SDK 的 Flux.using 先 release（包含 stop 归档）再发出完成信号，归档失败只记日志。
+        // 聊天服务收到终点事件就可能结算定时任务或释放待确认轮次，必须等核验通过再交付这些事件。
+        // 只暂存末尾事件，前面的正文与工具进度仍实时推送。
+        List<AgentEvent> ending = new ArrayList<>();
+        return events.filter(event -> {
+            if (ending.isEmpty() && event.type() != AgentEventType.TURN_END
+                    && event.type() != AgentEventType.REQUEST_STOP) return true;
+            ending.add(event);
+            return false;
+        }).concatWith(Flux.defer(() -> {
+            snapshot.verifySaved();
+            return Flux.fromIterable(ending);
+        }));
     }
 
     /**

@@ -12,6 +12,9 @@
     <select id="owns" resultType="boolean">
         SELECT EXISTS (SELECT 1 <include refid="visible"/> AND o.session_id = #{sessionId})
     </select>
+    <select id="ownerId" resultType="long">
+        SELECT (SELECT o.user_id <include refid="visible"/> AND o.session_id = #{sessionId})
+    </select>
     <select id="sessions" resultType="string">
         SELECT o.session_id <include refid="visible"/>
     </select>

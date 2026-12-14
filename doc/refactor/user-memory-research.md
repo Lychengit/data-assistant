@@ -166,7 +166,7 @@
 
 **为什么未启用沙箱快照也要建表。** beta2 的 `AbstractJdbcDialect.createTableDdls()` 将 `agentscope_store`、`agentscope_sessions` 和 `agentscope_snapshots` 归在同一组。项目[禁止运行时自动建表](../../agent-service/state/src/main/java/com/djzy/assistant/agentstate/PlatformAgentStateStore.java#L69)，框架启动时仍逐表校验。因此按该版本的接入方式需在迁移中建好三张表。建表本身不会启用沙箱快照。
 
-沙箱使用 `JdbcSnapshotSpec` 时，`JdbcRemoteSnapshotClient` 按快照 ID 将工作区文件归档写入 `agentscope_snapshots.data`，需要时再读取并还原。当前[技能脚本](../../agent-service/web/src/main/java/com/djzy/assistant/agentweb/skill/SkillScriptRunner.java#L101)按次启动和关闭临时容器，未接入 JDBC 沙箱快照。会话日志使用 `agentscope_store`，写操作等待确认时的[挂起信息](../../agent-service/state/src/main/java/com/djzy/assistant/agentstate/PlatformTurnStore.java#L21)使用 `agentscope_sessions` 的 `platform_turn` 键，两者都不依赖沙箱快照内容。
+T1-55 升级时首先按框架要求建表。T1-64 将整轮沙箱和[技能脚本](../../agent-service/web/src/main/java/com/djzy/assistant/agentweb/skill/SkillScriptRunner.java)接入[工作区快照](#45-连续文件处理按需保存沙箱快照)。默认的 `JdbcSnapshotSpec` 通过 `JdbcRemoteSnapshotClient` 按编号将文件归档写入 `agentscope_snapshots.data`。可切到 MinIO 或关闭快照。会话日志存入 `agentscope_store`，写操作等待确认时的[挂起信息](../../agent-service/state/src/main/java/com/djzy/assistant/agentstate/PlatformTurnStore.java#L21)使用 `agentscope_sessions` 的 `platform_turn` 键，两者均独立于沙箱文件。
 
 **实施顺序。** 以已验证的 `2.1.0-beta2` 为接入参考，实施时核对实际可用的 2.1 版本并锁定依赖。先完成数据库迁移、共享日志装配和完整历史回放，再把原生压缩与受控原文回查一起启用。验证真实模型按需回查、长会话延迟和数据库开销、确认与定时任务中断恢复、存量会话切换。验收通过后一次性替换部署，不保留两套历史实现。
 
@@ -336,21 +336,22 @@
 
 ### 4.5 连续文件处理按需保存沙箱快照
 
-**2026-12-13 纳入后续设计，尚未启用。** 对话记忆保留用户的要求、已经确认的步骤和下一步要做什么。沙箱快照保留上次成功保存的工作区文件。两者结合，用户可以在原聊天中继续处理同一批文件，即使下一轮请求由另一台 Agent 服务器处理。
+**[T1-64 沙箱工作区原生快照](TASKS.md#t1-64-沙箱工作区原生快照)已完成本机隔离验收。** 对话记忆保留用户的要求、已经确认的步骤和下一步要做什么。沙箱快照保留最近一次保存的工作区文件。两个 Agent 节点使用相同数据库和快照后端时，可在原聊天中接着处理文件。快照不参与记忆提炼，原文件也不会自动放进模型上下文。
 
 例如，用户第一轮生成了 `绩效.xlsx`，第二轮说“在刚才的表里增加同比和环比”，第三轮要求“用更新后的表生成 HTML 报告”。第二轮恢复第一轮的表格，处理成功后保存更新版。第三轮使用更新版生成报告。新增查询仍按当前权限执行。
 
 | 场景 | 处理方式 |
 | --- | --- |
-| 普通问答、知识库检索 | 无需启动沙箱，也不加载快照。 |
-| 一次性技能脚本 | 沿用[按次创建并关闭容器](../../agent-service/web/src/main/java/com/djzy/assistant/agentweb/skill/SkillScriptRunner.java#L101)的方式，执行后销毁临时容器，不保存工作区快照。 |
-| 需要跨轮继续处理文件的任务 | 从需要保留中间文件的那一轮开始启用快照。后续按需恢复最近成功保存的文件。保存失败时保留上一份可用快照，明确告知用户本次更改未保存。 |
+| 普通问答、知识库检索 | 整轮沙箱默认关闭，单独配置快照不会额外启动容器。 |
+| 技能脚本 | 按次启动独立容器，启用快照时先恢复原聊天的脚本工作区。首次只返回文本、没有业务文件时不保存空归档。已保存过文件的工作区被清空时仍需更新，避免旧文件重新出现。 |
+| 整轮沙箱 | 由原有开关控制。整轮工作区单独保存，和技能脚本分开恢复。 |
+| 定时执行 | 即使结果发回原聊天，快照还按本次执行编号区分，不能自动读取聊天手工执行或另一执行期次的文件。 |
 
-**恢复范围。** Docker 原生快照保存工作区内的文件，排除绑定挂载目录，不能恢复进程、内存或脚本执行位置。当前整轮沙箱的 [`/workspace/out` 挂载目录](../../agent-service/runtime/runtime-agentscope/src/main/java/com/djzy/assistant/runtime/agentscope/SandboxArtifactMount.java)不随快照保存。需要继续编辑的文件应写到纳入快照的工作区，或从共享存储按授权重新取回。一次性容器销毁前未保存的临时文件无法事后补取。
+**恢复范围。** Docker 原生快照保存工作区内的目录和文件，排除绑定挂载目录，不恢复进程、内存或脚本执行位置。启用快照时，技能脚本从 `/workspace` 读写业务文件。技能附件和启动器只读挂载于 `/workspace/skills`，每次重新授权和装载。整轮沙箱的 [`/workspace/out` 宿主挂载](../../agent-service/runtime/runtime-agentscope/src/main/java/com/djzy/assistant/runtime/agentscope/SandboxArtifactMount.java)也不随快照保存。需要让用户下载时另走授权交付流程。
 
-**隔离和存储。** 快照按可信用户和会话共同隔离，同一用户的不同聊天也不能自动共用文件。保存和恢复前都要核对归属及当前访问权限。现有[沙箱配置](../../agent-service/runtime/runtime-agentscope/src/main/java/com/djzy/assistant/runtime/agentscope/SandboxSettings.java#L111)使用用户级隔离，默认不保存快照。接入时还要核对运行中的工作区和挂载目录，防止不同会话共用同一批文件。
+**隔离与版本。** 平台按账号主键、会话、沙箱类型、定时执行编号确定工作区，临时聊天同样按会话隔离。PostgreSQL 的 `agentscope_store` 在不同后端各自的命名空间中记录当前快照编号。新归档使用新编号，发布时通过 `BaseStore.putIfVersion` 校验之前的版本。每个工作区只有一份生效归档。脚本已明确退出时，执行失败也可保存半成品。后续使用者应检查业务完整性。超时或失去执行权时不覆盖上一版。
 
-优先调研复用[项目现有的 MinIO 对象存储接入](../../common/object-storage/src/main/java/com/djzy/assistant/common/storage/s3/ObjectStorageConfig.java)，由 MinIO 保存文件归档，PostgreSQL 记录属主、会话、快照编号和对象位置，避免大量二进制归档占用数据库。该存储方案待验证。第 2.3 节的会话日志仍统一存入 PostgreSQL。升级时创建 `agentscope_snapshots` 表不代表已选用它存放归档。
+**存储与容量。** `AGENT_SANDBOX_SNAPSHOT_STORE` 默认为 `jdbc`，使用 AgentScope 原生 JDBC 快照。设为 `minio` 时通过 `RemoteSnapshotSpec` 和[现有 S3 对象存储](../../common/object-storage/src/main/java/com/djzy/assistant/common/storage/s3/ObjectStorageConfig.java)保存归档，设为 `none` 时关闭快照。切换不会自动搬迁历史文件。默认单份未压缩 tar 上限为 32 MiB，包含头部和填充。部署、迁移和切换见[沙箱运行与迁移手册](../沙箱运行与迁移手册.md#42-工作区快照)。
 
 ## 5. 用户隔离和权限
 
@@ -457,7 +458,7 @@
 
 各阶段都要验证用户隔离、权限变化和来源可追溯性。任何阶段引入对话摘要时，必须同时具备第 4.4 节的完整原文回查能力。默认从用户开启记忆后的新对话开始学习，历史聊天仅在用户指定时提取。
 
-连续文件处理的沙箱快照列为后续扩展，详见第 4.5 节。它按文件处理场景启用，不改变上述三个阶段的安排。
+连续文件处理的快照作为 T1-64 独立交付，详见第 4.5 节。它沿用原有沙箱开关，不改变上述三个阶段的安排。
 
 ## 7. 验收要求
 
@@ -474,7 +475,7 @@
 9. 在原聊天、跨聊天和跨节点三种情况下，故意让摘要省略一条用户后续纠正过的规则。用户只说“沿用之前的规则”，验证 Agent 自动读取原话、采用最终修正并给出消息出处，全程无需用户提供编号或粘贴原文。
 10. 合并多份摘要后再次压缩，覆盖多会话、不连续轮次、超长单条消息和多页历史。核对每条来源均可查回，完整回读顺序正确，无漏读、重复或截断。模拟来源删除、撤权和读取失败，确认不会泄露旧内容或把摘要当成原话。
 11. 用同义改写、否定、先说后改和临时例外验证模型提炼。确认“这次这样做”不会覆盖长期偏好，已否定的步骤不会写入个人技能。核对普通聊天没有为记忆分类额外发起模型请求，候选不足时仍能找到用户明确指定的技能。
-12. 后续接入沙箱快照时，在原聊天跨节点完成“生成表格 → 补充同比环比 → 生成报告”，核对每轮读取的文件版本。验证一次性脚本不留快照、同一用户不同会话和不同用户之间均无法互读。模拟保存失败和挂载目录不可用，确认不会覆盖上一次成功结果或误报已恢复。
+12. 在原聊天跨节点完成“生成表格 → 补充同比环比 → 生成报告”，核对各轮文件版本。验证首次无文件时不保存空归档、清空旧文件后不再恢复，以及账号、会话、沙箱类型和定时期次之间的隔离。分别检查已明确失败时的半成品、超时、保存失败、已登记归档缺失和挂载目录不可用。
 13. 按初始配置验证 XXL-JOB 每 5 分钟扫描一次。会话空闲不足 10 分钟或没有新增有效消息时，不调用提炼模型。空闲满 10 分钟后，在下一次扫描合并处理新增轮次，重复触发不重新总结已完成范围。普通轮次结束和长聊天压缩不额外调用长期记忆提取模型。用户明确要求保存、修改或忘记时本轮生效，换会话立即可验证。
 14. 在内部能力提示和工具结果中放置仅内部可见的关键词，验证 `thread_search` 不命中、不计数，`thread_history` 按引用或消息 ID 读取也不返回这些内容。可见原话能命中并完整续读。另一用户拿到相同引用或游标仍无法读取，翻页期间撤权后立即停止返回原文。
 15. 用两名用户的同名偏好验证平台列表、搜索、详情、聊天及定时执行。修改或忘记后换节点复查，旧内容不能通过记忆查询、历史搜索、摘要或旧任务重新进入新聊天。核对工具白名单和模型调用记录，确保搜索无需生成 Markdown 文件，不开放原生长期记忆写入，不额外触发后台提炼。重建历史索引后重复验证撤回范围。

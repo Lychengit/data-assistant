@@ -14,12 +14,11 @@ import java.util.List;
  * 技能正文由网关提供，配置共享前缀不会自动下发技能。
  *
  * <p>技能脚本独立使用 {@code agent-service.skill-script.*} 配置。受控工具为每次调用准备独立的暂存目录，
- * 只把本次已授权的附件与启动脚本投影到临时容器。两种模式均不向模型开放通用 Shell 工具。
+ * 只向临时容器提供本次已授权的附件与启动脚本。两种模式均不向模型开放通用 Shell 工具。
  *
  * <p><b>整轮沙箱的跨实例执行锁</b>（H-11，见 {@link #executionGuard}）。
- * 隔离槽是按用户分的，同一个用户的两轮几乎同时开始时会各起一个容器、后写的状态覆盖先写的（台账 L-21 有实测记录）——
- * 所以开着沙箱时默认上一把「按用户的锁」：进沙箱前拿、整轮跑完松开。不想要（比如单实例试跑）可以用
- * {@code agent-service.sandbox.distributed-lock=false} 关掉。
+ * 框架在启动前按隔离范围获取执行锁，释放后解锁。启用快照时每个会话独立，
+ * 大结果共享路由仍按用户授权，避免影响跨会话按引用续读。
  *
  * <p><b>为什么路由前缀要写死成一小撮、而不是"整个工作区一把梭"</b>：框架的路由按前缀逐条匹配，
  * 而且要按目录边界写（{@code skills/}），写成 {@code /} 一条都匹配不上（实测，见台账 L-15）。
@@ -31,8 +30,8 @@ import java.util.List;
  * @param cpuCount 单容器 CPU 上限；null = 不限制
  * @param network 容器接入的网络名；null/空 = 框架使用 --network=none
  * @param sharedPrefixes 继续走共享库的工作区前缀（目录边界写法）
- * @param executionGuard 跨实例执行锁（H-11）：同一个用户同时只允许一轮在容器里跑；
- *     {@code null} = 不锁（框架默认的 noop）。关着沙箱时一律为 null，见下方归一化
+ * @param executionGuard 跨实例执行锁，关闭整轮沙箱时不启用
+ * @param workspaceSnapshots 非空时由平台按账号和会话提供快照
  */
 public record SandboxSettings(
         boolean enabled,
@@ -42,7 +41,14 @@ public record SandboxSettings(
         Long cpuCount,
         String network,
         List<String> sharedPrefixes,
-        SandboxExecutionGuard executionGuard) {
+        SandboxExecutionGuard executionGuard,
+        SandboxWorkspace workspaceSnapshots) {
+
+    /** 不接入会话快照的独立容器。 */
+    public SandboxSettings(boolean enabled, String image, String workspaceRoot, Long memoryBytes, Long cpuCount,
+                           String network, List<String> sharedPrefixes, SandboxExecutionGuard executionGuard) {
+        this(enabled, image, workspaceRoot, memoryBytes, cpuCount, network, sharedPrefixes, executionGuard, null);
+    }
 
     /** 默认镜像：够小、够通用，且一定拉得到（本机实测过）。 */
     public static final String DEFAULT_IMAGE = "ubuntu:22.04";
@@ -72,6 +78,7 @@ public record SandboxSettings(
         // 沙箱关着的时候锁没有意义（压根不会有容器），统一按「不锁」处理：
         // 免得出现「配置里写着关沙箱、却因为传了个锁而占着一条数据库连接」这种说不清的状态。
         executionGuard = enabled ? executionGuard : null;
+        workspaceSnapshots = enabled ? workspaceSnapshots : null;
     }
 
     /** 关闭整轮工作区沙箱，不影响独立技能脚本容器。 */
@@ -90,11 +97,7 @@ public record SandboxSettings(
      *       {@link #toProjectingFilesystemSpec()} 时才投影受控暂存目录。</li>
      *   <li><b>自带一个只有根目录的 WorkspaceSpec</b>：框架默认的那个根是 {@code /workspace}，
      *       这里交给我们自己的配置值，免得"配置里写了根目录、实际却不是那个"。</li>
-     *   <li><b>快照用框架默认（noop）</b>：容器的工作区**不需要**跨实例持久化——要共享的内容在共享库里，
-     *       容器里只有临时文件。真要给容器做快照（保存中间产物）时，那是另一件事（台账 H-10）。</li>
-     *   <li><b>显式写死隔离粒度 USER</b>：框架对"没设"的处理是当成 USER（{@code SandboxIsolationKey.resolve}），
-     *       但这件事必须写在明面上——它决定"一个用户一个容器"还是"所有人共用一个容器"，
-     *       靠框架的兜底值来保证多租户隔离太脆，所以这里显式给上，用例也钉住它。</li>
+     *   <li>快照按轮绑定到 {@link SandboxLifecycle} 准备的上下文，共享配置只保留隔离范围和容量限制。</li>
      * </ul>
      */
     public DockerFilesystemSpec toFilesystemSpec() {
@@ -108,7 +111,11 @@ public record SandboxSettings(
         if (network != null && !network.isBlank()) {
             spec.network(network);
         }
-        spec.isolationScope(IsolationScope.USER);
+        spec.isolationScope(workspaceSnapshots == null ? IsolationScope.USER : IsolationScope.SESSION);
+        if (workspaceSnapshots != null) {
+            // SandboxManager 在构建 Agent 时固定 client，仅替换本轮 SandboxContext 无法限制归档大小。
+            spec.client(new WorkspaceDockerClient(workspaceSnapshots.maxBytes()));
+        }
         spec.workspaceProjectionEnabled(false);
         WorkspaceSpec workspace = new WorkspaceSpec();
         workspace.setRoot(workspaceRoot);

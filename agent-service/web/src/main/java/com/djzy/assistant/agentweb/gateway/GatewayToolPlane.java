@@ -4,6 +4,7 @@ package com.djzy.assistant.agentweb.gateway;
 import com.djzy.assistant.agentweb.tool.ToolPlane;
 import com.djzy.assistant.agentweb.web.ApiException;
 import com.djzy.assistant.agentweb.skill.SkillScriptRunner;
+import com.djzy.assistant.agentweb.skill.SandboxSnapshots;
 import com.djzy.assistant.agentweb.gateway.SkillAttachmentReader.RevisionChanged;
 import com.djzy.assistant.common.api.ConfirmationPolicy;
 import com.djzy.assistant.common.api.EndpointOutcome;
@@ -51,9 +52,15 @@ public final class GatewayToolPlane implements ToolPlane {
     private final GatewayClient client;
     private final ObjectMapper mapper = new ObjectMapper();
     private final SkillScriptRunner scripts;
+    private final SandboxSnapshots snapshots;
 
     public GatewayToolPlane(GatewayClient client) { this(client, null); }
-    public GatewayToolPlane(GatewayClient client, SkillScriptRunner scripts) { this.client = client; this.scripts = scripts; }
+    public GatewayToolPlane(GatewayClient client, SkillScriptRunner scripts) { this(client, scripts, null); }
+    public GatewayToolPlane(GatewayClient client, SkillScriptRunner scripts, SandboxSnapshots snapshots) {
+        this.client = client;
+        this.scripts = scripts;
+        this.snapshots = snapshots;
+    }
 
     @Override
     public ToolCatalog catalogFor(String token) {
@@ -80,7 +87,8 @@ public final class GatewayToolPlane implements ToolPlane {
         }
         List<String> scriptSkills = skills.stream().filter(SkillSummary::hasAttachment).map(SkillSummary::code).toList();
         if (scripts != null && !scriptSkills.isEmpty()) {
-            tools.add(ToolSpec.read(SCRIPT_TOOL, "先用 skill_details 获取本轮可执行的入口和说明。script 填该入口的相对路径，args 按技能说明填写，最多 50 个字符串，每项最多 4000 字符。结果为脚本输出文本。",
+            tools.add(ToolSpec.read(SCRIPT_TOOL, "先用 skill_details 获取本轮可执行的入口和说明。script 填该入口的相对路径，args 按技能说明填写，最多 50 个字符串，每项最多 4000 字符。结果为脚本输出文本。"
+                    + (snapshots == null ? "" : "当前会话的脚本可接续使用 /workspace 中的工作文件，定时执行只在当次运行内共享。使用前先核对文件是否完整。"),
                     Map.of("type", "object", "properties", Map.of("skillCode", Map.of("type", "string", "enum", scriptSkills),
                             "script", Map.of("type", "string"), "args", Map.of("type", "array", "items", Map.of("type", "string"))),
                             "required", List.of("skillCode", "script", "args"), "additionalProperties", false), ToolCategory.SKILL));
@@ -258,7 +266,7 @@ public final class GatewayToolPlane implements ToolPlane {
 
     private ToolInvocationResult invoke(String token, ToolInvocationRequest request, Map<String, String> viewedVersions,
                                         Map<String, ViewedScripts> viewedScripts) {
-        if (SCRIPT_TOOL.equals(request.toolName())) return runScript(token, request.arguments(), viewedScripts);
+        if (SCRIPT_TOOL.equals(request.toolName())) return runScript(token, request, viewedScripts);
         if (SKILL_DETAILS_TOOL.equals(request.toolName())) return resolveSkill(token, request.arguments(), viewedScripts);
         boolean details = DETAILS_TOOL.equals(request.toolName());
         if (!details && !CALL_TOOL.equals(request.toolName())) {
@@ -417,7 +425,8 @@ public final class GatewayToolPlane implements ToolPlane {
                 operationId == null ? "ENDPOINT_WRITE_OUTCOME_UNKNOWN" : "SCHEDULED_OUTCOME_UNCONFIRMED", Map.of());
     }
 
-    private ToolInvocationResult runScript(String token, Map<String, Object> input, Map<String, ViewedScripts> viewedScripts) {
+    private ToolInvocationResult runScript(String token, ToolInvocationRequest request, Map<String, ViewedScripts> viewedScripts) {
+        Map<String, Object> input = request.arguments();
         if (scripts == null || !(input.get("skillCode") instanceof String code)
                 || !(input.get("script") instanceof String script) || !(input.get("args") instanceof List<?> values)
                 || values.stream().anyMatch(value -> !(value instanceof String)))
@@ -433,7 +442,9 @@ public final class GatewayToolPlane implements ToolPlane {
                 return ToolInvocationResult.denied("该脚本要求 " + required + " 至 " + maximum + " 个位置参数，请按技能详情顺序填写", "SCRIPT_ARGUMENTS_INVALID");
         }
         try {
-            return ToolInvocationResult.ok(scripts.run(token, code, script, values.stream().map(String.class::cast).toList(), view.revision()), Map.of());
+            // 工作区身份只取自本轮可信上下文，且延迟到附件授权和入口校验成功后才打开。
+            return ToolInvocationResult.ok(scripts.run(token, code, script, values.stream().map(String.class::cast).toList(),
+                    view.revision(), snapshots == null ? null : () -> snapshots.openScript(request)), Map.of());
         } catch (RevisionChanged e) {
             viewedScripts.remove(code, view);
             return ToolInvocationResult.denied("技能已更新，脚本尚未执行。请重新读取技能详情和参数", "SKILL_REVISION_CHANGED");

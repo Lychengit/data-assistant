@@ -1,13 +1,17 @@
 package com.djzy.assistant.runtime.agentscope;
 
+import com.djzy.assistant.spi.AgentTurn;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.state.AgentStateStore;
 import io.agentscope.harness.agent.IsolationScope;
 import io.agentscope.harness.agent.sandbox.SandboxContext;
+import io.agentscope.harness.agent.sandbox.SandboxExecutionGuard;
 import io.agentscope.harness.agent.sandbox.SandboxIsolationKey;
+import io.agentscope.harness.agent.sandbox.SandboxLease;
 import io.agentscope.harness.agent.sandbox.SandboxState;
 import io.agentscope.harness.agent.sandbox.SessionSandboxStateStore;
 import io.agentscope.harness.agent.sandbox.WorkspaceSpec;
+import io.agentscope.harness.agent.sandbox.impl.docker.DockerFilesystemSpec;
 import io.agentscope.harness.agent.sandbox.impl.docker.DockerSandboxClient;
 import io.agentscope.harness.agent.sandbox.impl.docker.DockerSandboxState;
 import io.agentscope.harness.agent.sandbox.layout.WorkspaceEntry;
@@ -16,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
@@ -30,14 +35,7 @@ final class SandboxLifecycle {
     private final Path workspace;
     private final String agentName;
 
-    /**
-     * 沙箱工件目录（2026-09-27）：容器里的 {@code <workspaceRoot>/out} 绑在宿主机的
-     * {@code <workspace-dir>/sandbox-artifacts/<用户>} 上。
-     *
-     * <p>为什么需要它：容器一轮一个、每轮结束被框架删掉，而「先生成、确认后再上传」天生跨轮——
-     * 没有这块宿主目录，第二轮就只能拿到一台空容器（详见 {@link SandboxArtifactMount}）。
-     * 不开沙箱时为 {@code null}（这条路上什么都没有）。
-     */
+    /** out 是宿主机的上传暂存目录，独立于 SDK 归档。 */
     private final SandboxArtifactMount artifactMount;
 
     /** 探容器的超时：本机 docker CLI 的正常回话时间是几十毫秒，20 秒已经非常宽松。 */
@@ -61,29 +59,62 @@ final class SandboxLifecycle {
         this.stateStore = stateStore;
         this.workspace = workspace;
         this.agentName = agentName;
-        this.artifactMount = sandbox.enabled()
-                ? new SandboxArtifactMount(workspace.resolve("sandbox-artifacts"))
-                : null;
+        String root = sandbox.workspaceSnapshots() == null ? "sandbox-artifacts" : "sandbox-session-artifacts";
+        this.artifactMount = sandbox.enabled() ? new SandboxArtifactMount(workspace.resolve(root)) : null;
     }
 
-    // 配置本轮的沙箱目录和工件挂载，启动前先检查状态里引用的容器是否还存在。
-    void prepareSandbox(RuntimeContext ctx) {
+    /**
+     * SandboxManager 在执行锁内先尝试恢复旧容器，找不到状态才按本轮快照创建新容器。
+     * 快照模式始终从当前会话或定时期次的文件归档开始，不能续用同一聊天里上次留下的容器。
+     * 在拿锁之后、SDK 读状态之前清除容器记录，不碰会话消息或文件归档。
+     */
+    DockerFilesystemSpec agentFilesystem() {
+        DockerFilesystemSpec spec = sandbox.toFilesystemSpec();
+        if (sandbox.workspaceSnapshots() == null) return spec;
+        SandboxExecutionGuard guard = sandbox.executionGuard() == null
+                ? SandboxExecutionGuard.noop() : sandbox.executionGuard();
+        SessionSandboxStateStore containers = new SessionSandboxStateStore(stateStore, agentName);
+        spec.executionGuard(key -> {
+            SandboxLease lease = guard.tryEnter(key);
+            try {
+                containers.delete(key);
+                return lease;
+            } catch (IOException | RuntimeException e) {
+                lease.close();
+                throw new IllegalStateException("无法清除上一轮的沙箱容器状态", e);
+            }
+        });
+        return spec;
+    }
+
+    /** 每轮只创建一个 Save，随当前上下文交给 SDK，不写进共享 Agent。 */
+    SandboxWorkspace.Save prepareSandbox(RuntimeContext ctx) {
         if (!sandbox.enabled()) {
-            return;
+            return null;
         }
-        resetSandboxStateIfContainerGone(ctx);
-        SandboxContext context = sandbox.toFilesystemSpec().toSandboxContext(workspace);
-        ctx.put(SandboxContext.class, withArtifactMount(context, ctx));
+        DockerFilesystemSpec spec = sandbox.toFilesystemSpec();
+        SandboxWorkspace.Save save = null;
+        String artifactKey = ctx.getUserId();
+        if (sandbox.workspaceSnapshots() != null) {
+            String scheduledRunId = ctx.get(AgentTurn.ATTR_SCHEDULED_RUN);
+            artifactKey = SandboxArtifactMount.sessionKey(ctx.getUserId(), ctx.getSessionId(), scheduledRunId);
+            save = Objects.requireNonNull(sandbox.workspaceSnapshots().open(
+                    ctx.getUserId(), ctx.getSessionId(), ctx.get(CallAttributes.TURN_ID), scheduledRunId));
+            spec.snapshotSpec(save);
+        } else {
+            resetSandboxStateIfContainerGone(ctx);
+        }
+        ctx.put(SandboxContext.class, withArtifactMount(spec.toSandboxContext(workspace), ctx, artifactKey));
+        return save;
     }
 
-    /** 只在当前用户的 out 目录可挂载时提供文件读取能力。普通对话不依赖挂载成功。 */
-    private SandboxContext withArtifactMount(SandboxContext context, RuntimeContext ctx) {
-        if (artifactMount == null || ctx.getUserId() == null || ctx.getUserId().isBlank()) {
+    /** 读文件与挂载使用同一隔离键，模型只能提供 out 子路径。 */
+    private SandboxContext withArtifactMount(SandboxContext context, RuntimeContext ctx, String artifactKey) {
+        if (artifactMount == null || artifactKey == null || artifactKey.isBlank()) {
             return context;
         }
         try {
-            String userId = ctx.getUserId();
-            Path userDir = artifactMount.prepareUserDir(userId);
+            Path userDir = artifactMount.prepareUserDir(artifactKey);
             WorkspaceSpec workspace = context.getWorkspaceSpec().copy();
             Map<String, WorkspaceEntry> entries = workspace.getEntries() == null
                     ? new LinkedHashMap<>()
@@ -96,11 +127,16 @@ final class SandboxLifecycle {
                     .workspaceSpec(workspace)
                     .snapshotSpec(context.getSnapshotSpec())
                     .isolationScope(context.getIsolationScope())
+                    .releasePolicy(context.getReleasePolicy())
                     .build();
             ctx.put(CallAttributes.SANDBOX_ARTIFACT_READER,
-                    (SandboxArtifactReader) path -> artifactMount.read(userId, sandbox.workspaceRoot(), path));
+                    (SandboxArtifactReader) path -> artifactMount.read(artifactKey, sandbox.workspaceRoot(), path));
             return mounted;
         } catch (Exception e) {
+            // 少挂一个目录会改变归档范围。快照模式下终止本轮，避免 out 被误当成普通文件保存。
+            if (sandbox.workspaceSnapshots() != null) {
+                throw new IllegalStateException("工作区工件目录挂载失败，沙箱未启动", e);
+            }
             log.warn("沙箱工件目录挂载失败，本轮无法按路径上传文件：{}", e.toString());
             return context;
         }
@@ -188,6 +224,8 @@ final class SandboxLifecycle {
      * <p>失败只记日志：清不掉最多是下一轮容器里没有技能脚本，不该把这一轮已经跑完的结果带塌。
      */
     void forgetSandboxState(RuntimeContext ctx) {
+        // 快照模式在执行锁内清理 SESSION 槽位，不在轮末锁外再改动它，也不触碰 USER 槽位。
+        if (!sandbox.enabled() || sandbox.workspaceSnapshots() != null) return;
         try {
             Optional<SandboxIsolationKey> key = SandboxIsolationKey.resolve(IsolationScope.USER, ctx, agentName);
             if (key.isEmpty()) {
