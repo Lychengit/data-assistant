@@ -5,6 +5,7 @@ import com.djzy.assistant.spi.tool.ToolInvocationResult;
 import com.djzy.assistant.spi.tool.ToolInvoker;
 import com.djzy.assistant.spi.tool.ToolSpec;
 import com.djzy.assistant.spi.tool.EndpointToolPolicy;
+import com.djzy.assistant.spi.tool.AnalysisScope;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.message.ContentBlock;
 import io.agentscope.core.message.TextBlock;
@@ -66,7 +67,7 @@ final class PlatformToolAdapter extends ToolBase {
                 spec.inputSchema(),
                 !spec.sideEffect().isWrite(),
                 // 同一轮中的多次脚本可能读写同一会话工作区，串行执行。是否需要确认仍由上面的权限策略决定。
-                !"run_skill_script".equals(spec.name()),
+                !"run_skill_script".equals(spec.name()) && !AnalysisScope.TOOL.equals(spec.name()),
                 false,
                 null,
                 false,
@@ -116,6 +117,12 @@ final class PlatformToolAdapter extends ToolBase {
         }
         Map<String, Object> input = param.getInput() == null ? new LinkedHashMap<>() : new LinkedHashMap<>(param.getInput());
         // 绑定框架上下文给出的身份和轮次，再调用平台工具适配器。
+        boolean dynamic = AnalysisScope.TOOL.equals(spec.name());
+        var analysis = (AnalysisMessages) attributes.get(AnalysisMessages.KEY);
+        if (dynamic) {
+            if (analysis == null) return Mono.just(errorBlock(toolUse, "本轮无法执行动态分析"));
+            input = analysis.take(idOf(toolUse));
+        }
         Map<String, Object> invocationAttributes = new LinkedHashMap<>(attributes);
         if (EndpointToolPolicy.TOOL_NAME.equals(spec.name())) {
             Object endpoint = input.get("endpointCode");
@@ -146,7 +153,8 @@ final class PlatformToolAdapter extends ToolBase {
                 longOf(attributes.get(CallAttributes.DEADLINE_EPOCH_MS)),
                 invocationAttributes);
         return Mono.defer(() -> Mono.from(invoker.invoke(invocation)))
-                .map(result -> toBlock(toolUse, result))
+                .map(result -> dynamic ? analysis.hold(toBlock(toolUse, result), invocation.arguments(),
+                        Boolean.TRUE.equals(result.meta().get("correctable"))) : toBlock(toolUse, result))
                 // 错误归一化：对外只给稳定措辞，不泄露内部堆栈与异常细节（TCK-12）。
                 .onErrorResume(e -> Mono.just(errorBlock(toolUse, "工具暂不可用，请稍后重试")));
     }
@@ -165,7 +173,7 @@ final class PlatformToolAdapter extends ToolBase {
     private static Optional<String> fillContentFromSandbox(
             Map<String, Object> input, Map<String, Object> attributes) {
         Object path = input.get(SANDBOX_PATH_ARG);
-        if (path == null) return Optional.empty();
+        if (path == null || path instanceof String ref && ref.startsWith(AnalysisScope.FILE_PREFIX)) return Optional.empty();
         if (!(path instanceof String filePath) || filePath.isBlank()) return Optional.of("请提供沙箱 out 目录中的文件路径");
         // 给了路径就**以路径为准**，无视模型同时填的 content_base64：它抄长串抄错过一次
         // （2026-09-27 拼出 224 字节的坏文件），路径是短的、能对得上的那一份。

@@ -76,6 +76,7 @@ import java.time.Duration;
 import java.nio.file.Path;
 import java.util.List;
 import javax.sql.DataSource;
+import com.djzy.assistant.agentweb.analysis.AnalysisService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -568,10 +569,18 @@ public class AgentServiceConfig {
         return new SandboxSnapshots(store, sandbox.getSnapshotMaxBytes(), dataSource, storage, live, stops);
     }
 
+    @Bean
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "agent-service.analysis.enabled", havingValue = "true")
+    public AnalysisService analysisService(@org.springframework.beans.factory.annotation.Value("${agent-service.analysis.skill}") String skill,
+            @org.springframework.beans.factory.annotation.Value("${agent-service.analysis.image}") String image,
+            DataSource db, PlatformLiveTurnStore live, TurnStopSignalStore stops) {
+        return new AnalysisService(skill, image, db, live, stops);
+    }
+
     /** 工具面：配了网关地址就接数据面；否则为空清单（运行时调不到任何工具，而不是「都能调」）。 */
     @Bean
     public ToolPlane toolPlane(AgentServiceProperties properties, ObjectProvider<SkillAttachmentReader> attachmentReaders,
-            ObjectProvider<SandboxSnapshots> snapshots) {
+            ObjectProvider<SandboxSnapshots> snapshots, ObjectProvider<AnalysisService> analysis) {
         if (!properties.gatewayConfigured()) {
             return ToolPlane.empty();
         }
@@ -582,7 +591,7 @@ public class AgentServiceConfig {
         AgentServiceProperties.SkillScript script = properties.getSkillScript();
         SkillScriptRunner scripts = script.isEnabled()
                 ? new SkillScriptRunner(attachmentReaders.getObject(), script.getImage(), script.getTimeout()) : null;
-        return new GatewayToolPlane(client, scripts, snapshots.getIfAvailable());
+        return new GatewayToolPlane(client, scripts, snapshots.getIfAvailable(), analysis.getIfAvailable());
     }
 
     /** 延迟装配，避免没有执行脚本需求时访问附件或创建网关请求。 */

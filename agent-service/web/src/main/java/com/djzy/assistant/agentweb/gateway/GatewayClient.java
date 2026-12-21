@@ -147,7 +147,7 @@ public final class GatewayClient {
         }
     }
 
-    java.time.Duration defaultTimeout() { return readTimeout; }
+    public java.time.Duration defaultTimeout() { return readTimeout; }
 
     /** 网关不可达 / 超时（§9.2 降级矩阵：LLM 与数据面故障都要给统一措辞，不静默失败）。 */
     public static final class GatewayUnavailableException extends RuntimeException {

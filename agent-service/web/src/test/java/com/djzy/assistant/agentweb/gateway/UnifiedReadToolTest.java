@@ -103,7 +103,7 @@ class UnifiedReadToolTest {
                 + "\"whenToUse\":[],\"whenNotToUse\":[],\"hasAttachment\":true}]}";
         var runner = mock(SkillScriptRunner.class);
         when(runner.entries("user-token", code, 2)).thenReturn(List.of(new SkillScriptRunner.ScriptEntry("scripts/main.py", "python3")));
-        when(runner.run("user-token", code, "scripts/main.py", List.of("hello world"), 2L)).thenReturn("完成");
+        when(runner.run("user-token", code, "scripts/main.py", List.of("hello world"), 2L, null)).thenReturn("完成");
         plane = new GatewayToolPlane(new GatewayClient("http://127.0.0.1:" + server.getAddress().getPort(),
                 new ServiceCredential("agent-service", "test-secret"), Duration.ofSeconds(2), Duration.ofSeconds(5)), runner);
         assertThat(plane.catalogFor("user-token").find(GatewayToolPlane.SCRIPT_TOOL)).isPresent();
@@ -115,7 +115,7 @@ class UnifiedReadToolTest {
         var result = Mono.from(turn.invoke(execution)).block(Duration.ofSeconds(5));
         assertThat(result.status()).isEqualTo(ToolInvocationStatus.OK);
         assertThat(result.content()).isEqualTo("完成");
-        verify(runner).run("user-token", code, "scripts/main.py", List.of("hello world"), 2L);
+        verify(runner).run("user-token", code, "scripts/main.py", List.of("hello world"), 2L, null);
     }
 
     @Test

@@ -499,12 +499,20 @@ public final class ChatService {
             throw ApiException.conflict(UnifiedErrors.CONFIRM_NOT_UNIQUE);
         }
         Snapshot confirmationSnapshot = runtimes.active().snapshot(runtimeSession);
+        boolean analysisExport = Boolean.TRUE.equals(confirmationSnapshot.payload().get("analysisExport"));
+        if (analysisExport && !restored) {
+            // 同节点也用当前凭据、工具面和截止时间恢复，不能让等待确认消耗新一轮的执行预算。
+            runtimeSession = runtimes.active().resume(sessionId, confirmationSnapshot,
+                    runRequest(session, userId, bearerToken, turnId, toolsFor(bearerToken, null), null, "", true));
+            restored = true;
+        }
         if (confirmationSnapshot.payload().containsKey("confirmPrompt")
                 && !turnStore.claimConfirmation(userId, sessionId, confirmId)) {
             throw ApiException.conflict(UnifiedErrors.CONFIRM_NOT_UNIQUE);
         }
         try {
             runtimes.active().confirm(runtimeSession, new ConfirmDecision(confirmId, approved, "", System.currentTimeMillis()));
+            if (analysisExport && !approved) toolPlane.discardPending(userId, sessionId, confirmId);
         } catch (com.djzy.assistant.spi.InvalidConfirmationException e) {
             throw ApiException.conflict(UnifiedErrors.CONFIRM_NOT_UNIQUE);
         }

@@ -17,6 +17,8 @@ public interface ToolPlane {
     /** 节点 E 的调用端：每次调用都带用户凭证走网关，网关单点判定（§19.7）。 */
     ToolInvoker invokerFor(String bearerToken);
 
+    default void discardPending(String login, String session, String prompt) {}
+
     /** 未接数据面的骨架形态：清单为空，运行时调不到任何工具（不是「放行」而是「无工具」）。 */
     static ToolPlane empty() {
         return new ToolPlane() {

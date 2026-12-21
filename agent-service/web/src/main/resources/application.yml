@@ -92,6 +92,11 @@ agent-service:
   # 工作区（agent 的文件空间：技能与配套脚本）落在哪儿：none（默认，本机磁盘，多副本各是各的）或
   # jdbc（放共用的库，表 agentscope_store，多副本看到同一份）。改这一项不用改代码，见 PlatformWorkspaceStore。
   workspace-store: ${AGENT_WORKSPACE_STORE:none}
+  # 仅用于合成数据。专用普通技能的角色授权和接口绑定决定可用范围。
+  analysis:
+    enabled: ${AGENT_ANALYSIS_ENABLED:true}
+    skill: "${AGENT_ANALYSIS_SKILL:skill_c1c32ea3816749349971ff597707da0e}"
+    image: "${AGENT_ANALYSIS_IMAGE:doctor-assistant/analysis-python:3.12}"
   # 技能脚本执行独立启用。授权调用时才启动 Docker 容器。
   skill-script:
     enabled: ${AGENT_SKILL_SCRIPT_ENABLED:false}
