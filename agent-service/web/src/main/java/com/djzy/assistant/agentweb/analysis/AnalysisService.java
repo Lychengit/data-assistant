@@ -6,16 +6,20 @@ import com.djzy.assistant.agentstate.PlatformLiveTurnStore;
 import com.djzy.assistant.agentstate.SessionOwnership;
 import com.djzy.assistant.agentweb.gateway.GatewayClient;
 import com.djzy.assistant.agentweb.session.TurnStopSignalStore;
-import com.djzy.assistant.common.persistence.mybatis.SqlMapper;
+import com.djzy.assistant.agentweb.scheduled.ScheduledReports;
+import com.djzy.assistant.agentweb.scheduled.ScheduledTaskMapper.Run;
+import com.djzy.assistant.agentweb.scheduled.ScheduledTasks;
+import com.djzy.assistant.spi.AgentTurn;
 import com.djzy.assistant.spi.AgentErrorCode;
 import com.djzy.assistant.spi.tool.AnalysisScope;
-import com.djzy.assistant.spi.tool.ToolCategory;
 import com.djzy.assistant.spi.tool.ToolInvocationRequest;
 import com.djzy.assistant.spi.tool.ToolInvocationResult;
 import com.djzy.assistant.spi.tool.ToolInvocationStatus;
 import com.djzy.assistant.spi.tool.ToolSpec;
 import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.util.HashMap;
+import java.nio.file.Files;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -25,38 +29,53 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
-import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.beans.factory.ObjectProvider;
 
-/** 同步分析，不跨轮恢复。角色通过现有技能授权和接口绑定决定可用范围。 */
+/** 同步分析，不跨轮恢复。数据源由当前用户授权与业务接口能力共同决定。 */
 public final class AnalysisService {
-    private final String skill;
     private final AnalysisSandbox sandbox;
+    private final long quota;
+    private final long reserve;
     private final SessionOwnership sessions;
     private final PlatformLiveTurnStore live;
     private final TurnStopSignalStore stops;
-    private final SqlMapper sql;
+    private final ReportFiles files;
+    private final ObjectProvider<ScheduledTasks> scheduled;
     private final Set<Long> running = ConcurrentHashMap.newKeySet();
 
-    public AnalysisService(String skill, String image, DataSource db, PlatformLiveTurnStore live, TurnStopSignalStore stops) {
-        if (!skill.matches("skill_[a-f0-9]{32}")) throw new IllegalArgumentException("请配置专用分析技能编码");
-        this.skill = skill;
+    public AnalysisService(String image, DataSource db, PlatformLiveTurnStore live, TurnStopSignalStore stops,
+                           ReportFiles files, ObjectProvider<ScheduledTasks> scheduled, long quota, long reserve) {
+        if (quota <= 0 || reserve < 0) throw new IllegalArgumentException();
+        this.quota = quota;
+        this.reserve = reserve;
+        this.files = files;
+        this.scheduled = scheduled;
         sandbox = new AnalysisSandbox(image);
         sessions = new SessionOwnership(db);
         this.live = live;
         this.stops = stops;
-        sql = new SqlMapper(db, AnalysisService.class);
     }
 
-    public String skill() { return skill; }
-
-    public record Access(List<String> sources, boolean excel) {
-        void require(Set<String> endpoints, boolean export) {
-            if (endpoints.isEmpty() || !sources.containsAll(endpoints) || export && !excel) throw new SecurityException();
+    public record Access(List<String> sources) {
+        public void require(Set<String> endpoints) {
+            if (endpoints.isEmpty() || !sources.containsAll(endpoints)) throw new SecurityException();
         }
     }
 
-    public Access access(List<String> reads, boolean upload) {
-        return new Access(reads.stream().filter(AnalysisData.SOURCES::contains).toList(), upload);
+    public static Map<String, String> sources(String versions) {
+        try {
+            return JSON.readValue(versions, new TypeReference<>() {});
+        } catch (Exception invalid) {
+            throw new SecurityException();
+        }
+    }
+
+    public static void verifySources(GatewayClient client, String token, Map<String, String> versions) {
+        try {
+            new AnalysisData(client, token, null, System.currentTimeMillis() + 15000).verify(versions);
+        } catch (Exception e) {
+            throw new SecurityException();
+        }
     }
 
     public ToolSpec spec(Access access) {
@@ -68,20 +87,28 @@ public final class AnalysisService {
         String description = """
                 复杂临时分析。先读取每个接口的 interface_details，首次传 datasets、language=python、code、outputs=["summary"]。
                 一次规划多期取数，按需选择字段。Python 3.12 可用 pandas、numpy、openpyxl。工作目录下 input/manifest.json
-                的 datasets 列出 name、path、recordCount 和已有覆盖信息。每份 input/<name>.json 是行对象数组，金额可用 Decimal。
-                临时文件写 work/。将非空的扁平统计对象（最多32项，数值、布尔或短文本，不含明细）写入 output/result.json。
-                禁止打印明细、访问网络或嵌入凭据。只在 correctable=true 时用 analysisId 和修正后的完整 code 重试。
-                """ + (access.excel ? """
-                用户明确要 Excel 时 outputs 加 "xlsx"，生成 output/report.xlsx，仅保留普通值，禁用公式。拿到 sandbox_path 后
-                通过 call_interface 调用 doctor.export.upload，args 只传 sandbox_path 和 file_name=report.xlsx，等待用户确认。
-                """ : "");
-        return ToolSpec.read(AnalysisScope.TOOL, description, Map.of("type", "object", "properties", Map.of(
-                "datasets", Map.of("type", "array", "items", dataset, "minItems", 1, "maxItems", 12),
+                的 datasets 按 name 提供 resultSchema 字段说明、context 本次口径、contextChanges 分片口径变化、覆盖和取数时点。
+                首次有 args、path（首片）和 parts。遍历 range(1,parts+1)，逐片读 partPattern % i 的原始 JSON，
+                不假定有 rows，不一次加载全部页。金额可用 json.load(f, parse_float=Decimal)。临时文件写 work/。
+                把所需统计、分组等 JSON 写到 output/result.json。禁止打印、回传原始明细、访问网络或嵌入凭据。
+                返回 sources 与结果一起解释。说明过长用 resultId="sources" 分段读。不要合并同名不同口径的字段。
+                仅当前任务可用 analysisId + resultId + offset（从0开始，按 nextOffset，limit 为UTF-8字节）读取片段；
+                或 analysisId + resultId + code 继续计算，只读 previous/<resultId>/result.json 和 input/manifest.json，
+                需要原始输入再传 includeInputs=true，可选 outputs。仅 correctable=true 时只传 analysisId 和完整 code 修正。
+                新建分析会清理上一个任务。不要把片段当完整结果。
+                本人或当前计划明确要求 Excel 时 outputs 加 "xlsx"，生成 output/report.xlsx，仅保留普通值，禁用公式。
+                平台核验后自动登记聊天附件，无需确认或二次上传。定时任务每期仅一个附件，勿再调用 save_scheduled_report。
+                """;
+        return ToolSpec.platformWriteWithoutConfirmation(AnalysisScope.TOOL, description, Map.of("type", "object", "properties", Map.of(
+                "datasets", Map.of("type", "array", "items", dataset, "minItems", 1),
                 "language", Map.of("type", "string", "enum", List.of("python")),
                 "outputs", Map.of("type", "array", "items", Map.of("type", "string",
-                        "enum", access.excel ? List.of("summary", "xlsx") : List.of("summary"))),
+                        "enum", List.of("summary", "xlsx"))),
+                "resultId", Map.of("type", "string"), "includeInputs", Map.of("type", "boolean"),
+                "offset", Map.of("type", "integer", "minimum", 0),
+                "limit", Map.of("type", "integer", "minimum", 4, "maximum", AnalysisResult.INLINE),
                 "analysisId", Map.of("type", "string"), "code", Map.of("type", "string", "maxLength", 65536)),
-                "additionalProperties", false), ToolCategory.SANDBOX_SCRIPT);
+                "additionalProperties", false));
     }
 
     private long owner(ToolInvocationRequest req) {
@@ -89,20 +116,82 @@ public final class AnalysisService {
         if (id == null || req.turnId() == null || stops.isRequested(req.sessionId(), req.turnId())
                 || live.load(req.userId(), req.sessionId()).filter(s -> req.turnId().equals(s.getTurnId())).isEmpty())
             throw new SecurityException();
+        Run run = run(req);
+        if (run != null && (run.ownerId() != id || !run.login().equals(req.userId())
+                || !scheduled.getObject().executing(run, req.sessionId(), req.turnId()))) throw new SecurityException();
         return id;
     }
 
-    private record Task(String id, long owner, String session, String turn, long deadline,
-                        boolean excel, AnalysisData.Batch batch, int attempts) {}
+    private static Run run(ToolInvocationRequest request) {
+        Object id = request.attributes().get(AgentTurn.ATTR_SCHEDULED_RUN);
+        Object bound = request.attributes().get(ScheduledReports.ANALYSIS_RUN);
+        if (id == null && bound == null) return null;
+        if (!(bound instanceof Run run) || !run.id().equals(id)) throw new SecurityException();
+        return run;
+    }
+
+    private record Step(String previous, boolean includeInputs, boolean excel) {}
+
+    private static final class Task {
+        final String id = UUID.randomUUID().toString();
+        final long owner;
+        final String session;
+        final String turn;
+        final String period;
+        final long deadline;
+        final AnalysisData.Batch batch;
+        final AnalysisWorkspace workspace;
+        final Map<String, AnalysisResult> results = new HashMap<>();
+        Step correction;
+        int corrections;
+
+        Task(long owner, ToolInvocationRequest req, long deadline, AnalysisData.Batch batch, AnalysisWorkspace workspace) {
+            this.owner = owner;
+            session = req.sessionId();
+            turn = req.turnId();
+            period = period(req);
+            this.deadline = deadline;
+            this.batch = batch;
+            this.workspace = workspace;
+        }
+
+        private static String period(ToolInvocationRequest req) {
+            Run run = run(req);
+            return run == null ? "" : run.id() + "/" + run.attempt();
+        }
+
+        void require(long uid, ToolInvocationRequest req) {
+            if (uid != owner || !id.equals(req.arguments().get("analysisId")) || !session.equals(req.sessionId())
+                    || !turn.equals(req.turnId()) || !period.equals(period(req))) throw new SecurityException();
+        }
+
+        ObjectNode response() throws Exception {
+            var result = JSON.createObjectNode().put("analysisId", id);
+            var manifest = workspace.file("context", "manifest.json");
+            if (Files.size(manifest) <= AnalysisResult.INLINE) result.set("sources", JSON.valueToTree(batch.sources()));
+            else result.put("sourcesRef", "sources").put("sourcesBytes", Files.size(manifest));
+            return result.put("coverage", batch.sources().stream().anyMatch(s -> s.path("truncated").asBoolean())
+                    ? "已截断，仅限本批" : "仅限本批，未验证全量");
+        }
+    }
 
     public final class Turn {
-        private volatile Task retry;
+        private Task current;
+
+        private void clear() {
+            Task active = current;
+            current = null;
+            if (active != null) active.workspace.close();
+        }
 
         public ToolInvocationResult invoke(GatewayClient client, String token, ToolInvocationRequest req,
                 Map<String, String> viewed, Supplier<Access> grants) {
             if (!(req.attributes().get(AnalysisScope.KEY) instanceof AnalysisScope scope)
-                    || !scope.enter(() -> retry = null)) return denied();
+                    || !scope.enter(this::clear)) return denied();
             try {
+                Run run = run(req);
+                if (run == null ? token.startsWith("scheduled.")
+                        : !token.startsWith("scheduled." + run.id() + "." + run.attempt() + ".")) throw new SecurityException();
                 long uid = owner(req);
                 if (!running.add(uid)) return ToolInvocationResult.denied("已有分析正在运行", "ANALYSIS_BUSY");
                 try {
@@ -110,130 +199,173 @@ public final class AnalysisService {
                 } finally {
                     running.remove(uid);
                 }
-            } catch (TimeoutException e) {
-                retry = null;
+            } catch (TimeoutException | java.net.http.HttpTimeoutException e) {
+                clear();
                 return new ToolInvocationResult(ToolInvocationStatus.TIMEOUT, "同步分析时间不足，未交付结果，请缩小范围。",
                         Map.of(), AgentErrorCode.TOOL_TIMEOUT, "ANALYSIS_TIMEOUT", Map.of());
+            } catch (AnalysisWorkspace.Full e) {
+                clear();
+                return failure("分析磁盘空间或任务配额不足，未交付部分结果。", "ANALYSIS_DISK");
+            } catch (AnalysisData.Incomplete e) {
+                clear();
+                return failure("数据分片不完整或快照不一致，未交付部分结果。", "ANALYSIS_INCOMPLETE");
             } catch (SecurityException e) {
-                retry = null;
+                clear();
                 return denied();
             } catch (IllegalArgumentException e) {
-                return ToolInvocationResult.denied("请核对分析参数、本轮接口详情、字段和数据规模。", "ANALYSIS_INPUT");
+                return ToolInvocationResult.denied("请核对分析参数、本轮接口详情、字段和读取位置。", "ANALYSIS_INPUT");
             } catch (Exception e) {
-                retry = null;
+                clear();
                 if (e instanceof InterruptedException) Thread.currentThread().interrupt();
                 return failure("取数或隔离执行未完成，未交付结果。", "ANALYSIS_UNAVAILABLE");
             } finally {
-                if (!scope.active()) retry = null;
+                if (!scope.active()) clear();
                 scope.leave();
             }
         }
 
         private ToolInvocationResult analyze(GatewayClient client, String token, ToolInvocationRequest req,
                 Map<String, String> viewed, Supplier<Access> grants, AnalysisScope scope, long uid) throws Exception {
-            Task previous = retry;
-            retry = null;
             var args = req.arguments();
+            long now = System.currentTimeMillis();
+            long deadline = Math.min(now + AnalysisScope.TASK_LIMIT.toMillis(), req.deadlineEpochMs() - 15_000);
+            boolean resume = args.containsKey("analysisId");
+            if (resume) {
+                if (current == null) throw new SecurityException();
+                current.require(uid, req);
+                deadline = Math.min(deadline, current.deadline);
+            }
+            long end = Math.min(deadline, now + AnalysisScope.CALL_LIMIT.toMillis());
+            check(scope, end - 3000);
+            var data = new AnalysisData(client, token, req, end);
+            Runnable active = () -> {
+                if (!scope.active() || owner(req) != uid) throw new SecurityException();
+            };
+            if (resume) {
+                grants.get().require(current.batch.versions().keySet());
+                data.verify(current.batch.versions());
+                if (args.containsKey("offset")) {
+                    var result = read(args);
+                    active.run();
+                    check(scope, end);
+                    return ToolInvocationResult.ok(result.toString(), Map.of());
+                }
+            }
             if (!(args.get("code") instanceof String code) || code.isBlank() || code.length() > 65536)
                 throw new IllegalArgumentException();
-            long now = System.currentTimeMillis();
-            long deadline = Math.min(now + 600_000, req.deadlineEpochMs() - 15_000);
-            boolean correction = args.containsKey("analysisId");
-            if (correction) {
-                if (!args.keySet().equals(Set.of("code", "analysisId")) || previous == null
-                        || !previous.id.equals(args.get("analysisId")) || previous.owner != uid
-                        || !previous.session.equals(req.sessionId()) || !previous.turn.equals(req.turnId()))
-                    throw new SecurityException();
-                deadline = Math.min(deadline, previous.deadline);
-            }
-            // SDK 同步工具另有 5 分钟等待上限，留出停止和交付时间。
-            long end = Math.min(deadline, now + 280_000);
-            check(scope, end - 3000);
-            var data = new AnalysisData(client, token, skill, req, end);
-            Task task;
-            if (correction) {
-                grants.get().require(previous.batch.versions().keySet(), previous.excel);
-                data.verify(previous.batch.versions(), previous.excel);
-                task = previous;
-            } else {
+            Step step;
+            if (!resume) {
                 if (!args.keySet().equals(Set.of("code", "datasets", "language", "outputs"))
                         || !"python".equals(args.get("language")) || !(args.get("datasets") instanceof List<?> datasets)
-                        || datasets.isEmpty() || datasets.size() > 12 || !(args.get("outputs") instanceof List<?> outputs)
-                        || !(outputs.equals(List.of("summary")) || outputs.equals(List.of("summary", "xlsx"))
-                                || outputs.equals(List.of("xlsx", "summary")))) throw new IllegalArgumentException();
-                boolean excel = outputs.contains("xlsx");
+                        || datasets.isEmpty()) throw new IllegalArgumentException();
+                step = new Step(null, true, excel(args.get("outputs")));
                 var access = grants.get();
                 for (var item : datasets) {
                     if (!(item instanceof Map<?, ?> ds) || !(ds.get("endpointCode") instanceof String codeName))
                         throw new IllegalArgumentException();
-                    access.require(Set.of(codeName), excel);
+                    access.require(Set.of(codeName));
                 }
-                var batch = data.prepare(datasets, viewed, excel);
-                task = new Task(UUID.randomUUID().toString(), uid, req.sessionId(), req.turnId(), deadline, excel, batch, 0);
+                clear();
+                var workspace = new AnalysisWorkspace(quota, reserve);
+                try {
+                    var batch = data.prepare(datasets, viewed, workspace, active);
+                    current = new Task(uid, req, deadline, batch, workspace);
+                } finally {
+                    if (current == null) workspace.close();
+                }
+                grants.get().require(current.batch.versions().keySet());
+                data.verify(current.batch.versions());
+            } else if (args.get("resultId") instanceof String previous) {
+                if (!current.results.containsKey(previous)) throw new SecurityException();
+                if (!Set.of("analysisId", "resultId", "code", "includeInputs", "outputs").containsAll(args.keySet())
+                        || !(args.getOrDefault("includeInputs", false) instanceof Boolean include))
+                    throw new IllegalArgumentException();
+                step = new Step(previous, include, excel(args.getOrDefault("outputs", List.of("summary"))));
+            } else {
+                if (!args.keySet().equals(Set.of("analysisId", "code")) || current.correction == null)
+                    throw new IllegalArgumentException();
+                step = current.correction;
+                current.corrections++;
             }
-            check(scope, end - 3000);
-            if (!correction) grants.get().require(task.batch.versions().keySet(), task.excel);
-            if (owner(req) != uid) throw new SecurityException();
+            Task task = current;
+            task.correction = null;
+            active.run();
             check(scope, end - 3000);
             String execution = UUID.randomUUID().toString();
-            var output = sandbox.run(execution, task.batch.files(), code, task.excel, end, () -> {
-                if (!scope.active() || owner(req) != uid) throw new SecurityException();
-            });
+            String id = "R" + (task.results.size() + 1);
+            var dir = task.workspace.directory(id);
+            var output = sandbox.run(execution, task.workspace, step.previous, step.includeInputs, id, code,
+                    step.excel, end, active);
             check(scope, end);
-            grants.get().require(task.batch.versions().keySet(), task.excel);
-            data.verify(task.batch.versions(), task.excel);
-            if (owner(req) != uid) throw new SecurityException();
+            var summary = output.error() == null ? AnalysisResult.inspect(dir.resolve("result.json"), end, active) : null;
+            grants.get().require(task.batch.versions().keySet());
+            data.verify(task.batch.versions());
+            active.run();
             check(scope, end);
-            var result = JSON.createObjectNode().put("analysisId", task.id).put("executionId", execution);
-            JsonNode summary = safeSummary(output.summary());
-            if (summary == null || task.excel != (output.xlsx() != null)) {
-                boolean again = task.attempts < 2 && task.deadline > System.currentTimeMillis() + 5000;
-                if (again) retry = new Task(task.id, uid, task.session, task.turn, task.deadline, task.excel,
-                        task.batch, task.attempts + 1);
+            var result = task.response().put("executionId", execution);
+            if (summary == null || step.excel != (output.xlsx() != null)) {
+                task.workspace.discard(id);
+                boolean again = task.corrections < 2 && task.deadline > System.currentTimeMillis() + 5000;
+                if (again) task.correction = step;
+                else clear();
                 result.put("status", "failed").put("correctable", again)
                         .put("error", output.error() == null ? "InvalidOutput" : output.error());
                 return new ToolInvocationResult(ToolInvocationStatus.ERROR, result.toString(), Map.of(),
                         AgentErrorCode.TOOL_FAILED, "ANALYSIS_SCRIPT", Map.of("correctable", again));
             }
-            result.put("status", "success").put("coverage", task.batch.sources().stream()
-                    .anyMatch(s -> s.path("truncated").asBoolean()) ? "已截断，仅限本批" : "仅限本批，未验证全量");
-            result.set("sources", JSON.valueToTree(task.batch.sources()));
-            result.set("summary", summary);
-            if (task.excel) {
-                String ref = AnalysisScope.FILE_PREFIX + UUID.randomUUID();
-                byte[] content = Base64.getDecoder().decode(output.xlsx());
-                String versions = JSON.writeValueAsString(task.batch.versions());
-                String session = req.sessionId();
-                scope.offer(ref, prompt -> sql.write("stage", Map.of("prompt", prompt, "owner", uid, "session", session,
-                        "ref", ref, "versions", versions, "content", content)));
-                result.put("sandbox_path", ref).put("fileStatus", "待用户确认上传");
+            result.put("status", "success");
+            summary.describe(result, id);
+            task.results.put(id, summary);
+            Run scheduledRun = run(req);
+            if (scheduledRun != null) scheduled.getObject().recordAnalysis(scheduledRun, req.sessionId(), req.turnId(),
+                    JSON.writeValueAsString(task.batch.versions()));
+            active.run();
+            check(scope, end);
+            if (step.excel) {
+                String artifact = files.save(req, uid, scheduledRun, "report.xlsx", Base64.getDecoder().decode(output.xlsx()),
+                        task.batch.versions(), () -> {
+                            check(scope, end);
+                            data.verify(task.batch.versions());
+                            if (owner(req) != uid) throw new SecurityException();
+                            check(scope, end);
+                        });
+                result.put("artifactId", artifact).put("filename", "report.xlsx").put("fileStatus", "已登记");
+                return ToolInvocationResult.ok(result.toString(), Map.of(),
+                        scheduledRun == null ? Map.of("analysisArtifact", artifact) : Map.of());
             }
             return ToolInvocationResult.ok(result.toString(), Map.of());
+        }
+
+        private ObjectNode read(Map<String, Object> args) throws Exception {
+            if (!Set.of("analysisId", "resultId", "offset", "limit").containsAll(args.keySet())
+                    || !(args.get("resultId") instanceof String id)) throw new IllegalArgumentException();
+            boolean context = "sources".equals(id);
+            var path = current.workspace.file("context", "manifest.json");
+            var data = context ? new AnalysisResult(path, Files.size(path), "object", 1) : current.results.get(id);
+            if (data == null) throw new SecurityException();
+            var result = current.response().put("status", "fragment").put("resultId", id);
+            long limit = integer(args.getOrDefault("limit", AnalysisResult.INLINE));
+            if (limit > AnalysisResult.INLINE || limit < 4) throw new IllegalArgumentException();
+            data.read(result, integer(args.get("offset")), (int) limit);
+            return result;
+        }
+
+        private static long integer(Object value) {
+            if (value instanceof Integer i) return i;
+            if (value instanceof Long l) return l;
+            throw new IllegalArgumentException();
+        }
+
+        private static boolean excel(Object outputs) {
+            if (List.of("summary").equals(outputs)) return false;
+            if (List.of("summary", "xlsx").equals(outputs) || List.of("xlsx", "summary").equals(outputs)) return true;
+            throw new IllegalArgumentException();
         }
     }
 
     private static void check(AnalysisScope scope, long end) throws TimeoutException {
         if (!scope.active() || Thread.currentThread().isInterrupted() || end <= System.currentTimeMillis())
             throw new TimeoutException();
-    }
-
-    private static JsonNode safeSummary(String raw) {
-        if (raw == null) return null;
-        try {
-            var node = JSON.readTree(raw);
-            if (!node.isObject() || node.isEmpty() || node.size() > 32) return null;
-            var keys = node.fieldNames();
-            while (keys.hasNext()) {
-                String key = keys.next();
-                var value = node.get(key);
-                if (!key.matches("[\\p{L}\\p{N}_ .%()（）-]{1,48}") || !(value.isNumber() || value.isBoolean()
-                        || value.isTextual() && value.asText().length() <= 128 && value.asText().chars()
-                                .noneMatch(Character::isISOControl))) return null;
-            }
-            return node;
-        } catch (Exception invalid) {
-            return null;
-        }
     }
 
     private static ToolInvocationResult denied() {
@@ -243,31 +375,4 @@ public final class AnalysisService {
     private static ToolInvocationResult failure(String text, String reason) {
         return new ToolInvocationResult(ToolInvocationStatus.ERROR, text, Map.of(), AgentErrorCode.TOOL_FAILED, reason, Map.of());
     }
-
-    /** 仅已有确认恢复链路调用。原子领取后再次核验来源授权，写请求仍须网关消费原凭据。 */
-    public String take(GatewayClient client, String token, ToolInvocationRequest req, String ref, Access access) {
-        if (req.confirmId() == null || req.confirmId().isBlank()) throw new SecurityException();
-        long uid = owner(req);
-        try {
-            var rows = sql.<com.djzy.assistant.common.persistence.mybatis.SqlRow>list("take", Map.of("owner", uid, "session", req.sessionId(), "login", req.userId(),
-                    "confirm", req.confirmId(), "ref", ref));
-            if (rows.size() != 1) throw new SecurityException();
-            var row = rows.getFirst();
-            Map<String, String> versions = JSON.readValue(row.getString("versions"), new TypeReference<>() {});
-            access.require(versions.keySet(), true);
-            new AnalysisData(client, token, skill, req, req.deadlineEpochMs()).verify(versions, true);
-            if (owner(req) != uid) throw new SecurityException();
-            return Base64.getEncoder().encodeToString(row.getObject("content", byte[].class));
-        } catch (Exception e) {
-            throw new SecurityException();
-        }
-    }
-
-    public void discard(String login, String session, String prompt) {
-        Long uid = sessions.ownerId(login, session);
-        if (uid != null) sql.write("discard", Map.of("owner", uid, "session", session, "prompt", prompt));
-    }
-
-    @Scheduled(initialDelay = 60_000, fixedDelay = 60_000)
-    public void expire() { sql.write("expire", Map.of()); }
 }

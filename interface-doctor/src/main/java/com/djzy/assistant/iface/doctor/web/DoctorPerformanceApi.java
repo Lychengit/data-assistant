@@ -47,7 +47,7 @@ public class DoctorPerformanceApi {
     }
 
     @PostMapping(path = PATH, produces = MediaType.APPLICATION_JSON_VALUE)
-    @AgentEndpoint(code = "doctor.performance", name = "医生绩效明细", summary = "查询指定月份的医生绩效指标。",
+    @AgentEndpoint(analysisSource = true, code = "doctor.performance", name = "医生绩效明细", summary = "查询指定月份的医生绩效指标。",
             whenToUse = "查询医生或科室的绩效指标时", whenNotToUse = "尚需确定医生或科室编码时先查询医生名单",
             sideEffect = ApiKind.READ)
     public PerformanceResult performance(@Valid @RequestBody ApiEnvelope<Args> body) {
@@ -69,7 +69,8 @@ public class DoctorPerformanceApi {
 
     public record PerformanceResult(String httpPath,
             @AgentField(description = "每行是一名医生的一项月度指标明细。选择列不会进行分组或汇总。")
-            List<PerformanceRow> rows, boolean truncated, Provenance provenance) implements ApiResult {}
+            List<PerformanceRow> rows, boolean truncated,
+            @AgentField(description = "本次查询的指标口径和原始值说明", analysisContext = true) Provenance provenance) implements ApiResult {}
 
     public record PerformanceRow(
             @JsonProperty("doctor_id") @AgentField(description = "医生编号", selectable = true) String doctorId,

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { Activity, ChartNoAxesCombined, Check, ChevronDown, CircleHelp, Clock3, Copy, Download, ExternalLink, FileText, LibraryBig, ShieldAlert, Sparkles, TriangleAlert } from "lucide-vue-next";
-import { downloadScheduledReport, scheduledReport } from "@/api/agent";
+import { downloadReportFile, reportFile } from "@/api/agent";
 import AdminDialog from "@/views/admin/AdminDialog.vue";
 import MessageTime from "@/components/MessageTime.vue";
 import { renderChatMarkdown, webLink } from "@/lib/chatMarkdown";
@@ -23,13 +23,12 @@ const reportPreview = ref("");
 const previewing = ref(false);
 const copyState = ref<"idle" | "copied" | "failed">("idle");
 
-async function downloadReport(): Promise<void> {
-  const report = props.turn.scheduledReport;
+async function downloadReport(report: Turn["reports"][number]): Promise<void> {
   if (!report || downloading.value) return;
   downloading.value = true;
   downloadError.value = "";
   try {
-    await downloadScheduledReport(report.id, report.filename);
+    await downloadReportFile(report.id, report.filename);
   } catch (error) {
     downloadError.value = error instanceof Error ? error.message : "报告暂时无法下载";
   } finally {
@@ -38,12 +37,12 @@ async function downloadReport(): Promise<void> {
 }
 
 async function previewReport(): Promise<void> {
-  const report = props.turn.scheduledReport;
+  const report = props.turn.reports[0];
   if (!report || previewing.value) return;
   previewing.value = true;
   downloadError.value = "";
   try {
-    const file = await scheduledReport(report.id);
+    const file = await reportFile(report.id);
     // 字符串在 template 内解析，不加载资源。预览保留静态排版，外部资源和主动行为由隔离策略拦截。
     const fragment = document.createElement("template");
     fragment.innerHTML = await file.text();
@@ -173,13 +172,13 @@ async function copyAnswer(): Promise<void> {
           </div>
         </div>
 
-        <div v-if="turn.scheduledReport || attachments.length" class="files">
-          <button v-if="turn.scheduledReport" type="button" class="file" :disabled="downloading"
-            :aria-label="`下载 ${turn.scheduledReport.filename}`" @click="downloadReport">
-            <FileText :size="19" /><span>{{ turn.scheduledReport.filename }}</span><Download :size="16" />
+        <div v-if="turn.reports.length || attachments.length" class="files">
+          <button v-for="report in turn.reports" :key="report.id" type="button" class="file" :disabled="downloading"
+            :aria-label="`下载 ${report.filename}`" @click="downloadReport(report)">
+            <FileText :size="19" /><span>{{ report.filename }}</span><Download :size="16" />
           </button>
-          <button v-if="turn.scheduledReport && /\.html?$/i.test(turn.scheduledReport.filename)" type="button" :disabled="previewing" @click="previewReport">{{ previewing ? '正在加载预览…' : '预览报告' }}</button>
-          <AdminDialog :open="!!reportPreview" :title="turn.scheduledReport?.filename ?? '报告预览'" wide @close="reportPreview = ''">
+          <button v-if="turn.reports[0] && /\.html?$/i.test(turn.reports[0].filename)" type="button" :disabled="previewing" @click="previewReport">{{ previewing ? '正在加载预览…' : '预览报告' }}</button>
+          <AdminDialog :open="!!reportPreview" :title="turn.reports[0]?.filename ?? '报告预览'" wide @close="reportPreview = ''">
             <iframe title="报告内容" sandbox="" referrerpolicy="no-referrer" :srcdoc="reportPreview" style="width: 100%; height: 62vh; border: 0" />
           </AdminDialog>
           <a v-for="card in attachments" :key="card.key" class="file" :href="artifactLink(card)" target="_blank" rel="noopener noreferrer">

@@ -102,6 +102,9 @@ public class RegisteredRouteCatalog implements ApplicationRunner {
             int separator = key.indexOf(' ');
             RegisteredRoute route = new RegisteredRoute(key.substring(0, separator), key.substring(separator + 1),
                     annotation.sideEffect(), annotation.confirmation());
+            if (annotation.analysisSource() && (route.kind().isWrite() || route.confirmation().requiresConfirmation(false))) {
+                throw new IllegalStateException("分析数据源必须为无需确认的只读接口: " + annotation.code());
+            }
             if (byPath.putIfAbsent(route.httpPath(), route) != null) {
                 throw new IllegalStateException("业务接口路径重复，无法可靠审计和确认: " + route.httpPath());
             }
@@ -128,7 +131,7 @@ public class RegisteredRouteCatalog implements ApplicationRunner {
             EndpointMetadata draft = new EndpointMetadata(annotation.code(), annotation.name(),
                     annotation.summary(), List.of(annotation.whenToUse()), List.of(annotation.whenNotToUse()),
                     serviceName, route.httpMethod(), route.httpPath(), route.kind().isWrite(),
-                    input, output, route.confirmation(), null);
+                    input, output, annotation.analysisSource(), route.confirmation(), null);
             EndpointMetadata metadata = draft.withVersion(metadataVersion(draft));
             if (byCode.putIfAbsent(annotation.code(), metadata) != null) {
                 throw new IllegalStateException("接口 code 重复: " + annotation.code());
@@ -173,7 +176,7 @@ public class RegisteredRouteCatalog implements ApplicationRunner {
     public record EndpointMetadata(String code, String name, String summary,
             List<String> whenToUse, List<String> whenNotToUse, String service, String httpMethod,
             String httpPath, boolean write, Map<String, Object> paramSchema,
-            Map<String, Object> resultSchema,
+            Map<String, Object> resultSchema, @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean analysisSource,
             @JsonInclude(JsonInclude.Include.NON_NULL) ConfirmationPolicy confirmation, String metadataVersion) {
         public EndpointMetadata {
             // 默认策略沿用旧协议的字段集合，使既有端点在滚动发布时保持相同的目录版本。
@@ -182,7 +185,7 @@ public class RegisteredRouteCatalog implements ApplicationRunner {
 
         EndpointMetadata withVersion(String version) {
             return new EndpointMetadata(code, name, summary, whenToUse, whenNotToUse, service, httpMethod,
-                    httpPath, write, paramSchema, resultSchema, confirmation, version);
+                    httpPath, write, paramSchema, resultSchema, analysisSource, confirmation, version);
         }
     }
 

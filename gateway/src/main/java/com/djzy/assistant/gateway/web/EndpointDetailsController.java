@@ -48,6 +48,7 @@ public final class EndpointDetailsController {
             body.put("whenNotToUse", item.whenNotToUse() == null ? List.of() : item.whenNotToUse());
             body.put("write", item.write());
             body.put("confirmation", item.confirmation().name());
+            if (item.analysisSource()) body.put("analysisSource", true);
             body.put("metadataVersion", item.metadataVersion());
             addRequiredSkill(body, item.code());
             body.put("paramSchema", item.paramSchema());
@@ -110,6 +111,7 @@ public final class EndpointDetailsController {
             summary.put("whenNotToUse", item.whenNotToUse() == null ? List.of() : item.whenNotToUse());
             summary.put("write", item.write());
             summary.put("confirmation", item.confirmation().name());
+            if (item.analysisSource()) summary.put("analysisSource", true);
             if (!item.optionFields().isEmpty()) summary.put("optionFields", item.optionFields());
             addRequiredSkill(summary, item.code());
             endpoints.add(summary);
@@ -138,6 +140,7 @@ public final class EndpointDetailsController {
             row.put("summary", item.summary());
             row.put("write", item.write());
             row.put("confirmation", item.confirmation().name());
+            if (item.analysisSource()) row.put("analysisSource", true);
             row.put("metadataVersion", item.metadataVersion());
             row.put("paramSchema", item.paramSchema());
             row.put("resultSchema", item.resultSchema());

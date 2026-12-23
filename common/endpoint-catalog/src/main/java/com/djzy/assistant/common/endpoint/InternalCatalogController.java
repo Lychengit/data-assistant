@@ -21,7 +21,7 @@ public class InternalCatalogController {
     @GetMapping(EndpointCatalogProtocol.SUMMARIES_PATH)
     public List<Summary> summaries() {
         return catalog.metadataSnapshot().stream().map(item -> new Summary(item.code(), item.name(), item.summary(),
-                item.whenToUse(), item.whenNotToUse(), item.service(), item.httpMethod(), item.httpPath(), item.write(),
+                item.whenToUse(), item.whenNotToUse(), item.service(), item.httpMethod(), item.httpPath(), item.write(), item.analysisSource(),
                 item.confirmation(), item.metadataVersion(), EndpointCatalogProtocol.optionFields(item.paramSchema()))).toList();
     }
 
@@ -31,7 +31,7 @@ public class InternalCatalogController {
     }
 
     public record Summary(String code, String name, String summary, List<String> whenToUse, List<String> whenNotToUse,
-            String service, String httpMethod, String httpPath, boolean write,
+            String service, String httpMethod, String httpPath, boolean write, boolean analysisSource,
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
             com.djzy.assistant.common.api.ConfirmationPolicy confirmation, String metadataVersion,
             List<String> optionFields) {}

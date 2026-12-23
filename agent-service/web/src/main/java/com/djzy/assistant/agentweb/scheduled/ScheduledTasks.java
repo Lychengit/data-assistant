@@ -304,9 +304,16 @@ public class ScheduledTasks {
     public boolean retryExpired(Run run) { return mapper.retryExpired(run) == 1; }
     public List<Map<String, Object>> chat(String login, String session) { return mapper.chat(login, session); }
     public String revision(String login, String session) { return mapper.revision(login, session); }
-    public boolean attach(Run run, String id, String name) { return mapper.attach(run, id, name) == 1; }
+    public void recordAnalysis(Run run, String session, String turn, String sources) {
+        if (mapper.recordAnalysis(run, session, turn, sources) != 1) throw new SecurityException();
+    }
+    public String analysisSources(Run run) { return mapper.analysisSources(run); }
+    public boolean executing(Run run, String session, String turn) { return mapper.executing(run, session, turn); }
+    public boolean attach(Run run, String session, String turn, String id, String name) {
+        return mapper.attach(run, session, turn, id, name) == 1;
+    }
     public boolean hasCurrentReport(Run run) { return mapper.hasCurrentReport(run); }
-    public String artifactName(String login, String id) { return mapper.artifactName(id, ownerId(login, null)); }
+
 
     public void settle(Run run, String state, String reason, String confirmId, String summary) {
         transaction.executeWithoutResult(status -> {

@@ -17,7 +17,10 @@ public interface ToolPlane {
     /** 节点 E 的调用端：每次调用都带用户凭证走网关，网关单点判定（§19.7）。 */
     ToolInvoker invokerFor(String bearerToken);
 
-    default void discardPending(String login, String session, String prompt) {}
+    /** 下载正式分析附件前，按当前用户重新校验来源授权与接口版本。 */
+    default void verifyAnalysisSources(String token, java.util.Map<String, String> versions) {
+        throw new SecurityException();
+    }
 
     /** 未接数据面的骨架形态：清单为空，运行时调不到任何工具（不是「放行」而是「无工具」）。 */
     static ToolPlane empty() {

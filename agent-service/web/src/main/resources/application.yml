@@ -30,8 +30,8 @@ agent-service:
   tck-passed-runtimes: ${AGENT_TCK_PASSED:noop}
   max-iters: ${AGENT_MAX_ITERS:10}
   ticket-ttl: ${AGENT_TICKET_TTL:60s}
-  turn-deadline: ${AGENT_TURN_DEADLINE:5m}
-  stream-timeout: ${AGENT_STREAM_TIMEOUT:10m}
+  turn-deadline: ${AGENT_TURN_DEADLINE:15m}
+  stream-timeout: ${AGENT_STREAM_TIMEOUT:16m}
   turns-per-minute: ${AGENT_TURNS_PER_MINUTE:30}
   inbound-gateway-secret: ${AGENT_INBOUND_GATEWAY_SECRET:}
   memory:
@@ -92,11 +92,12 @@ agent-service:
   # 工作区（agent 的文件空间：技能与配套脚本）落在哪儿：none（默认，本机磁盘，多副本各是各的）或
   # jdbc（放共用的库，表 agentscope_store，多副本看到同一份）。改这一项不用改代码，见 PlatformWorkspaceStore。
   workspace-store: ${AGENT_WORKSPACE_STORE:none}
-  # 仅用于合成数据。专用普通技能的角色授权和接口绑定决定可用范围。
+  # 仅用于合成数据。仅使用本账号已授权并由业务接口声明可分析的只读来源。
   analysis:
     enabled: ${AGENT_ANALYSIS_ENABLED:true}
-    skill: "${AGENT_ANALYSIS_SKILL:skill_c1c32ea3816749349971ff597707da0e}"
     image: "${AGENT_ANALYSIS_IMAGE:doctor-assistant/analysis-python:3.12}"
+    disk-quota: "${AGENT_ANALYSIS_DISK_QUOTA:64GB}"
+    disk-reserve: "${AGENT_ANALYSIS_DISK_RESERVE:4GB}"
   # 技能脚本执行独立启用。授权调用时才启动 Docker 容器。
   skill-script:
     enabled: ${AGENT_SKILL_SCRIPT_ENABLED:false}
@@ -144,7 +145,7 @@ agent-service:
   llm-kek: ${AGENT_LLM_KEK:}
 
 object-storage:
-  # 技能包的存放处：agent 侧只读（写者仍然是管理端）。本机开发用 local（与服务端同一个目录），
+  # Agent 读取技能包，并在独立前缀下读写正式附件。本机开发用 local（与服务端同一个目录），
   # 多副本 / 生产用 s3（MinIO 等 S3 兼容存储）。切换只动配置，不动代码，见 ObjectStorageConfig。
   provider: ${OBJECT_STORAGE_PROVIDER:local}
   root-dir: ${OBJECT_STORAGE_ROOT_DIR:./data/object-storage}

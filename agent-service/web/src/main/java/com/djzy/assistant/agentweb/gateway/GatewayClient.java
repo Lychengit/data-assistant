@@ -71,6 +71,43 @@ public final class GatewayClient {
 
     private Response send(String method, String path, Map<String, List<String>> query, String jsonBody,
             String bearerToken, Duration timeout, String traceId) {
+        var request = signed(method, path, query, jsonBody, bearerToken, timeout, traceId);
+        try {
+            HttpResponse<String> response =
+                    http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            return new Response(response.statusCode(), response.body(),
+                    EndpointOutcome.parse(response.headers().firstValue(EndpointOutcome.HEADER).orElse(null)));
+        } catch (IOException e) {
+            throw new GatewayUnavailableException(timeout.toMillis(), e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new GatewayUnavailableException(timeout.toMillis(), e);
+        }
+    }
+
+    public java.io.InputStream analysisPage(String jsonBody, String token, Duration timeout, String traceId,
+                                             java.io.OutputStream file) throws IOException, InterruptedException {
+        long end = System.currentTimeMillis() + timeout.toMillis();
+        var request = signed("POST", GatewayToolPlane.ENDPOINT_CALL_PATH, Map.of("analysis", List.of("true")),
+                jsonBody, token, timeout, traceId);
+        var response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+        try {
+            return switch (response.statusCode()) {
+                case 200 -> com.djzy.assistant.common.api.AnalysisTransfer.receive(response.body(), file,
+                        com.djzy.assistant.common.api.EndpointCallTiming.limit(timeout, end));
+                case 400 -> throw new IllegalArgumentException();
+                case 401, 403, 404, 409 -> throw new SecurityException();
+                case 408, 504 -> throw new java.net.http.HttpTimeoutException("分析取数超时");
+                default -> throw new IOException("分析取数未完成");
+            };
+        } catch (IOException | RuntimeException e) {
+            response.body().close();
+            throw e;
+        }
+    }
+
+    private HttpRequest signed(String method, String path, Map<String, List<String>> query, String jsonBody,
+                               String bearerToken, Duration timeout, String traceId) {
         String proof = null;
         if (bearerToken != null && bearerToken.startsWith("scheduled.")) {
             String[] parts = bearerToken.split("\\.", -1);
@@ -106,17 +143,7 @@ public final class GatewayClient {
             builder.header("Content-Type", "application/json; charset=utf-8")
                     .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
         }
-        try {
-            HttpResponse<String> response =
-                    http.send(builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            return new Response(response.statusCode(), response.body(),
-                    EndpointOutcome.parse(response.headers().firstValue(EndpointOutcome.HEADER).orElse(null)));
-        } catch (IOException e) {
-            throw new GatewayUnavailableException(timeout.toMillis(), e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new GatewayUnavailableException(timeout.toMillis(), e);
-        }
+        return builder.build();
     }
 
     private static String queryString(Map<String, List<String>> query) {

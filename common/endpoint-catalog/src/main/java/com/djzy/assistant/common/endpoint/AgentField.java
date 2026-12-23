@@ -16,4 +16,8 @@ public @interface AgentField {
     boolean options() default false;
     /** 响应字段允许被 fields 选中。标在对象上表示整个对象可作为一个字段返回。 */
     boolean selectable() default false;
+    /** 顶层响应字段为允许传给模型的本次业务说明，不含明细、路由或凭据。 */
+    boolean analysisContext() default false;
+    /** 可选的快照分页协议。请求标在游标字符串上，响应标在分页信息对象上。 */
+    boolean analysisPage() default false;
 }

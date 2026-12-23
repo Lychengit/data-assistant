@@ -237,7 +237,7 @@
   <!-- 仅重排未尝试业务写入的过期轮次，避免因续跑产生重复副作用。 -->
   <update id="retryExpired">
     UPDATE agent_scheduled_run SET state='queued',reason='执行节点失联，等待重新领取',ready_at=clock_timestamp(),
-      recovery_count=recovery_count+1,completion_observed=FALSE,
+      recovery_count=recovery_count+1,completion_observed=FALSE,artifact_id=NULL,artifact_name=NULL,analysis_sources=NULL,
       used_ms=LEAST(budget_ms,used_ms+GREATEST(0,EXTRACT(EPOCH FROM (expires_at-active_since))*1000)::bigint),
       proof_hash=NULL,expires_at=NULL,active_since=NULL,deadline_at=NULL
     WHERE <include refid="currentAttempt"/> AND <include refid="canRun"/>
@@ -247,6 +247,8 @@
   <!-- 按当前领取批次登记终态。涉及未确认写入时，保留结果待核实供用户结案。 -->
   <select id="settle" resultType="string" affectData="true" flushCache="true">
     UPDATE agent_scheduled_run SET
+      analysis_sources=CASE WHEN analysis_sources IS NOT NULL AND #{state} &lt;&gt; 'awaiting_confirmation'
+                            THEN '{}'::jsonb ELSE analysis_sources END,
       state=CASE WHEN write_started OR write_uncertain THEN 'outcome_unknown'
                  WHEN revoked_at IS NOT NULL AND #{state} NOT IN ('succeeded','outcome_unknown') THEN 'cancelled'
                  ELSE #{state} END,
@@ -263,11 +265,15 @@
       confirm_id=CASE WHEN revoked_at IS NOT NULL THEN COALESCE(#{confirmId},confirm_id) ELSE #{confirmId} END,
       confirm_summary=#{summary}
     WHERE <include refid="currentAttempt"/>
+      AND (#{state} &lt;&gt; 'succeeded' OR analysis_sources IS NULL
+           OR (expires_at &gt; clock_timestamp() AND <include refid="canContinue"/>
+               AND <include refid="boundSession"/> AND <include refid="existingPlan"/>))
     RETURNING state
   </select>
   <select id="chat" resultType="map">
     SELECT id::text AS id,state,reason,turn_id AS "turnId",name,scheduled_at AS "scheduledAt",skipped_from AS "skippedFrom",
       timezone,(EXTRACT(EPOCH FROM published_at)*1000)::bigint AS "publishedAtMs",
+      analysis_sources IS NOT NULL AS "dynamicAnalysis",
       confirm_id AS "confirmId",confirm_summary AS "confirmSummary",artifact_id::text AS "artifactId",artifact_name AS "artifactName"
     FROM agent_scheduled_run WHERE <include refid="chatOwner"/>
     ORDER BY scheduled_at,id
@@ -277,16 +283,30 @@
     FROM agent_scheduled_run WHERE <include refid="chatOwner"/>
       AND state NOT IN ('queued','starting','running')
   </select>
+  <sql id="existingPlan">
+    EXISTS (SELECT 1 FROM agent_scheduled_task t WHERE t.id=agent_scheduled_run.task_id AND t.owner_user_id=#{run.ownerId})
+  </sql>
+  <sql id="executingAttempt">
+    <include refid="currentAttempt"/> AND <include refid="existingPlan"/>
+    AND state='running' AND session_id=#{session} AND turn_id=#{turn}
+    AND expires_at &gt; clock_timestamp() AND <include refid="canContinue"/> AND <include refid="boundSession"/>
+  </sql>
+  <update id="recordAnalysis">
+    UPDATE agent_scheduled_run SET analysis_sources=COALESCE(analysis_sources,'{}'::jsonb) || CAST(#{sources} AS jsonb)
+    WHERE <include refid="executingAttempt"/>
+      AND NOT EXISTS (SELECT 1 FROM jsonb_each_text(analysis_sources) old
+                      WHERE CAST(#{sources} AS jsonb) -&gt;&gt; old.key &lt;&gt; old.value)
+  </update>
+  <select id="analysisSources" resultType="string">
+    SELECT analysis_sources::text FROM agent_scheduled_run WHERE <include refid="currentAttempt"/>
+  </select>
+  <select id="executing" resultType="boolean">
+    SELECT EXISTS (SELECT 1 FROM agent_scheduled_run WHERE <include refid="executingAttempt"/>)
+  </select>
   <update id="attach">
     UPDATE agent_scheduled_run SET artifact_id=CAST(#{artifactId} AS uuid),artifact_name=#{name}
-    WHERE <include refid="currentAttempt"/> AND expires_at &gt; clock_timestamp() AND artifact_id IS NULL
-      AND <include refid="canContinue"/>
-      AND <include refid="boundSession"/>
+    WHERE <include refid="executingAttempt"/> AND artifact_id IS NULL
   </update>
-  <select id="artifactName" resultType="string">
-    SELECT artifact_name FROM agent_scheduled_run WHERE artifact_id=CAST(#{id} AS uuid)
-      AND owner_user_id=#{ownerId} AND state='succeeded'
-  </select>
   <select id="hasCurrentReport" resultType="boolean">
     SELECT EXISTS (SELECT 1 FROM agent_scheduled_run WHERE <include refid="currentAttempt"/>
        AND artifact_id IS NOT NULL)

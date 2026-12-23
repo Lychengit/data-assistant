@@ -14,6 +14,11 @@ public interface DownstreamClient {
      */
     DownstreamResponse send(ApiEnvelope<Map<String, Object>> envelope, ApiDescriptor descriptor);
 
+    default DownstreamResponse stream(ApiEnvelope<Map<String, Object>> envelope, ApiDescriptor descriptor,
+                                      long deadline, java.io.OutputStream target) {
+        throw new DownstreamUnavailableException(false, "未启用流式转发", null, true);
+    }
+
     default DownstreamResponse send(ApiEnvelope<Map<String, Object>> envelope, ApiDescriptor descriptor, long deadlineEpochMs) {
         return send(envelope, descriptor);
     }

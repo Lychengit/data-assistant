@@ -381,7 +381,7 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
                     // 框架在**执行之前**拦下写调用、要求用户确认（§19.9）：这里把被拦下的调用记在会话上。
                     // 少了这一步，用户点确认时平台不知道该确认哪一次调用、凭据也登记不出来——
                     // 症状就是「点了确认还是 403」（2026-09-27 实测）。
-                    rememberPendingConfirmation(agentscope, event, analysis.scope);
+                    rememberPendingConfirmation(agentscope, event);
                     return translator.translate(event, session.sessionId(), turn.turnId(), turn.traceId())
                             .map(translated -> withConfirmPrompt(agentscope, translated))
                             .orElse(null);
@@ -600,8 +600,6 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
             ConfirmPrompt prompt = agentscope.pendingConfirmPrompt;
             payload.put("confirmPrompt", Map.of("id", prompt.confirmId(), "action", prompt.action(), "summary", prompt.summary()));
             payload.put("confirmEndpointCode", agentscope.pendingEndpointCode);
-            if (analysisFile(agentscope.pendingToolCalls.getFirst().getInput()) != null)
-                payload.put("analysisExport", true);
             payload.put("pendingToolCalls", agentscope.pendingToolCalls.stream().map(call -> {
                 Map<String, Object> item = new LinkedHashMap<>();
                 item.put("id", call.getId());
@@ -706,8 +704,7 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
      * <p>为什么要去重：同一批待确认调用可能因为重连 / 重放被重复推来，重复记下会让用户点一次确认
      * 却提交了两条对同一次调用的答案（框架侧直接判非法）。
      */
-    private void rememberPendingConfirmation(AgentscopeSession session, io.agentscope.core.event.AgentEvent event,
-            com.djzy.assistant.spi.tool.AnalysisScope scope) {
+    private void rememberPendingConfirmation(AgentscopeSession session, io.agentscope.core.event.AgentEvent event) {
         if (!(event instanceof RequireUserConfirmEvent confirm)) {
             return;
         }
@@ -724,15 +721,7 @@ public final class AgentscopeRuntimeAdapter implements AgentRuntimePort {
                 .toList();
         if (!fresh.isEmpty()) {
             registerPendingToolCalls(session, fresh);
-            String ref = analysisFile(fresh.getFirst().getInput());
-            if (ref != null) scope.pending(ref, session.pendingConfirmPrompt.confirmId());
         }
-    }
-
-    private static String analysisFile(Map<String, Object> input) {
-        return "doctor.export.upload".equals(input.get("endpointCode"))
-                && input.get("args") instanceof Map<?, ?> args && args.get("sandbox_path") instanceof String ref
-                && ref.startsWith(com.djzy.assistant.spi.tool.AnalysisScope.FILE_PREFIX) ? ref : null;
     }
 
     /**

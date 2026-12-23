@@ -67,11 +67,17 @@ public final class HttpDownstreamClient implements DownstreamClient {
 
     @Override
     public DownstreamResponse send(ApiEnvelope<Map<String, Object>> envelope, ApiDescriptor descriptor, long deadlineEpochMs) {
+        return stream(envelope, descriptor, deadlineEpochMs, null);
+    }
+
+    @Override
+    public DownstreamResponse stream(ApiEnvelope<Map<String, Object>> envelope, ApiDescriptor descriptor,
+                                     long deadlineEpochMs, java.io.OutputStream target) {
         String body;
         boolean write = descriptor.kind().isWrite();
         // Knowledge search calls a model and can take longer; retrying it may duplicate expensive work.
         boolean knowledgeSearch = !write && EndpointCallTiming.isKnowledgeSearch(descriptor.endpointCode());
-        int attempts = write || knowledgeSearch ? 1 : readRetries + 1;
+        int attempts = target != null || write || knowledgeSearch ? 1 : readRetries + 1;
         Duration timeout = knowledgeSearch ? EndpointCallTiming.KNOWLEDGE_DOWNSTREAM_TIMEOUT : write ? writeTimeout : readTimeout;
         URI uri;
         String method = descriptor.httpMethod();
@@ -101,6 +107,18 @@ public final class HttpDownstreamClient implements DownstreamClient {
                         .header("Content-Type", "application/json;charset=UTF-8")
                         .method(method, HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
                 signature.forEach(builder::header);
+                if (target != null) {
+                    long end = System.currentTimeMillis() + attemptTimeout.toMillis();
+                    var response = client.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
+                    try (var input = response.body()) {
+                        var result = new DownstreamResponse(response.statusCode(), "");
+                        if (result.isSuccess()) {
+                            com.djzy.assistant.common.api.AnalysisTransfer.forward(input, target,
+                                    EndpointCallTiming.limit(attemptTimeout, end));
+                        }
+                        return result;
+                    }
+                }
                 HttpResponse<String> response =
                         client.send(builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
                 if (response.statusCode() >= 500 && attempt < attempts - 1) {

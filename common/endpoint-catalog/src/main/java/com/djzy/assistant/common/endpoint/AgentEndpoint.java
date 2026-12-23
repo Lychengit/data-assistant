@@ -18,6 +18,8 @@ public @interface AgentEndpoint {
     String[] whenNotToUse() default {};
     /** 必须由接口开发者显式声明，不能将未声明的副作用默认为只读。 */
     ApiKind sideEffect();
+    /** 允许已获授权的用户将本接口的只读响应送入隔离分析，并生成本人附件。 */
+    boolean analysisSource() default false;
     /** 默认按副作用决定是否需要确认，只有接口开发者可在此覆盖。 */
     ConfirmationPolicy confirmation() default ConfirmationPolicy.DEFAULT;
 }

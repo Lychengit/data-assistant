@@ -14,8 +14,10 @@ import java.util.Map;
 public record InterfaceMetadata(String code, String name, String summary, List<String> whenToUse,
         List<String> whenNotToUse, String service, String httpMethod, String httpPath,
         boolean write, Map<String, Object> paramSchema, Map<String, Object> resultSchema, String metadataVersion,
-        @JsonDeserialize(using = ConfirmationValue.class) ConfirmationPolicy confirmation, List<String> optionFields) {
+        @JsonDeserialize(using = ConfirmationValue.class) ConfirmationPolicy confirmation, List<String> optionFields, boolean analysisSource) {
     public InterfaceMetadata {
+        if (analysisSource && (write || confirmation == null || confirmation.requiresConfirmation(false)))
+            throw new IllegalArgumentException("分析数据源必须为无需确认的只读接口");
         optionFields = optionFields == null ? List.of() : List.copyOf(optionFields);
     }
 
@@ -24,7 +26,7 @@ public record InterfaceMetadata(String code, String name, String summary, List<S
             boolean write, Map<String, Object> paramSchema, Map<String, Object> resultSchema, String metadataVersion) {
         this(code, name, summary, whenToUse, whenNotToUse, service, httpMethod, httpPath,
                 write, paramSchema, resultSchema, metadataVersion, ConfirmationPolicy.DEFAULT,
-                com.djzy.assistant.common.api.EndpointCatalogProtocol.optionFields(paramSchema));
+                com.djzy.assistant.common.api.EndpointCatalogProtocol.optionFields(paramSchema), false);
     }
 
     public InterfaceMetadata(String code, String name, String summary, List<String> whenToUse,

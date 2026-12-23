@@ -65,9 +65,14 @@ public interface ScheduledTaskMapper {
                @Param("confirmId") String confirmId, @Param("summary") String summary);
     List<Map<String, Object>> chat(@Param("login") String login, @Param("session") String session);
     String revision(@Param("login") String login, @Param("session") String session);
-    int attach(@Param("run") Run run, @Param("artifactId") String artifactId, @Param("name") String name);
+    int recordAnalysis(@Param("run") Run run, @Param("session") String session, @Param("turn") String turn,
+                       @Param("sources") String sources);
+    String analysisSources(@Param("run") Run run);
+    boolean executing(@Param("run") Run run, @Param("session") String session, @Param("turn") String turn);
+    int attach(@Param("run") Run run, @Param("session") String session, @Param("turn") String turn,
+               @Param("artifactId") String artifactId, @Param("name") String name);
     boolean hasCurrentReport(@Param("run") Run run);
-    String artifactName(@Param("id") String id, @Param("ownerId") long ownerId);
+
     Run unresolved(@Param("id") String id, @Param("ownerId") long ownerId);
     int resolve(@Param("run") Run run, @Param("note") String note);
 }

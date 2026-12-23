@@ -38,7 +38,7 @@ public class DoctorListApi {
     }
 
     @PostMapping(path = PATH, produces = MediaType.APPLICATION_JSON_VALUE)
-    @AgentEndpoint(code = "doctor.list", name = "医生名单", summary = "查询医生名单和科室。",
+    @AgentEndpoint(analysisSource = true, code = "doctor.list", name = "医生名单", summary = "查询医生名单和科室。",
             whenToUse = "需要查找医生或获取真实科室编码时", sideEffect = ApiKind.READ)
     public ListResult list(@Valid @RequestBody ApiEnvelope<Args> body) {
         Args args = body.args();

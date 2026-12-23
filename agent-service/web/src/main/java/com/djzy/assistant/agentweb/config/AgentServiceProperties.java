@@ -33,10 +33,10 @@ public class AgentServiceProperties {
     private Duration ticketTtl = Duration.ofSeconds(60);
 
     /** 单轮预算（§9.1 超时预算链的 agent 侧一段）。 */
-    private Duration turnDeadline = Duration.ofMinutes(5);
+    private Duration turnDeadline = Duration.ofMinutes(15);
 
     /** SSE 连接最长存活时间（§20.11 未实现部分之外的兜底，到点收尾并提示重连）。 */
-    private Duration streamTimeout = Duration.ofMinutes(10);
+    private Duration streamTimeout = Duration.ofMinutes(16);
 
     /** 单用户每分钟可发起的轮次数（§9.3 用户限流）。 */
     private int turnsPerMinute = 30;

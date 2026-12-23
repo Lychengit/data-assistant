@@ -126,7 +126,8 @@ public final class HttpInterfaceCatalogClient implements InterfaceCatalogClient 
 
     private InterfaceMetadata parse(ApiDescriptor route, com.fasterxml.jackson.databind.JsonNode node, boolean full)
             throws java.io.IOException {
-        if (node == null || !node.isObject() || !node.path("write").isBoolean())
+        if (node == null || !node.isObject() || !node.path("write").isBoolean()
+                || (node.has("analysisSource") && !node.path("analysisSource").isBoolean()))
             throw new IllegalStateException("接口元数据形态非法");
         var item = mapper.treeToValue(node, InterfaceMetadata.class);
         if (item.code() == null || !item.code().matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")

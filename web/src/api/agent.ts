@@ -28,8 +28,8 @@ export async function scheduledRevision(sessionId: string): Promise<string> {
   return result.revision;
 }
 
-export async function downloadScheduledReport(id: string, filename: string): Promise<void> {
-  const blob = await scheduledReport(id);
+export async function downloadReportFile(id: string, filename: string): Promise<void> {
+  const blob = await reportFile(id);
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
@@ -38,8 +38,8 @@ export async function downloadScheduledReport(id: string, filename: string): Pro
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function scheduledReport(id: string): Promise<Blob> {
-  return requestBlob(`/v1/agent/scheduled-reports/${encodeURIComponent(id)}`);
+export function reportFile(id: string): Promise<Blob> {
+  return requestBlob(`/v1/agent/reports/${encodeURIComponent(id)}`);
 }
 
 export async function renameSession(sessionId: string, title: string): Promise<SessionSummary> {

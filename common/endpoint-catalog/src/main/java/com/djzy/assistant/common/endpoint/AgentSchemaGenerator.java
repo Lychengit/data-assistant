@@ -131,6 +131,8 @@ public final class AgentSchemaGenerator {
                     if (!info.example().isBlank()) field.put("example", info.example());
                     if (!info.source().isBlank()) field.put("x-source", info.source());
                     if (info.options()) field.put("x-field-options", true);
+                    if (!input && info.analysisContext()) field.put("x-analysis-context", true);
+                    if (info.analysisPage()) field.put("x-analysis-page", true);
                     if (!input && info.selectable()) field.put("x-selectable", true);
                 }
                 if (!input) {

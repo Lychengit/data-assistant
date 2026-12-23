@@ -49,7 +49,7 @@ export interface Turn {
   scheduledLabel?: string;
   scheduledTimeZone?: string;
   scheduledPublishedAtMs?: number;
-  scheduledReport?: { id: string; filename: string };
+  reports: { id: string; filename: string }[];
 }
 
 export function newTurn(id: string, question: string): Turn {
@@ -59,6 +59,7 @@ export function newTurn(id: string, question: string): Turn {
     cards: [],
     reasoning: [],
     knowledgeSources: [],
+    reports: [],
     answer: "",
     final: null,
     error: null,
@@ -121,6 +122,10 @@ export function applyEvent(turn: Turn, event: StreamEvent): void {
       pushCard(turn, "技能步骤", String(data.stepId ?? "step"), text(data.content), event.seq, data);
       return;
     case "tool": {
+      if (data.toolName === "analyze_data" && typeof data.analysisArtifact === "string"
+          && data.analysisArtifact && !turn.reports.some(file => file.id === data.analysisArtifact)) {
+        turn.reports.push({ id: data.analysisArtifact, filename: "report.xlsx" });
+      }
       if (Array.isArray(data.knowledgeSources)) {
         for (const source of data.knowledgeSources) {
           if (typeof source?.name === "string" && typeof source?.url === "string"
@@ -156,7 +161,8 @@ export function applyEvent(turn: Turn, event: StreamEvent): void {
     }
     case "artifact":
       if (data.scheduled === true && typeof data.artifactId === "string") {
-        turn.scheduledReport = { id: data.artifactId, filename: String(data.name ?? "报告") };
+        if (!turn.reports.some(file => file.id === data.artifactId))
+          turn.reports.push({ id: data.artifactId, filename: String(data.name ?? "报告") });
         return;
       }
       pushCard(

@@ -134,8 +134,8 @@ public final class GatewayToolPlane implements ToolPlane {
                 entries.stream().anyMatch(Summary::write) ? SideEffect.WRITE : SideEffect.READ, ToolCategory.IFACE, policies);
         tools.add(details);
         tools.add(call);
-        if (analysis != null && !token.startsWith("scheduled.") && visibleSkills.contains(analysis.skill())) {
-            var access = access(entries, bindings);
+        if (analysis != null) {
+            var access = access(entries);
             if (!access.sources().isEmpty()) tools.add(analysis.spec(access));
         }
         return ToolCatalog.of(tools, unavailable);
@@ -147,31 +147,29 @@ public final class GatewayToolPlane implements ToolPlane {
         Map<String, ViewedScripts> viewedScripts = new java.util.concurrent.ConcurrentHashMap<>();
         var turn = analysis == null ? null : analysis.new Turn();
         return request -> Mono.fromCallable(() -> {
-            if (turn != null && AnalysisScope.TOOL.equals(request.toolName()) && !token.startsWith("scheduled."))
+            if (turn != null && AnalysisScope.TOOL.equals(request.toolName()))
                 return turn.invoke(client, token, request, viewedVersions, () -> currentAccess(token));
             return invoke(token, request, viewedVersions, viewedScripts);
         }).subscribeOn(Schedulers.boundedElastic());
     }
 
+    @Override
+    public void verifyAnalysisSources(String token, Map<String, String> versions) {
+        currentAccess(token).require(versions.keySet());
+        AnalysisService.verifySources(client, token, versions);
+    }
+
     private AnalysisService.Access currentAccess(String token) {
-        if (token.startsWith("scheduled.") || skillSummaries(token).stream().noneMatch(s -> s.code().equals(analysis.skill())))
-            throw new SecurityException();
         var directory = fetchDirectory(token);
         var unavailable = unavailableEndpoints(directory.get("unavailableEndpoints"));
         return access(summaries(directory.get("endpoints")).stream()
-                .filter(entry -> !unavailable.containsKey(entry.code())).toList(), skillsByEndpoint(directory.get("skillEndpoints")));
+                .filter(entry -> !unavailable.containsKey(entry.code())).toList());
     }
 
-    private AnalysisService.Access access(List<Summary> entries, Map<String, List<String>> bindings) {
-        var reads = entries.stream().filter(e -> !e.write() && e.requiredSkillCode() == null
-                && bindings.getOrDefault(e.code(), List.of()).contains(analysis.skill())).map(Summary::code).toList();
-        boolean upload = entries.stream().anyMatch(e -> e.code().equals(EXPORT_UPLOAD) && e.write()
-                && e.confirmation().requiresConfirmation(true) && e.requiredSkillCode() == null);
-        return analysis.access(reads, upload);
-    }
-
-    @Override public void discardPending(String login, String session, String prompt) {
-        if (analysis != null) analysis.discard(login, session, prompt);
+    private static AnalysisService.Access access(List<Summary> entries) {
+        return new AnalysisService.Access(entries.stream().filter(e -> e.analysisSource() && !e.write()
+                && !e.confirmation().requiresConfirmation(false) && e.requiredSkillCode() == null)
+                .map(Summary::code).toList());
     }
 
     private Map<String, Object> fetchDirectory(String token) {
@@ -212,14 +210,14 @@ public final class GatewayToolPlane implements ToolPlane {
             }
             result.add(new Summary(code, name, summary, write, confirmation, requiredSkill,
                     optionalStrings(item.get("whenToUse")), optionalStrings(item.get("whenNotToUse")),
-                    optionalStrings(item.get("optionFields"))));
+                    optionalStrings(item.get("optionFields")), Boolean.TRUE.equals(item.get("analysisSource"))));
         }
         return List.copyOf(result);
     }
 
     private record Summary(String code, String name, String summary, boolean write, ConfirmationPolicy confirmation,
                            String requiredSkillCode, List<String> whenToUse, List<String> whenNotToUse,
-                           List<String> optionFields) {}
+                           List<String> optionFields, boolean analysisSource) {}
 
     private record SkillSummary(String code, String name, String description, List<String> whenToUse, List<String> whenNotToUse, boolean hasAttachment) {}
 
@@ -334,16 +332,6 @@ public final class GatewayToolPlane implements ToolPlane {
                 // 导出服务在业务参数中登记文件归属，必须与本次调用的真实会话一致。
                 Map<String, Object> upload = new LinkedHashMap<>();
                 args.forEach((key, value) -> upload.put((String) key, value));
-                if (args.get("sandbox_path") instanceof String ref && ref.startsWith(AnalysisScope.FILE_PREFIX)) {
-                    try {
-                        if (analysis == null || !write || !args.keySet().equals(Set.of("sandbox_path", "file_name"))
-                                || !"report.xlsx".equals(args.get("file_name"))) throw new SecurityException();
-                        upload.remove("sandbox_path");
-                        upload.put("content_base64", analysis.take(client, token, request, ref, currentAccess(token)));
-                    } catch (RuntimeException invalid) {
-                        return ToolInvocationResult.denied("分析文件失效或未获授权，未上传。", "ANALYSIS_EXPORT_DENIED");
-                    }
-                }
                 upload.put("session_id", request.sessionId());
                 payload.put("args", upload);
             } else {

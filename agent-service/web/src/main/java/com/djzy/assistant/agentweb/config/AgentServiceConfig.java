@@ -77,6 +77,7 @@ import java.nio.file.Path;
 import java.util.List;
 import javax.sql.DataSource;
 import com.djzy.assistant.agentweb.analysis.AnalysisService;
+import com.djzy.assistant.agentweb.analysis.ReportFiles;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -571,10 +572,12 @@ public class AgentServiceConfig {
 
     @Bean
     @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "agent-service.analysis.enabled", havingValue = "true")
-    public AnalysisService analysisService(@org.springframework.beans.factory.annotation.Value("${agent-service.analysis.skill}") String skill,
-            @org.springframework.beans.factory.annotation.Value("${agent-service.analysis.image}") String image,
-            DataSource db, PlatformLiveTurnStore live, TurnStopSignalStore stops) {
-        return new AnalysisService(skill, image, db, live, stops);
+    public AnalysisService analysisService(@org.springframework.beans.factory.annotation.Value("${agent-service.analysis.image}") String image,
+            DataSource db, PlatformLiveTurnStore live, TurnStopSignalStore stops, ReportFiles files,
+            ObjectProvider<ScheduledTasks> scheduled,
+            @org.springframework.beans.factory.annotation.Value("${agent-service.analysis.disk-quota:64GB}") org.springframework.util.unit.DataSize quota,
+            @org.springframework.beans.factory.annotation.Value("${agent-service.analysis.disk-reserve:4GB}") org.springframework.util.unit.DataSize reserve) {
+        return new AnalysisService(image, db, live, stops, files, scheduled, quota.toBytes(), reserve.toBytes());
     }
 
     /** 工具面：配了网关地址就接数据面；否则为空清单（运行时调不到任何工具，而不是「都能调」）。 */

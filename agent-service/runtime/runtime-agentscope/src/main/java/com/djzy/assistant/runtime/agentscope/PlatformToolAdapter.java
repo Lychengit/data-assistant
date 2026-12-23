@@ -96,6 +96,12 @@ final class PlatformToolAdapter extends ToolBase {
         return Mono.just(PermissionDecision.passthrough(spec.name()));
     }
 
+    // AgentScope 对自行管理超时的工具跳过默认五分钟计时。其余工具沿用 SDK 配置。
+    @Override
+    public boolean isTimeoutManaged() {
+        return AnalysisScope.TOOL.equals(spec.name());
+    }
+
     @Override
     public Mono<ToolResultBlock> callAsync(ToolCallParam param) {
         RuntimeContext context = param.getRuntimeContext();
@@ -117,7 +123,7 @@ final class PlatformToolAdapter extends ToolBase {
         }
         Map<String, Object> input = param.getInput() == null ? new LinkedHashMap<>() : new LinkedHashMap<>(param.getInput());
         // 绑定框架上下文给出的身份和轮次，再调用平台工具适配器。
-        boolean dynamic = AnalysisScope.TOOL.equals(spec.name());
+        boolean dynamic = isTimeoutManaged();
         var analysis = (AnalysisMessages) attributes.get(AnalysisMessages.KEY);
         if (dynamic) {
             if (analysis == null) return Mono.just(errorBlock(toolUse, "本轮无法执行动态分析"));
@@ -152,8 +158,14 @@ final class PlatformToolAdapter extends ToolBase {
                 stringOf(attributes.get(CallAttributes.CONFIRM_ID)),
                 longOf(attributes.get(CallAttributes.DEADLINE_EPOCH_MS)),
                 invocationAttributes);
-        return Mono.defer(() -> Mono.from(invoker.invoke(invocation)))
-                .map(result -> dynamic ? analysis.hold(toBlock(toolUse, result), invocation.arguments(),
+        Mono<ToolInvocationResult> call = Mono.defer(() -> Mono.from(invoker.invoke(invocation)));
+        if (dynamic) {
+            call = call.timeout(AnalysisScope.TOOL_WAIT, Mono.defer(() -> {
+                analysis.scope.close();
+                return Mono.just(ToolInvocationResult.timeout("分析工具等待超时，未交付结果。"));
+            }));
+        }
+        return call.map(result -> dynamic ? analysis.hold(toBlock(toolUse, result), invocation.arguments(),
                         Boolean.TRUE.equals(result.meta().get("correctable"))) : toBlock(toolUse, result))
                 // 错误归一化：对外只给稳定措辞，不泄露内部堆栈与异常细节（TCK-12）。
                 .onErrorResume(e -> Mono.just(errorBlock(toolUse, "工具暂不可用，请稍后重试")));
@@ -173,7 +185,7 @@ final class PlatformToolAdapter extends ToolBase {
     private static Optional<String> fillContentFromSandbox(
             Map<String, Object> input, Map<String, Object> attributes) {
         Object path = input.get(SANDBOX_PATH_ARG);
-        if (path == null || path instanceof String ref && ref.startsWith(AnalysisScope.FILE_PREFIX)) return Optional.empty();
+        if (path == null) return Optional.empty();
         if (!(path instanceof String filePath) || filePath.isBlank()) return Optional.of("请提供沙箱 out 目录中的文件路径");
         // 给了路径就**以路径为准**，无视模型同时填的 content_base64：它抄长串抄错过一次
         // （2026-09-27 拼出 224 字节的坏文件），路径是短的、能对得上的那一份。
@@ -238,7 +250,7 @@ final class PlatformToolAdapter extends ToolBase {
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("content", text);
         metadata.put("resultSize", text.getBytes(StandardCharsets.UTF_8).length);
-        for (String key : List.of("endpointRequestId", "endpointCode", "endpointOutcome")) {
+        for (String key : List.of("endpointRequestId", "endpointCode", "endpointOutcome", "analysisArtifact")) {
             if (result.meta().get(key) instanceof String value) metadata.put(key, value);
         }
         if (result.isSuccess() && "knowledge.search".equals(result.meta().get("endpointCode"))) {

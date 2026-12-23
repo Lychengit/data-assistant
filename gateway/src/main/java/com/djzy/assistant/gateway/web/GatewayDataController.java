@@ -89,7 +89,9 @@ public class GatewayDataController {
             @RequestAttribute(name = ScheduledGatewayIdentity.EXECUTION, required = false)
             ScheduledGatewayIdentity.Execution scheduled,
             @RequestAttribute(name = ScheduledGatewayIdentity.INTERACTIVE_AGENT, required = false)
-            Boolean interactiveAgent) {
+            Boolean interactiveAgent,
+            @org.springframework.web.bind.annotation.RequestParam(name = "analysis", defaultValue = "false")
+            boolean analysis, jakarta.servlet.http.HttpServletResponse servlet) {
         if (request == null || isBlank(request.endpointCode()) || isBlank(request.requestId())
                 || !request.endpointCode().matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")) {
             audit.deny("ENDPOINT_CODE_INVALID");
@@ -132,7 +134,13 @@ public class GatewayDataController {
             audit.deny("SCHEDULED_SESSION_MISMATCH");
             return error(HttpStatus.FORBIDDEN, UnifiedErrors.FORBIDDEN);
         }
-        return performCall(request, userContext, audit, metadata, target, scheduled);
+        if (analysis && (!metadata.analysisSource() || metadata.write() || request.skillCode() != null
+                || isBlank(request.expectedMetadataVersion()) || request.deadlineEpochMs() == null
+                || (scheduled == null && !Boolean.TRUE.equals(interactiveAgent)))) {
+            audit.deny("ANALYSIS_SOURCE_REQUIRED");
+            return error(HttpStatus.FORBIDDEN, UnifiedErrors.FORBIDDEN);
+        }
+        return performCall(request, userContext, audit, metadata, target, scheduled, analysis ? servlet : null);
     }
 
     public record CodeCallRequest(String endpointCode, String skillCode, String requestId, Map<String, Object> args,
@@ -149,7 +157,7 @@ public class GatewayDataController {
 
     private ResponseEntity<String> performCall(CodeCallRequest request, UserContext userContext,
             PermissionAuditRecorder audit, InterfaceMetadata metadata, ApiDescriptor descriptor,
-            ScheduledGatewayIdentity.Execution scheduled) {
+            ScheduledGatewayIdentity.Execution scheduled, jakarta.servlet.http.HttpServletResponse stream) {
         String userId = userContext.userId();
         String endpointCode = metadata.code();
 
@@ -234,8 +242,18 @@ public class GatewayDataController {
         ApiEnvelope<Map<String, Object>> envelope = new ApiEnvelope<>(caller, request.args());
         boolean uncertain = true;
         try {
-            DownstreamResponse response = request.deadlineEpochMs() == null ? downstream.send(envelope, descriptor)
-                    : downstream.send(envelope, descriptor, request.deadlineEpochMs());
+            DownstreamResponse response;
+            if (stream != null) {
+                try {
+                    stream.setContentType(MediaType.APPLICATION_OCTET_STREAM_VALUE);
+                    response = downstream.stream(envelope, descriptor, request.deadlineEpochMs(), stream.getOutputStream());
+                } catch (java.io.IOException e) {
+                    throw new DownstreamUnavailableException(false, "分片输出失败", e);
+                }
+            } else {
+                response = request.deadlineEpochMs() == null ? downstream.send(envelope, descriptor)
+                        : downstream.send(envelope, descriptor, request.deadlineEpochMs());
+            }
             // 收到 5xx 也可能已发生业务写入，保留待核实状态。
             uncertain = response.status() == 408 || response.status() >= 500;
             if (HttpStatusCode.valueOf(response.status()).is5xxServerError()) {
@@ -243,6 +261,7 @@ public class GatewayDataController {
             } else {
                 breaker.recordSuccess();
             }
+            if (stream != null && response.isSuccess()) return null;
             int status = response.isSuccess() ? HttpStatus.OK.value() : response.status();
             return ResponseEntity.status(status)
                     .contentType(MediaType.APPLICATION_JSON)
@@ -253,6 +272,10 @@ public class GatewayDataController {
             breaker.recordFailure();
             audit.deny(e.isTimeout() ? "DOWNSTREAM_TIMEOUT" : "DOWNSTREAM_UNAVAILABLE");
             log.warn("接口服务不可用 endpointCode={} timeout={} message={}", endpointCode, e.isTimeout(), e.getMessage());
+            if (stream != null) {
+                if (stream.isCommitted()) return null; // 已发出的不完整帧会被调用方丢弃。
+                stream.resetBuffer();
+            }
             uncertain = !e.wasNotSent();
             return problem(
                     e.isTimeout() ? HttpStatus.GATEWAY_TIMEOUT : HttpStatus.BAD_GATEWAY,

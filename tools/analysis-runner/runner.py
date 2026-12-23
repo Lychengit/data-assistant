@@ -16,10 +16,11 @@ def prepare():
     signal.signal(signal.SIGALRM, lambda *_: os._exit(124))
     signal.alarm(630)
     packet = json.loads(sys.stdin.buffer.readline())
-    for name, data in packet["inputs"].items():
-        if not name.isascii() or not name.isidentifier():
+    for directory in packet["mounts"]:
+        if not os.path.ismount(directory) or not os.statvfs(directory).f_flag & os.ST_RDONLY:
             raise ValueError()
-        Path("input", name + ".json").write_text(data, encoding="utf-8")
+    if not Path("input/manifest.json").is_file():
+        raise ValueError()
     Path("analysis/main.py").write_text(packet["code"], encoding="utf-8")
     del packet
     print("READY", flush=True)
@@ -71,7 +72,7 @@ def workbook():
     note = target.create_sheet("数据范围说明")
     note.append(["仅基于本次接口返回的记录，未验证全量覆盖。"])
     for item in json.loads(Path("input/manifest.json").read_bytes())["datasets"]:
-        note.append([item["name"], item["endpointCode"], item["fetchedAt"], item["recordCount"],
+        note.append([item["name"], item["endpointCode"], item["fetchedAt"], item.get("recordCount", "未知"),
                      "已截断" if item.get("truncated") else "仅本批"])
     remaining = 300000
     if not 1 <= len(source.worksheets) <= 16:
@@ -103,10 +104,21 @@ def collect(excel):
     expected = {"result.json", "report.xlsx"} if excel else {"result.json"}
     if set(os.listdir("output")) != expected:
         raise ValueError()
-    result = {"summary": read_regular("result.json", 8192).decode("utf-8")}
-    if excel:
-        result["xlsx"] = workbook()
-    print(json.dumps(result, ensure_ascii=False))
+    # 用户进程不能在核验时继续写入。结果和 Excel 均不接受链接或设备文件。
+    for process in Path("/proc").glob("[0-9]*"):
+        if process.stat().st_uid == 1001:
+            raise ValueError()
+    fd = os.open("output/result.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= 256 * 1024**2:
+            raise ValueError()
+        header = json.dumps({"xlsx": workbook() if excel else None}).encode()
+        out = sys.stdout.buffer
+        out.write(len(header).to_bytes(4, "big"))
+        out.write(header)
+        while block := source.read(65536):
+            out.write(block)
 
 
 if __name__ == "__main__":

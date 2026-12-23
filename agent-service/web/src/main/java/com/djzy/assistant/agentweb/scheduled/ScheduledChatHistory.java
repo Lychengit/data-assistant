@@ -48,6 +48,9 @@ public final class ScheduledChatHistory {
             }
             if (index < 0 && !pending && !CLOSED.contains(state)) continue;
             List<StreamEventView> events = new ArrayList<>(index < 0 ? List.of() : turns.get(index).events());
+            // 失权、取消或未完成的分析不能从已落盘的模型回复中提前交付。
+            if (Boolean.TRUE.equals(run.get("dynamicAnalysis")) && !"succeeded".equals(state))
+                events.removeIf(e -> !"user".equals(e.name()));
             events.removeIf(e -> "done".equals(e.name()));
             Map<String, Object> label = new java.util.LinkedHashMap<>(Map.of("name", run.get("name"),
                     "scheduledAt", run.get("scheduledAt"), "timezone", run.get("timezone")));

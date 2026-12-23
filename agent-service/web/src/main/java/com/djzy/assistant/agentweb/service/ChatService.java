@@ -1,5 +1,6 @@
 package com.djzy.assistant.agentweb.service;
 
+import com.djzy.assistant.agentweb.analysis.AnalysisService;
 import com.djzy.assistant.agentweb.auth.EntryTicket;
 import com.djzy.assistant.agentweb.auth.EntryTicketService;
 import com.djzy.assistant.agentweb.config.AgentServiceProperties;
@@ -197,11 +198,6 @@ public final class ChatService {
         return scheduledTasks == null ? "none" : scheduledTasks.revision(userId, sessionId);
     }
 
-    public ScheduledReports.Download scheduledReport(String userId, String id) {
-        if (scheduledReports == null) throw ApiException.notFound();
-        return scheduledReports.download(userId, id);
-    }
-
     // 到期轮次复用聊天执行链，计划归属、轮次标记和后台凭据均从领取记录取得。
     public void startScheduledTurn(Claim claim) {
         Run run = claim.run();
@@ -302,6 +298,11 @@ public final class ChatService {
     private void reconcileScheduledTurn(Run run) {
         if (run.writeStarted() || run.writeUncertain()) {
             scheduledTasks.settle(run, "outcome_unknown", "业务写入结果待核实", null, null);
+            return;
+        }
+        if (run.completionObserved() && scheduledTasks.analysisSources(run) != null) {
+            // 恢复者没有原节点的有效网关凭据，不得凭已落盘的回复发布过期分析。
+            scheduledTasks.settle(run, "failed", "执行资格已过期，分析未发布", null, null);
             return;
         }
         if (run.completionObserved() && hasScheduledAnswer(run.login(), run.session(), run.id())) {
@@ -499,20 +500,12 @@ public final class ChatService {
             throw ApiException.conflict(UnifiedErrors.CONFIRM_NOT_UNIQUE);
         }
         Snapshot confirmationSnapshot = runtimes.active().snapshot(runtimeSession);
-        boolean analysisExport = Boolean.TRUE.equals(confirmationSnapshot.payload().get("analysisExport"));
-        if (analysisExport && !restored) {
-            // 同节点也用当前凭据、工具面和截止时间恢复，不能让等待确认消耗新一轮的执行预算。
-            runtimeSession = runtimes.active().resume(sessionId, confirmationSnapshot,
-                    runRequest(session, userId, bearerToken, turnId, toolsFor(bearerToken, null), null, "", true));
-            restored = true;
-        }
         if (confirmationSnapshot.payload().containsKey("confirmPrompt")
                 && !turnStore.claimConfirmation(userId, sessionId, confirmId)) {
             throw ApiException.conflict(UnifiedErrors.CONFIRM_NOT_UNIQUE);
         }
         try {
             runtimes.active().confirm(runtimeSession, new ConfirmDecision(confirmId, approved, "", System.currentTimeMillis()));
-            if (analysisExport && !approved) toolPlane.discardPending(userId, sessionId, confirmId);
         } catch (com.djzy.assistant.spi.InvalidConfirmationException e) {
             throw ApiException.conflict(UnifiedErrors.CONFIRM_NOT_UNIQUE);
         }
@@ -828,7 +821,17 @@ public final class ChatService {
         } else if (!scheduled.toolFailures.isEmpty()) {
             failScheduled(scheduled, turnId, "本轮部分操作失败，请查看聊天回复");
         } else if (scheduled.normalEnd && hasScheduledAnswer(session.userId(), session.sessionId(), scheduled.claim.run().id())) {
-            settleScheduled(scheduled, turnId, "succeeded", null, null, null);
+            try {
+                var run = scheduled.claim.run();
+                String sources = scheduledTasks.analysisSources(run);
+                if (sources != null) {
+                    if (!scheduledTasks.executing(run, session.sessionId(), turnId)) throw new SecurityException();
+                    toolPlane.verifyAnalysisSources(scheduled.claim.credential(), AnalysisService.sources(sources));
+                }
+                settleScheduled(scheduled, turnId, "succeeded", null, null, null);
+            } catch (RuntimeException denied) {
+                failScheduled(scheduled, turnId, "无法核实本期分析权限，未发布结果");
+            }
         } else {
             failScheduled(scheduled, turnId, "未找到可交付的完整回复");
         }
