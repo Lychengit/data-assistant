@@ -18,6 +18,7 @@ import org.slf4j.LoggerFactory;
 /** 每次尝试一个容器。只读挂载本次输入，通过管道收取结果，不拼接 shell，不使用技能快照。 */
 final class AnalysisSandbox {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final String WORKSPACE_LABEL = "com.djzy.analysis.workspace";
     private static final String TMP = ":nosuid,nodev,noexec,size=";
     private final String image;
 
@@ -29,14 +30,16 @@ final class AnalysisSandbox {
 
     record Output(String xlsx, String error) {}
 
-    Output run(String execution, AnalysisWorkspace workspace, String previous, boolean includeInputs,
+    Output run(String execution, AnalysisWorkspace workspace, List<String> previous, String manifest, List<String> inputs,
                String resultId, String code, boolean excel, long deadline, Runnable checkOwner) throws Exception {
         String name = "analysis-" + execution;
         var mounts = new ArrayList<>(List.of("input"));
-        if (previous != null) mounts.add("previous/" + previous);
+        mounts.addAll(inputs);
+        for (String result : previous) mounts.add("previous/" + result);
         byte[] packet = JSON.writeValueAsBytes(Map.of("mounts", mounts, "code", code));
         remaining(deadline);
         var args = new ArrayList<>(List.of("docker", "run", "--pull=never", "--name", name, "--rm", "-i",
+                "--label", WORKSPACE_LABEL + "=" + workspace.id(),
                 "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
                 "--user=1000:1000", "--cpus=1", "--memory=1g", "--memory-swap=1g", "--pids-limit=64",
                 "--ulimit", "nofile=256:256", "--ulimit", "core=0:0", "--log-driver=none",
@@ -45,9 +48,11 @@ final class AnalysisSandbox {
                 "--tmpfs", "/workspace/work" + TMP + "192m,uid=1001,mode=0700",
                 "--tmpfs", "/workspace/output" + TMP + "272m,uid=1001,mode=0755",
                 "--tmpfs", "/tmp" + TMP + "96m,mode=1777"));
-        mount(args, workspace, includeInputs ? "input" : "context", "input");
-        if (previous != null) mount(args, workspace, previous, "previous/" + previous);
+        mount(args, workspace, manifest, "input");
+        for (String input : inputs) mount(args, workspace, input, input);
+        for (String result : previous) mount(args, workspace, result, "previous/" + result);
         args.add(image);
+        workspace.launchingContainer();
         Process container = start(args);
         try {
             within(deadline, checkOwner, () -> {
@@ -69,6 +74,7 @@ final class AnalysisSandbox {
             return collect(name, workspace, resultId, excel, deadline, checkOwner);
         } finally {
             stop(container, name);
+            workspace.containerStopped();
         }
     }
 
@@ -186,7 +192,37 @@ final class AnalysisSandbox {
         throw new IOException();
     }
 
-    private static boolean removed(List<String> args, boolean checkEmpty) throws Exception {
+    static boolean removeOrphan(String id) throws IOException {
+        String before = listedOrphans(id);
+        if (before.isEmpty()) return true;
+        for (String container : before.lines().toList()) {
+            if (!container.matches("[0-9a-f]{64}")) throw new IOException("分析容器标识无效");
+            try {
+                removed(List.of("docker", "rm", "-f", container), false);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("分析容器回收中断", e);
+            }
+        }
+        // Docker 不可达、命令失败或移除未完成时保留文件，等待下一次巡检。
+        return listedOrphans(id).isEmpty();
+    }
+
+    private static String listedOrphans(String id) throws IOException {
+        var list = start(List.of("docker", "ps", "-aq", "--no-trunc", "--filter", "label=" + WORKSPACE_LABEL + "=" + id));
+        try {
+            if (!list.waitFor(2, TimeUnit.SECONDS) || list.exitValue() != 0)
+                throw new IOException("无法确认分析容器状态");
+            return new String(list.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("分析容器查询中断", e);
+        } finally {
+            if (list.isAlive()) list.destroyForcibly();
+        }
+    }
+
+    private static boolean removed(List<String> args, boolean checkEmpty) throws IOException, InterruptedException {
         Process process = start(args);
         try {
             return process.waitFor(2, TimeUnit.SECONDS) && process.exitValue() == 0

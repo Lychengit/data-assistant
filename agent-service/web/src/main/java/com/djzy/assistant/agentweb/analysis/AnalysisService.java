@@ -9,6 +9,7 @@ import com.djzy.assistant.agentweb.session.TurnStopSignalStore;
 import com.djzy.assistant.agentweb.scheduled.ScheduledReports;
 import com.djzy.assistant.agentweb.scheduled.ScheduledTaskMapper.Run;
 import com.djzy.assistant.agentweb.scheduled.ScheduledTasks;
+import com.djzy.assistant.common.api.AnalysisTransfer;
 import com.djzy.assistant.spi.AgentTurn;
 import com.djzy.assistant.spi.AgentErrorCode;
 import com.djzy.assistant.spi.tool.AnalysisScope;
@@ -18,18 +19,25 @@ import com.djzy.assistant.spi.tool.ToolInvocationStatus;
 import com.djzy.assistant.spi.tool.ToolSpec;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import java.util.HashMap;
+import java.io.IOException;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.scheduling.annotation.Scheduled;
 
 /** 同步分析，不跨轮恢复。数据源由当前用户授权与业务接口能力共同决定。 */
 public final class AnalysisService {
@@ -42,6 +50,7 @@ public final class AnalysisService {
     private final ReportFiles files;
     private final ObjectProvider<ScheduledTasks> scheduled;
     private final Set<Long> running = ConcurrentHashMap.newKeySet();
+    private final AtomicBoolean recovering = new AtomicBoolean();
 
     public AnalysisService(String image, DataSource db, PlatformLiveTurnStore live, TurnStopSignalStore stops,
                            ReportFiles files, ObjectProvider<ScheduledTasks> scheduled, long quota, long reserve) {
@@ -54,6 +63,21 @@ public final class AnalysisService {
         sessions = new SessionOwnership(db);
         this.live = live;
         this.stops = stops;
+    }
+
+    @Scheduled(initialDelay = 30_000, fixedDelay = 60_000)
+    public void recoverOrphanWorkspaces() {
+        if (!recovering.compareAndSet(false, true)) return;
+        // Docker 检查和磁盘回收不占用 Spring 的共享定时线程。
+        Thread.startVirtualThread(() -> {
+            try {
+                AnalysisWorkspace.recoverOrphans();
+            } catch (IOException e) {
+                LoggerFactory.getLogger(AnalysisService.class).warn("分析临时目录巡检未完成", e);
+            } finally {
+                recovering.set(false);
+            }
+        });
     }
 
     public record Access(List<String> sources) {
@@ -88,13 +112,17 @@ public final class AnalysisService {
                 复杂临时分析。先读取每个接口的 interface_details，首次传 datasets、language=python、code、outputs=["summary"]。
                 一次规划多期取数，按需选择字段。Python 3.12 可用 pandas、numpy、openpyxl。工作目录下 input/manifest.json
                 的 datasets 按 name 提供 resultSchema 字段说明、context 本次口径、contextChanges 分片口径变化、覆盖和取数时点。
-                首次有 args、path（首片）和 parts。遍历 range(1,parts+1)，逐片读 partPattern % i 的原始 JSON，
+                已挂载的数据集有 args、path（首片）和 parts。遍历 range(1,parts+1)，逐片读 partPattern % i 的原始 JSON，
                 不假定有 rows，不一次加载全部页。金额可用 json.load(f, parse_float=Decimal)。临时文件写 work/。
                 把所需统计、分组等 JSON 写到 output/result.json。禁止打印、回传原始明细、访问网络或嵌入凭据。
-                返回 sources 与结果一起解释。说明过长用 resultId="sources" 分段读。不要合并同名不同口径的字段。
+                返回 sources 与结果一起解释。说明过长把 sourcesRef 的值作为 resultId 分段读。不要合并同名不同口径的字段。
                 仅当前任务可用 analysisId + resultId + offset（从0开始，按 nextOffset，limit 为UTF-8字节）读取片段；
-                或 analysisId + resultId + code 继续计算，只读 previous/<resultId>/result.json 和 input/manifest.json，
-                需要原始输入再传 includeInputs=true，可选 outputs。仅 correctable=true 时只传 analysisId 和完整 code 修正。
+                或 analysisId + code 继续计算，默认只读挂载本任务所有已成功的分段结果，各自在 previous/<结果编号>/result.json。
+                需要缩小到一份结果时才传 resultId。通过 input/manifest.json 查找本段可读的原始数据集。
+                默认复用本任务已取到的原始输入，按清单中的 name 选择。明确只需指定结果时可传 includeInputs=false。
+                下一段需要补查时，先看新增接口的 interface_details，再传 datasets（为新数据集使用本任务中未使用的 name）。
+                平台先授权、取齐并挂载新数据再执行脚本。includeInputs=false 仍能读取本次 datasets 指定的新数据。
+                可选 outputs。收到 correctable=true 后，只传 analysisId 和完整 code 即修正失败段，沿用该段的输入和结果范围。
                 新建分析会清理上一个任务。不要把片段当完整结果。
                 本人或当前计划明确要求 Excel 时 outputs 加 "xlsx"，生成 output/report.xlsx，仅保留普通值，禁用公式。
                 平台核验后自动登记聊天附件，无需确认或二次上传。定时任务每期仅一个附件，勿再调用 save_scheduled_report。
@@ -130,7 +158,7 @@ public final class AnalysisService {
         return run;
     }
 
-    private record Step(String previous, boolean includeInputs, boolean excel) {}
+    private record Step(List<String> previous, String manifest, List<String> inputs, boolean excel) {}
 
     private static final class Task {
         final String id = UUID.randomUUID().toString();
@@ -139,19 +167,22 @@ public final class AnalysisService {
         final String turn;
         final String period;
         final long deadline;
-        final AnalysisData.Batch batch;
         final AnalysisWorkspace workspace;
-        final Map<String, AnalysisResult> results = new HashMap<>();
+        final List<AnalysisData.Batch> batches = new ArrayList<>();
+        final List<ObjectNode> sources = new ArrayList<>();
+        final Map<String, String> versions = new LinkedHashMap<>();
+        final Map<String, String> contexts = new HashMap<>();
+        final Set<String> names = new HashSet<>();
+        final Map<String, AnalysisResult> results = new LinkedHashMap<>();
         Step correction;
         int corrections;
 
-        Task(long owner, ToolInvocationRequest req, long deadline, AnalysisData.Batch batch, AnalysisWorkspace workspace) {
+        Task(long owner, ToolInvocationRequest req, long deadline, AnalysisWorkspace workspace) {
             this.owner = owner;
             session = req.sessionId();
             turn = req.turnId();
             period = period(req);
             this.deadline = deadline;
-            this.batch = batch;
             this.workspace = workspace;
         }
 
@@ -165,12 +196,26 @@ public final class AnalysisService {
                     || !turn.equals(req.turnId()) || !period.equals(period(req))) throw new SecurityException();
         }
 
-        ObjectNode response() throws Exception {
+        String sourcesRef() {
+            return batches.size() <= 1 ? "sources" : "sources-" + batches.size();
+        }
+
+        void register(AnalysisData.Batch batch, String context) {
+            batches.add(batch);
+            versions.putAll(batch.versions());
+            for (var input : batch.datasets()) {
+                names.add(input.path("name").asText());
+                sources.add(AnalysisData.source(input));
+            }
+            contexts.put(sourcesRef(), context);
+        }
+
+        ObjectNode response() throws IOException {
             var result = JSON.createObjectNode().put("analysisId", id);
-            var manifest = workspace.file("context", "manifest.json");
-            if (Files.size(manifest) <= AnalysisResult.INLINE) result.set("sources", JSON.valueToTree(batch.sources()));
-            else result.put("sourcesRef", "sources").put("sourcesBytes", Files.size(manifest));
-            return result.put("coverage", batch.sources().stream().anyMatch(s -> s.path("truncated").asBoolean())
+            long size = Files.size(workspace.file(contexts.get(sourcesRef()), "manifest.json"));
+            if (size <= AnalysisResult.INLINE) result.set("sources", JSON.valueToTree(sources));
+            else result.put("sourcesRef", sourcesRef()).put("sourcesBytes", size);
+            return result.put("coverage", sources.stream().anyMatch(s -> s.path("truncated").asBoolean())
                     ? "已截断，仅限本批" : "仅限本批，未验证全量");
         }
     }
@@ -206,6 +251,9 @@ public final class AnalysisService {
             } catch (AnalysisWorkspace.Full e) {
                 clear();
                 return failure("分析磁盘空间或任务配额不足，未交付部分结果。", "ANALYSIS_DISK");
+            } catch (AnalysisTransfer.Retryable e) {
+                clear();
+                return failure("未能完整取得数据分片，未交付分析结果。", "ANALYSIS_TRANSFER");
             } catch (AnalysisData.Incomplete e) {
                 clear();
                 return failure("数据分片不完整或快照不一致，未交付部分结果。", "ANALYSIS_INCOMPLETE");
@@ -242,8 +290,8 @@ public final class AnalysisService {
                 if (!scope.active() || owner(req) != uid) throw new SecurityException();
             };
             if (resume) {
-                grants.get().require(current.batch.versions().keySet());
-                data.verify(current.batch.versions());
+                grants.get().require(current.versions.keySet());
+                data.verify(current.versions);
                 if (args.containsKey("offset")) {
                     var result = read(args);
                     active.run();
@@ -258,34 +306,46 @@ public final class AnalysisService {
                 if (!args.keySet().equals(Set.of("code", "datasets", "language", "outputs"))
                         || !"python".equals(args.get("language")) || !(args.get("datasets") instanceof List<?> datasets)
                         || datasets.isEmpty()) throw new IllegalArgumentException();
-                step = new Step(null, true, excel(args.get("outputs")));
-                var access = grants.get();
-                for (var item : datasets) {
-                    if (!(item instanceof Map<?, ?> ds) || !(ds.get("endpointCode") instanceof String codeName))
-                        throw new IllegalArgumentException();
-                    access.require(Set.of(codeName));
-                }
+                boolean wantExcel = excel(args.get("outputs"));
                 clear();
-                var workspace = new AnalysisWorkspace(quota, reserve);
+                var task = new Task(uid, req, deadline, new AnalysisWorkspace(quota, reserve));
                 try {
-                    var batch = data.prepare(datasets, viewed, workspace, active);
-                    current = new Task(uid, req, deadline, batch, workspace);
+                    step = prepareStep(task, List.of(), true, wantExcel, datasets, data, viewed, grants, scope, end, active);
+                    current = task;
                 } finally {
-                    if (current == null) workspace.close();
+                    if (current == null) task.workspace.close();
                 }
-                grants.get().require(current.batch.versions().keySet());
-                data.verify(current.batch.versions());
-            } else if (args.get("resultId") instanceof String previous) {
-                if (!current.results.containsKey(previous)) throw new SecurityException();
-                if (!Set.of("analysisId", "resultId", "code", "includeInputs", "outputs").containsAll(args.keySet())
-                        || !(args.getOrDefault("includeInputs", false) instanceof Boolean include))
-                    throw new IllegalArgumentException();
-                step = new Step(previous, include, excel(args.getOrDefault("outputs", List.of("summary"))));
-            } else {
-                if (!args.keySet().equals(Set.of("analysisId", "code")) || current.correction == null)
-                    throw new IllegalArgumentException();
+            } else if (current.correction != null && args.keySet().equals(Set.of("analysisId", "code"))) {
                 step = current.correction;
                 current.corrections++;
+            } else {
+                if (current.results.isEmpty()) throw new IllegalArgumentException();
+                List<String> previous;
+                if (args.containsKey("resultId")) {
+                    if (!(args.get("resultId") instanceof String id)) throw new IllegalArgumentException();
+                    if (!current.results.containsKey(id)) throw new SecurityException();
+                    previous = List.of(id);
+                } else {
+                    previous = List.copyOf(current.results.keySet());
+                }
+                if (!Set.of("analysisId", "resultId", "code", "includeInputs", "outputs", "datasets").containsAll(args.keySet())
+                        || !(args.getOrDefault("includeInputs", true) instanceof Boolean include))
+                    throw new IllegalArgumentException();
+                List<?> datasets = List.of();
+                if (args.containsKey("datasets")) {
+                    if (!(args.get("datasets") instanceof List<?> requested) || requested.isEmpty())
+                        throw new IllegalArgumentException();
+                    datasets = requested;
+                }
+                boolean wantExcel = excel(args.getOrDefault("outputs", List.of("summary")));
+                try {
+                    step = prepareStep(current, previous, include, wantExcel, datasets, data, viewed, grants, scope, end, active);
+                } catch (IOException e) {
+                    if (datasets.isEmpty()) throw e;
+                    check(scope, end);
+                    active.run();
+                    return failure("补查未完成。此前取得的数据仍可用于本次分析。", "ANALYSIS_SUPPLEMENT");
+                }
             }
             Task task = current;
             task.correction = null;
@@ -294,12 +354,12 @@ public final class AnalysisService {
             String execution = UUID.randomUUID().toString();
             String id = "R" + (task.results.size() + 1);
             var dir = task.workspace.directory(id);
-            var output = sandbox.run(execution, task.workspace, step.previous, step.includeInputs, id, code,
+            var output = sandbox.run(execution, task.workspace, step.previous, step.manifest, step.inputs, id, code,
                     step.excel, end, active);
             check(scope, end);
             var summary = output.error() == null ? AnalysisResult.inspect(dir.resolve("result.json"), end, active) : null;
-            grants.get().require(task.batch.versions().keySet());
-            data.verify(task.batch.versions());
+            grants.get().require(task.versions.keySet());
+            data.verify(task.versions);
             active.run();
             check(scope, end);
             var result = task.response().put("executionId", execution);
@@ -318,14 +378,14 @@ public final class AnalysisService {
             task.results.put(id, summary);
             Run scheduledRun = run(req);
             if (scheduledRun != null) scheduled.getObject().recordAnalysis(scheduledRun, req.sessionId(), req.turnId(),
-                    JSON.writeValueAsString(task.batch.versions()));
+                    JSON.writeValueAsString(task.versions));
             active.run();
             check(scope, end);
             if (step.excel) {
                 String artifact = files.save(req, uid, scheduledRun, "report.xlsx", Base64.getDecoder().decode(output.xlsx()),
-                        task.batch.versions(), () -> {
+                        task.versions, () -> {
                             check(scope, end);
-                            data.verify(task.batch.versions());
+                            data.verify(task.versions);
                             if (owner(req) != uid) throw new SecurityException();
                             check(scope, end);
                         });
@@ -336,12 +396,81 @@ public final class AnalysisService {
             return ToolInvocationResult.ok(result.toString(), Map.of());
         }
 
+        private Step prepareStep(Task task, List<String> previous, boolean include, boolean wantExcel, List<?> datasets,
+                                 AnalysisData data, Map<String, String> viewed, Supplier<Access> grants,
+                                 AnalysisScope scope, long end, Runnable active) throws Exception {
+            if (!include && datasets.isEmpty())
+                return new Step(previous, task.contexts.get(task.sourcesRef()), List.of(), wantExcel);
+
+            var staged = new ArrayList<String>();
+            boolean ready = false;
+            try {
+                AnalysisData.Batch added = null;
+                String context = null;
+                if (!datasets.isEmpty()) {
+                    var access = grants.get();
+                    for (var item : datasets) {
+                        if (!(item instanceof Map<?, ?> ds) || !(ds.get("endpointCode") instanceof String endpoint))
+                            throw new IllegalArgumentException();
+                        access.require(Set.of(endpoint));
+                    }
+                    String directory = stage(task.workspace, staged, "data-");
+                    added = data.prepare(datasets, viewed, task.names, task.workspace, directory, active);
+                    var versions = new LinkedHashMap<>(task.versions);
+                    for (var entry : added.versions().entrySet()) {
+                        String old = versions.putIfAbsent(entry.getKey(), entry.getValue());
+                        if (old != null && !old.equals(entry.getValue())) throw new SecurityException();
+                    }
+                    grants.get().require(versions.keySet());
+                    data.verify(versions);
+                    var sources = new ArrayList<>(task.sources);
+                    added.datasets().stream().map(AnalysisData::source).forEach(sources::add);
+                    context = stage(task.workspace, staged, "context-");
+                    AnalysisData.writeManifest(task.workspace, context, sources);
+                }
+
+                var mountDirs = new ArrayList<String>();
+                var entries = new ArrayList<ObjectNode>();
+                for (var batch : task.batches) {
+                    if (include) {
+                        mountDirs.add(batch.directory());
+                        entries.addAll(batch.datasets());
+                    } else {
+                        batch.datasets().stream().map(AnalysisData::source).forEach(entries::add);
+                    }
+                }
+                if (added != null) {
+                    mountDirs.add(added.directory());
+                    entries.addAll(added.datasets());
+                }
+                String manifest = stage(task.workspace, staged, "manifest-");
+                AnalysisData.writeManifest(task.workspace, manifest, entries);
+                check(scope, end - 3000);
+                active.run();
+                if (added != null) task.register(added, context);
+                ready = true;
+                return new Step(previous, manifest, List.copyOf(mountDirs), wantExcel);
+            } finally {
+                if (!ready) staged.forEach(task.workspace::discardInputs);
+            }
+        }
+
+        private String stage(AnalysisWorkspace workspace, List<String> staged, String prefix) throws IOException {
+            String directory = prefix + UUID.randomUUID();
+            staged.add(directory);
+            workspace.directory(directory);
+            return directory;
+        }
+
         private ObjectNode read(Map<String, Object> args) throws Exception {
             if (!Set.of("analysisId", "resultId", "offset", "limit").containsAll(args.keySet())
                     || !(args.get("resultId") instanceof String id)) throw new IllegalArgumentException();
-            boolean context = "sources".equals(id);
-            var path = current.workspace.file("context", "manifest.json");
-            var data = context ? new AnalysisResult(path, Files.size(path), "object", 1) : current.results.get(id);
+            var data = current.results.get(id);
+            String context = current.contexts.get(id);
+            if (context != null) {
+                var path = current.workspace.file(context, "manifest.json");
+                data = new AnalysisResult(path, Files.size(path), "object", 1);
+            }
             if (data == null) throw new SecurityException();
             var result = current.response().put("status", "fragment").put("resultId", id);
             long limit = integer(args.getOrDefault("limit", AnalysisResult.INLINE));

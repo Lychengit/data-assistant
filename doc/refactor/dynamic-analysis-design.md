@@ -19,7 +19,7 @@
 3. [工具目录](../../agent-service/web/src/main/java/com/djzy/assistant/agentweb/gateway/GatewayToolPlane.java)只列出用户当前有权访问且声明 `@AgentEndpoint(analysisSource = true, ...)` 的只读业务接口。系统管理与专属技能入口不开放。每轮先读接口详情，[取数](../../agent-service/web/src/main/java/com/djzy/assistant/agentweb/analysis/AnalysisData.java)带会话和契约版本经网关鉴权。演示接口尚未按登录人过滤业务行，**禁止用于真实敏感数据**。
 4. 同次分析按逻辑数据集规划，来源声明稳定快照游标后自动逐页鉴权、原样落盘。单个任务累计写入配额暂定 64 GiB，磁盘保留 4 GiB。同样的接口和参数合并取数。每个账号在单节点同时执行一个脚本，每轮只保留一个可修正、可继续计算的任务，最多修正两次。[分析时限](large-scale-analysis-design.md#六同步执行边界)从首次调用开始累计最多 900 秒，单次工具最多 600 秒，且给当前聊天轮次或定时期次预留 15 秒。未接后台、排队与跨节点计算续跑。节点中断后重新授权取数。
 5. [容器](../../agent-service/web/src/main/java/com/djzy/assistant/agentweb/analysis/AnalysisSandbox.java)只读挂载任务输入或说明清单，以及本段选中的前序结果。代码通过管道传入，工作目录与输出使用限额 tmpfs。准备进程为 UID 1000，脚本为 UID 1001。容器无网络，关闭日志驱动，异常时强制删除并核实状态，容器内另设 630 秒兜底。任务结束回收宿主临时目录。部署需使用与 Agent 共用受控临时磁盘的受信 Docker 引擎。
-6. [输出协议](../../tools/analysis-runner/runner.py)仅接受 `output/result.json` 和声明的 `output/report.xlsx`。支持嵌套 JSON。结果文件上限暂定 256 MiB，16 KiB 以内直接返回，超出后按任务引用分段读取或继续计算。来源说明较长可用 `resultId="sources"` 查回。脚本结果属于低信任内容，平台另附来源和本批范围。Excel 最大 8 MiB，最多 16 个可见工作表，重建普通值并附来源页，不支持保留原样式、公式和嵌入对象。结构检查不能证明统计口径正确或自动识别所有敏感内容。
+6. [输出协议](../../tools/analysis-runner/runner.py)仅接受 `output/result.json` 和声明的 `output/report.xlsx`。支持嵌套 JSON。结果文件上限暂定 256 MiB，16 KiB 以内直接返回，超出后按任务引用分段读取或继续计算。来源说明较长时，把返回的 `sourcesRef` 作为 `resultId` 分段查回。脚本结果属于低信任内容，平台另附来源和本批范围。Excel 最大 8 MiB，最多 16 个可见工作表，重建普通值并附来源页，不支持保留原样式、公式和嵌入对象。结构检查不能证明统计口径正确或自动识别所有敏感内容。
 7. [正式附件服务](../../agent-service/web/src/main/java/com/djzy/assistant/agentweb/analysis/ReportFiles.java)在同一次调用中把核验后的 Excel 写入对象存储并登记到 `artifact`，不缓存候选件。普通聊天通过工具事件显示附件，定时任务每期只允许一个附件，成功结算才显示。下载走 `GET /v1/agent/reports/{id}`，复核账号、会话归属、来源权限和契约版本。分析 Excel 按现有工件默认周期保存 7 天，到期拒绝下载，后台分批删除。定时文本报告沿用原留存规则。业务写入、通用上传及对外发送沿用原确认规则。
 8. [模型边界](../../agent-service/runtime/runtime-agentscope/src/main/java/com/djzy/assistant/runtime/agentscope/AnalysisModel.java)在 SDK 记录模型分片前隔离脚本参数。分析摘要只还原给当轮模型，失败时只为修正还原刚才的代码。普通问答、权限与业务审计保持原有路径。不另存分析历史。供应商侧留存、调试日志、模型自行在可见回答中复述的信息须独立评估。
 9. 定时分析复用创建人当期凭据，按账号、会话、运行编号、轮次、领取批次和有效期检查。平台在执行中检查期次，发布前再次向网关核验本期用过的接口。登记附件和绑定期次在一个短事务中完成，存储和网关调用在事务外。定时任务开关和调度器沿用已有配置。
@@ -96,9 +96,9 @@
   "datasets": [
     {
       "name": "doctor_data",
-      "path": "input/d1-000001.json",
+      "path": "data-<批次编号>/d1-000001.json",
       "parts": 1,
-      "partPattern": "input/d1-%06d.json",
+      "partPattern": "data-<批次编号>/d1-%06d.json",
       "context": {"provenance": {"unit": "人次"}},
       "format": "json",
       "endpointCode": "doctor.performance",
@@ -114,8 +114,8 @@
 
 - **输入。** 每个数据集文件保留网关授权和必要脱敏后的完整 UTF-8 JSON 正文，分页时每个已声明的页面独立保存。清单中的 `recordCount` 仅在顶层有 `rows` 数组时给出，`total` 和 `truncated` 按响应提供。未知不代表零或全量。CSV 和 Parquet 作为后续扩展。读表格前需有权使用对应原件。Parquet 需在受信镜像中预装兼容读写引擎。保留原有字段含义和精度，不强制把嵌套 JSON 展平。
 - **中间计算。** 脚本可在 `work/` 自行组织临时文件。首选直接处理原始 JSON，[DuckDB 仅作备用](large-scale-analysis-design.md#九duckdb-仅作备用)。
-- **结果。** 结构化 JSON 写入 `output/result.json`。待核验文件写到 `output/`，中间表只写入 `work/`，不经标准输出搬运明细。平台只登记用户要求、符合授权和格式要求且通过检查的正式文件。首期可生成多张表，交付时按值重建。
-- **按需补查。** 首期先声明必需输入，若结论引出新的问题，由 Agent 再经网关申请数据。以后如需在脚本中按条件补查，评估仅能选择事先核准计划编号的宿主桥接，保持容器断网。
+- **结果。** 结构化 JSON 写入 `output/result.json`。待核验文件写到 `output/`，中间表只写入 `work/`，不经标准输出搬运明细。平台只登记用户要求、符合授权和格式要求且通过检查的正式文件。首期可生成多张表，交付时按值重建。已完成的 JSON 结果可在同一任务中跨段复用。CSV、中间表和 Excel 等文件暂不纳入[跨段文件共享](large-scale-analysis-design.md#跨段文件共享)。
+- **按需补查。** 首次提交必需输入。同任务的后续调用可根据前段结果附带 `datasets`，由平台在新沙箱启动前经网关补查。任务中已取得且仍获授权的数据默认只读复用。
 
 ### 给模型的分析指引草案
 
@@ -196,7 +196,7 @@ Path("output/result.json").write_text(
 
 **任务边界由平台判定。** `analysisId` 只能在同一个未结束的任务内用于修正、读取片段或继续计算。[大结果继续分析](large-scale-analysis-design.md#同一任务内继续分析大结果)允许同一任务的新容器只读使用指定的已核验结果，不挂载旧工作区。平台核验账号、会话、当前执行资格、任务状态和累计预算。一次执行可修正时返回执行失败及修正提示，任务仍在运行。任务进入终态后任何旧引用均不得恢复输入。用户发起的新分析或追问建立新任务，不能因文字相似、编号相同或仍在同一会话而延长旧任务。
 
-**回收与故障恢复。** 正常完成时先提取必要摘要、核验并登记用户要求的正式文件，随后关闭临时访问并清理。取消、超时或撤权时先阻止访问和交付，再终止并确认容器已停止。本地同步版在任务结束时最多尝试清理三次，失败记录错误。节点异常退出后需核实容器状态并清除残留，不得重新授权给新任务。跨节点续算和崩溃后自动巡检暂未接入。
+**回收与故障恢复。** 正常完成时先提取必要摘要、核验并登记用户要求的正式文件，随后关闭临时访问并清理。取消、超时或撤权时先阻止访问和交付，再终止并确认容器已停止。本地同步版在任务结束时立即尝试清理。Agent 异常退出、重启或即时删除失败时，由本节点巡检通过工作区锁和 Docker 容器标签确认安全后回收。失效文件不得重新授权给新任务。巡检不触发分析续算。
 
 ### 脚本失败后怎样重试
 
@@ -384,7 +384,7 @@ flowchart TD
 - [ ] **C　正式附件交付（12.8）**　要求 Excel 时，一次分析调用即可返回本人有权访问的正式附件，无确认卡、候选件暂存或模型二次上传。未要求文件时不生成附件。核验失败或权限失效时不交付。其他业务写入和向第三方发送的确认规则保持不变。
 - [ ] **D　定时动态分析（12.9）**　验证每期按创建人、会话、期次及当前执行资格独立取数，自动计算并按计划交付 Excel。取消、撤权或旧执行者失效后不能交付。同一期重试不重复发布，下一期不得读取上一期的临时输入。
 
-**范围说明**　12.3 的大规模原始输入已选场景 B，与 12.2 结果表达一同见[亿级明细分析方案](large-scale-analysis-design.md)，均未纳入本次开发。12.5 异步后台分析仅作备用。12.10 运行中按需补查单独讨论。12.4 延续按需检查。上线真实敏感数据前仍须落实 12.6 的业务数据范围。
+**范围说明**　12.3 的大规模原始输入已选场景 B，与 12.2 结果表达一同见[亿级明细分析方案](large-scale-analysis-design.md)，均未纳入本次开发。12.5 异步后台分析仅作备用。12.10 已开发并本地验证[两段脚本之间补查](large-scale-analysis-design.md#同一任务分段补查)。运行中补查单独讨论。12.4 延续按需检查。上线真实敏感数据前仍须落实 12.6 的业务数据范围。
 
 ## 当前限制与改造议题
 
@@ -408,7 +408,7 @@ flowchart TD
 | **12.7 接口原始 JSON** | [取数代码](../../agent-service/web/src/main/java/com/djzy/assistant/agentweb/analysis/AnalysisData.java#L144)解析响应，提取顶层 `rows` 后重新序列化。部分来源信息另写清单。其他顶层字段可能丢失，只有 `data.orders` 的接口会被拒绝。 | **已开发 B。保留授权后的原始 JSON。** 从网关取得已授权、已按业务规则脱敏的响应正文后原样写入输入文件，来源和分页信息另放清单。脚本自行解析。核对嵌套结构、顶层合计、长编号和小数原文。同步修改工具描述、示例脚本和输入大小检查。 |
 | **12.8 Excel 直接交付** | 脚本已生成 Excel，现有上传接口仍要求写确认。[原候选表](../../deploy/migrations/V56__analysis_export.sql)只在出现确认卡后保存待上传文件，10 分钟是等待确认的有效期。 | **已开发 C。直接生成，无需二次确认或候选缓存。** 核验文件和交付权限后直接登记为本人可访问的正式附件。正式文件仍有独立的留存和下载权限。向第三方发送、其他写操作继续遵循各自规则。 |
 | **12.9 定时任务动态分析** | [工具注册、执行和权限复核](../../agent-service/web/src/main/java/com/djzy/assistant/agentweb/gateway/GatewayToolPlane.java#L137)均排除定时凭据。即使免去上传确认，当前定时任务仍不能调用 `analyze_data`。 | **已开发 D。每期无人值守执行分析并生成文件。** 复用[定时执行身份](../../gateway/src/main/java/com/djzy/assistant/gateway/scheduled/ScheduledGatewayIdentity.java#L65)，绑定创建人、会话、期次和本次执行资格。每期重新鉴权、取数、编写脚本。取消、撤权或失去执行权后禁止交付，验证同一期不会重复发件。 |
-| **12.10 脚本运行中按需补查** | 平台在脚本启动前取齐必查输入。脚本运行中无法向宿主补查，也没有可供选择的查询计划。 | **分两步讨论。** 先看 [12.10.1 何时触发](#12101-执行期间按需触发查询)，再看 [12.10.2 允许查什么](#12102-按需查询计划)。 |
+| **12.10 按需补查** | 一次 `analyze_data` 可查多份数据。同任务续算默认复用已成功的前序结果和仍获授权的原始数据。 | **两段之间补查已开发。** 续算可附带 `datasets`，平台在下一段脚本启动前取数。方案与验证见[同一任务分段补查](large-scale-analysis-design.md#同一任务分段补查)。下文记录脚本运行中补查的备选方案。 |
 
 ### 12.10.1 执行期间按需触发查询
 
@@ -421,7 +421,7 @@ flowchart TD
 
 **当前为什么不支持。** [AnalysisService](../../agent-service/web/src/main/java/com/djzy/assistant/agentweb/analysis/AnalysisService.java#L171) 先执行 `data.prepare(...)`，等所有必查输入就绪后才调用 `sandbox.run(...)`。[AnalysisSandbox](../../agent-service/web/src/main/java/com/djzy/assistant/agentweb/analysis/AnalysisSandbox.java#L32) 挂载本段只读输入并发送代码，等待脚本结束，再收集输出。[容器执行器](../../tools/analysis-runner/runner.py#L14) 没有在运行中向宿主申请数据、接收新输入并继续计算的通道。因而 Python 中的 `if` 只能决定是否读取已有文件，无法省掉之前的业务查询。
 
-首期采用[先声明必需输入](#python-原生文件协议)的流程。若首次只查订单，模型可在拿到摘要后发起新的分析任务。新任务需要独立鉴权和取数，不能继续上一段脚本或引用旧文件。修正脚本的入口也只接受原任务编号和新代码，不能追加数据集。
+[分段补查](large-scale-analysis-design.md#同一任务分段补查)允许模型先查订单，拿到摘要后沿用同一任务编号补查退款，再启动下一段脚本。有待修正的执行时，只传原任务编号和新代码会沿用该段的结果范围及已取齐的数据。
 
 **待对齐 ①**　是否需要让同一脚本在条件成立时补查并继续执行？可以先对比三种做法的业务查询次数、模型调用次数和总耗时。提前取齐实现简单，但可能多查。分两次分析可按需取数，但需要模型再次规划。同一脚本中补查能省掉不必要的取数和再次规划，代价是增加容器与宿主的请求通道，等待取数也占用执行预算。
 
@@ -443,11 +443,11 @@ queryPlans[0]  可选    本月退款明细，期间和筛选条件已确定
 
 脚本只能选择计划编号。它拿不到网络凭据，也不能把第 0 号计划改成另一个接口或另一个月份。同一次调用再次选择相同计划时，复用已成功取得的结果。若要根据计算中才发现的订单编号动态拼查询条件，固定计划本身不能满足，需要单独讨论参数范围和授权。
 
-**当前为什么不支持。** [首次调用的参数校验](../../agent-service/web/src/main/java/com/djzy/assistant/agentweb/analysis/AnalysisService.java#L159)只接受 `datasets`、`language`、`code`、`outputs`，多传 `queryPlans` 会被拒绝。[AnalysisData](../../agent-service/web/src/main/java/com/djzy/assistant/agentweb/analysis/AnalysisData.java#L73) 的去重只处理必查输入，缺少保存已核准计划、按编号执行和复用补查结果的逻辑。只增加参数仍无法在脚本运行中补查，还需要 12.10.1 所述的通道。
+**当前为什么不支持。** [首次调用的参数校验](../../agent-service/web/src/main/java/com/djzy/assistant/agentweb/analysis/AnalysisService.java#L159)只接受 `datasets`、`language`、`code`、`outputs`，多传 `queryPlans` 会被拒绝。[AnalysisData](../../agent-service/web/src/main/java/com/djzy/assistant/agentweb/analysis/AnalysisData.java#L73) 按本次提交的数据集取数，目前的续算接口在启动下一段之前调用它。运行中的脚本缺少按计划编号向平台申请数据的通道。只增加参数仍无法在脚本运行中补查，还需要 12.10.1 所述的通道。
 
 **待对齐 ②**　若需要同一脚本补查，是否先只允许选择预先核准的固定计划？若采用这一方案，业务查询仍由沙箱外的宿主通过网关执行，触发时复核当前权限、执行资格和剩余预算，容器保持断网。未声明的计划、越权请求和取消后的请求均应拒绝，失败的半份数据不得复用。
 
-参考依据为智慧猫头鹰交接文档 `docs/openclaw-handover/01-architecture.md` 的“一次调用怎么组织”和 `05-runbook.md` 的“找不到页或按需计划”。以上两项均待讨论，尚未决定引入接口或沿用对方的数量限制。
+参考依据为智慧猫头鹰交接文档 `docs/openclaw-handover/01-architecture.md` 的“一次调用怎么组织”和 `05-runbook.md` 的“找不到页或按需计划”。两条待对齐记录均指脚本运行中查询。当前选定的两段之间补查方案已单独记录。
 
 ### 联动改动
 

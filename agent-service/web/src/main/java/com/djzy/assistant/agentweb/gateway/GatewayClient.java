@@ -1,5 +1,7 @@
 package com.djzy.assistant.agentweb.gateway;
 
+import com.djzy.assistant.common.api.AnalysisTransfer;
+import com.djzy.assistant.common.api.EndpointCallTiming;
 import com.djzy.assistant.common.api.EndpointOutcome;
 import com.djzy.assistant.common.web.RequestTracing;
 
@@ -7,15 +9,19 @@ import com.djzy.assistant.common.security.ServiceCredential;
 import com.djzy.assistant.common.security.ServiceSigner;
 import com.djzy.assistant.common.security.SignatureHeaders;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import javax.net.ssl.SSLException;
 
 /**
  * 服务 → 网关的签名 HTTP 通道（§19.7 / §20.1.2）。
@@ -85,23 +91,37 @@ public final class GatewayClient {
         }
     }
 
-    public java.io.InputStream analysisPage(String jsonBody, String token, Duration timeout, String traceId,
-                                             java.io.OutputStream file) throws IOException, InterruptedException {
+    public InputStream analysisPage(String jsonBody, String token, Duration timeout, String traceId,
+                                    OutputStream file) throws IOException, InterruptedException {
         long end = System.currentTimeMillis() + timeout.toMillis();
         var request = signed("POST", GatewayToolPlane.ENDPOINT_CALL_PATH, Map.of("analysis", List.of("true")),
                 jsonBody, token, timeout, traceId);
-        var response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+        HttpResponse<InputStream> response;
+        try {
+            response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+        } catch (SSLException e) {
+            throw e;
+        } catch (IOException e) {
+            throw new AnalysisTransfer.Retryable(e);
+        }
         try {
             return switch (response.statusCode()) {
-                case 200 -> com.djzy.assistant.common.api.AnalysisTransfer.receive(response.body(), file,
-                        com.djzy.assistant.common.api.EndpointCallTiming.limit(timeout, end));
+                case 200 -> AnalysisTransfer.receive(response.body(), file,
+                        EndpointCallTiming.limit(timeout, end));
                 case 400 -> throw new IllegalArgumentException();
                 case 401, 403, 404, 409 -> throw new SecurityException();
-                case 408, 504 -> throw new java.net.http.HttpTimeoutException("分析取数超时");
+                case 408, 504 -> throw new AnalysisTransfer.Retryable(
+                        new HttpTimeoutException("分析取数超时"));
+                case 502, 503 -> throw new AnalysisTransfer.Retryable(
+                        new IOException("分析网关暂时不可用"));
                 default -> throw new IOException("分析取数未完成");
             };
         } catch (IOException | RuntimeException e) {
-            response.body().close();
+            try {
+                response.body().close();
+            } catch (IOException closeFailure) {
+                e.addSuppressed(closeFailure);
+            }
             throw e;
         }
     }

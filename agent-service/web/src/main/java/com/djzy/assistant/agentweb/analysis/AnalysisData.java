@@ -2,6 +2,7 @@ package com.djzy.assistant.agentweb.analysis;
 
 import com.djzy.assistant.agentweb.gateway.GatewayClient;
 import com.djzy.assistant.agentweb.gateway.GatewayToolPlane;
+import com.djzy.assistant.common.api.AnalysisTransfer;
 import com.djzy.assistant.common.api.EndpointCallTiming;
 import com.djzy.assistant.spi.tool.ToolInvocationRequest;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -39,17 +40,17 @@ final class AnalysisData {
         this.deadline = deadline;
     }
 
-    record Batch(List<ObjectNode> sources, Map<String, String> versions) {}
+    record Batch(String directory, List<ObjectNode> datasets, Map<String, String> versions) {}
     private record Query(String endpoint, JsonNode args) {}
 
-    Batch prepare(List<?> datasets, Map<String, String> viewed, AnalysisWorkspace workspace,
-                  Runnable checkOwner) throws Exception {
+    Batch prepare(List<?> datasets, Map<String, String> viewed, Set<String> reservedNames,
+                  AnalysisWorkspace workspace, String directory, Runnable checkOwner) throws Exception {
         Map<String, String> versions = new LinkedHashMap<>();
         Map<String, Query> plan = new LinkedHashMap<>();
         for (Object item : datasets) {
             if (!(item instanceof Map<?, ?> data) || !data.keySet().equals(Set.of("name", "endpointCode", "args"))
                     || !(data.get("name") instanceof String name) || !name.matches("[A-Za-z][A-Za-z0-9_]{0,47}")
-                    || name.equals("manifest") || plan.containsKey(name)
+                    || name.equals("manifest") || reservedNames.contains(name) || plan.containsKey(name)
                     || !(data.get("endpointCode") instanceof String endpoint)
                     || !(data.get("args") instanceof Map<?, ?> args)) throw new IllegalArgumentException();
             String version = viewed.get(endpoint);
@@ -62,32 +63,33 @@ final class AnalysisData {
             validateArgs(query.args, contracts.get(query.endpoint).path("paramSchema"));
         }
         Map<Query, ObjectNode> cache = new HashMap<>();
-        List<ObjectNode> sources = new ArrayList<>();
-        var manifest = JSON.createArrayNode();
+        List<ObjectNode> inputs = new ArrayList<>();
         for (var entry : plan.entrySet()) {
             Query query = entry.getValue();
             JsonNode contract = contracts.get(query.endpoint);
             var result = cache.get(query);
             if (result == null) {
-                result = fetch(query, contract, workspace, cache.size() + 1, checkOwner);
+                result = fetch(query, contract, workspace, directory, cache.size() + 1, checkOwner);
                 cache.put(query, result);
             }
-            var source = result.deepCopy().put("name", entry.getKey());
-            if (contract.has("resultSchema")) source.set("resultSchema", contract.get("resultSchema"));
-            var file = source.deepCopy().put("format", "json");
-            file.set("args", query.args);
-            manifest.add(file);
-            source.remove(List.of("path", "partPattern"));
-            sources.add(source);
+            var input = result.deepCopy().put("name", entry.getKey()).put("format", "json");
+            if (contract.has("resultSchema")) input.set("resultSchema", contract.get("resultSchema"));
+            input.set("args", query.args);
+            inputs.add(input);
         }
-        try (var out = workspace.create(workspace.file("input", "manifest.json"))) {
-            JSON.writeValue(out, Map.of("datasets", manifest));
+        return new Batch(directory, List.copyOf(inputs), Map.copyOf(versions));
+    }
+
+    static ObjectNode source(ObjectNode input) {
+        var source = input.deepCopy();
+        source.remove(List.of("path", "partPattern", "args", "format"));
+        return source;
+    }
+
+    static void writeManifest(AnalysisWorkspace workspace, String directory, List<ObjectNode> datasets) throws IOException {
+        try (var out = workspace.create(workspace.file(directory, "manifest.json"))) {
+            JSON.writeValue(out, Map.of("datasets", datasets));
         }
-        // 只继续分析派生结果时不暴露原始文件或原始查询参数。
-        try (var out = workspace.create(workspace.file("context", "manifest.json"))) {
-            JSON.writeValue(out, Map.of("datasets", sources));
-        }
-        return new Batch(List.copyOf(sources), Map.copyOf(versions));
     }
 
     // 只接受业务 DTO 声明的字段。身份、路由和调用上下文均由平台注入。
@@ -133,8 +135,8 @@ final class AnalysisData {
         return detail;
     }
 
-    private ObjectNode fetch(Query query, JsonNode detail, AnalysisWorkspace workspace, int index,
-                             Runnable checkOwner) throws Exception {
+    private ObjectNode fetch(Query query, JsonNode detail, AnalysisWorkspace workspace, String directory,
+                             int index, Runnable checkOwner) throws Exception {
         var fields = detail.path("resultSchema").path("properties");
         String pageKey = pageField(fields);
         String cursorKey = pageField(detail.path("paramSchema").path("properties"));
@@ -152,22 +154,12 @@ final class AnalysisData {
         int part = 0;
         JsonNode lastContext = null;
         do {
-            checkOwner.run();
-            String call = "call-" + UUID.randomUUID();
             String filename = String.format(java.util.Locale.ROOT, pattern, ++part);
-            Path file = workspace.file("input", filename);
-            var timeout = EndpointCallTiming.limit(client.defaultTimeout(), deadline);
-            if (timeout.isZero() || Thread.currentThread().isInterrupted()) throw new TimeoutException();
-            String body = JSON.writeValueAsString(Map.of("endpointCode", query.endpoint, "args", args,
-                    "sessionId", request.sessionId(), "expectedMetadataVersion", detail.get("metadataVersion"),
-                    "requestId", call, "deadlineEpochMs", deadline));
-            Metadata meta;
-            try (var out = workspace.create(file);
-                 var input = client.analysisPage(body, token, timeout, request.traceId(), out)) {
-                meta = inspect(input, fields, pageKey, checkOwner);
-            }
+            Path file = workspace.file(directory, filename);
+            var fetched = fetchPart(query, detail, workspace, file, args, fields, pageKey, checkOwner);
+            Metadata meta = fetched.metadata();
             if (part == 1) {
-                source.put("requestId", call).put("fetchedAt", Instant.now().toString()).put("path", "input/" + filename);
+                source.put("requestId", fetched.requestId()).put("fetchedAt", Instant.now().toString()).put("path", directory + "/" + filename);
                 if (!meta.context.isEmpty()) source.set("context", meta.context);
             } else if (!meta.context.equals(lastContext)) {
                 source.withArray("contextChanges").addObject().put("fromPart", part).set("context", meta.context);
@@ -198,7 +190,36 @@ final class AnalysisData {
         if (counted) source.put("recordCount", count);
         if (total != null) source.put("total", total);
         if (truncated) source.put("truncated", true);
-        return source.put("parts", part).put("partPattern", "input/" + pattern);
+        return source.put("parts", part).put("partPattern", directory + "/" + pattern);
+    }
+
+    private record FetchedPart(String requestId, Metadata metadata) {}
+
+    private FetchedPart fetchPart(Query query, JsonNode detail, AnalysisWorkspace workspace, Path file,
+                                  ObjectNode args, JsonNode fields, String pageKey, Runnable checkOwner) throws Exception {
+        for (int attempt = 1; ; attempt++) {
+            checkOwner.run();
+            var timeout = EndpointCallTiming.limit(client.defaultTimeout(), deadline);
+            if (timeout.isZero() || Thread.currentThread().isInterrupted()) throw new TimeoutException();
+            String call = "call-" + UUID.randomUUID();
+            String body = JSON.writeValueAsString(Map.of("endpointCode", query.endpoint, "args", args,
+                    "sessionId", request.sessionId(), "expectedMetadataVersion", detail.get("metadataVersion"),
+                    "requestId", call, "deadlineEpochMs", deadline));
+            try (var out = workspace.create(file);
+                 var input = client.analysisPage(body, token, timeout, request.traceId(), out)) {
+                return new FetchedPart(call, inspect(input, fields, pageKey, checkOwner));
+            } catch (AnalysisTransfer.Retryable failure) {
+                if (attempt == 3 || pageKey == null || Thread.currentThread().isInterrupted()
+                        || failure.getSuppressed().length != 0) {
+                    if (failure.getCause() instanceof java.net.http.HttpTimeoutException timedOut) throw timedOut;
+                    throw failure;
+                }
+                workspace.discardPart(file);
+                long delay = 200L * attempt;
+                if (deadline - System.currentTimeMillis() <= delay) throw new TimeoutException();
+                Thread.sleep(delay);
+            }
+        }
     }
 
     static final class Incomplete extends IOException {}
