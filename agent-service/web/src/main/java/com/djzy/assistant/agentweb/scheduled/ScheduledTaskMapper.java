@@ -69,9 +69,7 @@ public interface ScheduledTaskMapper {
                        @Param("sources") String sources);
     String analysisSources(@Param("run") Run run);
     boolean executing(@Param("run") Run run, @Param("session") String session, @Param("turn") String turn);
-    int attach(@Param("run") Run run, @Param("session") String session, @Param("turn") String turn,
-               @Param("artifactId") String artifactId, @Param("name") String name);
-    boolean hasCurrentReport(@Param("run") Run run);
+    int attach(@Param("run") Run run, @Param("session") String session, @Param("turn") String turn);
 
     Run unresolved(@Param("id") String id, @Param("ownerId") long ownerId);
     int resolve(@Param("run") Run run, @Param("note") String note);

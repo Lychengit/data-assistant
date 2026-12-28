@@ -22,7 +22,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -124,14 +123,20 @@ public final class AnalysisService {
                 平台先授权、取齐并挂载新数据再执行脚本。includeInputs=false 仍能读取本次 datasets 指定的新数据。
                 可选 outputs。收到 correctable=true 后，只传 analysisId 和完整 code 即修正失败段，沿用该段的输入和结果范围。
                 新建分析会清理上一个任务。不要把片段当完整结果。
-                本人或当前计划明确要求 Excel 时 outputs 加 "xlsx"，生成 output/report.xlsx，仅保留普通值，禁用公式。
-                平台核验后自动登记聊天附件，无需确认或二次上传。定时任务每期仅一个附件，勿再调用 save_scheduled_report。
+                用户要求文件时 outputs 加 "files"，在 output/ 生成一个或多个 .xlsx 或 UTF-8 .csv 文件。
+                文件名以字母或数字开头，只含字母、数字、空格、点、下划线和连字符，最多 32 个。
+                当前输出目录是 272 MiB 内存盘；单个 Excel 上限 8 MiB、30 万单元格，单个 CSV 上限 256 MiB。
+                无法完整生成时说明限制，不得把部分文件说成全量。
+                Excel 仅保留普通值，禁用公式；CSV 拒绝可能被电子表格执行的公式，正常的正负数允许原样保留。
+                CSV 原样保存，但电子表格打开时可能自动转换长编号和前导零；需要保留时使用文本导入或在 Excel 中写为文本。
+                UnsafeSpreadsheet 表示内容可能被电子表格执行：不要修改业务数据掩盖问题，应向用户说明无法安全交付。
+                平台核验后批量登记附件。
                 """;
         return ToolSpec.platformWriteWithoutConfirmation(AnalysisScope.TOOL, description, Map.of("type", "object", "properties", Map.of(
                 "datasets", Map.of("type", "array", "items", dataset, "minItems", 1),
                 "language", Map.of("type", "string", "enum", List.of("python")),
                 "outputs", Map.of("type", "array", "items", Map.of("type", "string",
-                        "enum", List.of("summary", "xlsx"))),
+                        "enum", List.of("summary", "xlsx", "files"))),
                 "resultId", Map.of("type", "string"), "includeInputs", Map.of("type", "boolean"),
                 "offset", Map.of("type", "integer", "minimum", 0),
                 "limit", Map.of("type", "integer", "minimum", 4, "maximum", AnalysisResult.INLINE),
@@ -158,7 +163,7 @@ public final class AnalysisService {
         return run;
     }
 
-    private record Step(List<String> previous, String manifest, List<String> inputs, boolean excel) {}
+    private record Step(List<String> previous, String manifest, List<String> inputs, boolean files) {}
 
     private static final class Task {
         final String id = UUID.randomUUID().toString();
@@ -306,11 +311,11 @@ public final class AnalysisService {
                 if (!args.keySet().equals(Set.of("code", "datasets", "language", "outputs"))
                         || !"python".equals(args.get("language")) || !(args.get("datasets") instanceof List<?> datasets)
                         || datasets.isEmpty()) throw new IllegalArgumentException();
-                boolean wantExcel = excel(args.get("outputs"));
+                boolean wantFiles = wantsFiles(args.get("outputs"));
                 clear();
                 var task = new Task(uid, req, deadline, new AnalysisWorkspace(quota, reserve));
                 try {
-                    step = prepareStep(task, List.of(), true, wantExcel, datasets, data, viewed, grants, scope, end, active);
+                    step = prepareStep(task, List.of(), true, wantFiles, datasets, data, viewed, grants, scope, end, active);
                     current = task;
                 } finally {
                     if (current == null) task.workspace.close();
@@ -337,9 +342,9 @@ public final class AnalysisService {
                         throw new IllegalArgumentException();
                     datasets = requested;
                 }
-                boolean wantExcel = excel(args.getOrDefault("outputs", List.of("summary")));
+                boolean wantFiles = wantsFiles(args.getOrDefault("outputs", List.of("summary")));
                 try {
-                    step = prepareStep(current, previous, include, wantExcel, datasets, data, viewed, grants, scope, end, active);
+                    step = prepareStep(current, previous, include, wantFiles, datasets, data, viewed, grants, scope, end, active);
                 } catch (IOException e) {
                     if (datasets.isEmpty()) throw e;
                     check(scope, end);
@@ -355,7 +360,7 @@ public final class AnalysisService {
             String id = "R" + (task.results.size() + 1);
             var dir = task.workspace.directory(id);
             var output = sandbox.run(execution, task.workspace, step.previous, step.manifest, step.inputs, id, code,
-                    step.excel, end, active);
+                    step.files, end, active);
             check(scope, end);
             var summary = output.error() == null ? AnalysisResult.inspect(dir.resolve("result.json"), end, active) : null;
             grants.get().require(task.versions.keySet());
@@ -363,8 +368,10 @@ public final class AnalysisService {
             active.run();
             check(scope, end);
             var result = task.response().put("executionId", execution);
-            if (summary == null || step.excel != (output.xlsx() != null)) {
-                task.workspace.discard(id);
+            if (summary == null || (step.files && output.files().isEmpty())
+                    || (!step.files && !output.files().isEmpty())) {
+                task.workspace.discardInputs(id);
+                if (step.files) task.workspace.discardInputs("artifact-" + id);
                 boolean again = task.corrections < 2 && task.deadline > System.currentTimeMillis() + 5000;
                 if (again) task.correction = step;
                 else clear();
@@ -381,26 +388,34 @@ public final class AnalysisService {
                     JSON.writeValueAsString(task.versions));
             active.run();
             check(scope, end);
-            if (step.excel) {
-                String artifact = files.save(req, uid, scheduledRun, "report.xlsx", Base64.getDecoder().decode(output.xlsx()),
-                        task.versions, () -> {
-                            check(scope, end);
-                            data.verify(task.versions);
-                            if (owner(req) != uid) throw new SecurityException();
-                            check(scope, end);
-                        });
-                result.put("artifactId", artifact).put("filename", "report.xlsx").put("fileStatus", "已登记");
+            if (step.files) {
+                List<ReportFiles.SavedAttachment> artifacts;
+                try {
+                    var attachments = output.files().stream().map(file -> new ReportFiles.Attachment(file.name(),
+                            task.workspace.file("artifact-" + id, file.file()))).toList();
+                    artifacts = files.saveBatch(req, uid, scheduledRun, attachments, task.versions, () -> {
+                                check(scope, end);
+                                data.verify(task.versions);
+                                if (owner(req) != uid) throw new SecurityException();
+                                check(scope, end);
+                            });
+                } finally {
+                    task.workspace.discardInputs("artifact-" + id);
+                }
+                var delivered = artifacts.stream().map(file -> Map.of("id", file.id(), "name", file.name())).toList();
+                result.set("artifacts", JSON.valueToTree(delivered));
+                result.put("fileStatus", "已登记");
                 return ToolInvocationResult.ok(result.toString(), Map.of(),
-                        scheduledRun == null ? Map.of("analysisArtifact", artifact) : Map.of());
+                        scheduledRun == null ? Map.of("analysisArtifacts", delivered) : Map.of());
             }
             return ToolInvocationResult.ok(result.toString(), Map.of());
         }
 
-        private Step prepareStep(Task task, List<String> previous, boolean include, boolean wantExcel, List<?> datasets,
+        private Step prepareStep(Task task, List<String> previous, boolean include, boolean wantFiles, List<?> datasets,
                                  AnalysisData data, Map<String, String> viewed, Supplier<Access> grants,
                                  AnalysisScope scope, long end, Runnable active) throws Exception {
             if (!include && datasets.isEmpty())
-                return new Step(previous, task.contexts.get(task.sourcesRef()), List.of(), wantExcel);
+                return new Step(previous, task.contexts.get(task.sourcesRef()), List.of(), wantFiles);
 
             var staged = new ArrayList<String>();
             boolean ready = false;
@@ -449,7 +464,7 @@ public final class AnalysisService {
                 active.run();
                 if (added != null) task.register(added, context);
                 ready = true;
-                return new Step(previous, manifest, List.copyOf(mountDirs), wantExcel);
+                return new Step(previous, manifest, List.copyOf(mountDirs), wantFiles);
             } finally {
                 if (!ready) staged.forEach(task.workspace::discardInputs);
             }
@@ -485,9 +500,10 @@ public final class AnalysisService {
             throw new IllegalArgumentException();
         }
 
-        private static boolean excel(Object outputs) {
+        private static boolean wantsFiles(Object outputs) {
             if (List.of("summary").equals(outputs)) return false;
             if (List.of("summary", "xlsx").equals(outputs) || List.of("xlsx", "summary").equals(outputs)) return true;
+            if (List.of("summary", "files").equals(outputs) || List.of("files", "summary").equals(outputs)) return true;
             throw new IllegalArgumentException();
         }
     }

@@ -3,6 +3,8 @@ package com.djzy.assistant.agentweb.scheduled;
 import com.djzy.assistant.agentstate.PlatformLiveTurnState;
 import com.djzy.assistant.agentweb.session.SessionTranscript.StreamEventView;
 import com.djzy.assistant.agentweb.session.SessionTranscript.TurnSlice;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -10,6 +12,7 @@ import java.util.Objects;
 
 public final class ScheduledChatHistory {
     private static final List<String> CLOSED = List.of("failed", "cancelled", "timed_out", "outcome_unknown", "resolved");
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     private ScheduledChatHistory() {}
 
@@ -63,8 +66,10 @@ public final class ScheduledChatHistory {
                 append(events, "token", Map.of("delta", "\n" + run.get("reason")));
             } else if (CLOSED.contains(state)) {
                 append(events, "error", Map.of("message", Objects.toString(run.get("reason"), "定时任务未完成"), "code", state));
-            } else if ("succeeded".equals(state) && run.get("artifactId") instanceof String artifact) {
-                append(events, "artifact", Map.of("name", run.get("artifactName"), "artifactId", artifact, "scheduled", true));
+            } else if ("succeeded".equals(state)) {
+                for (var artifact : artifacts(run.get("artifacts")))
+                    append(events, "artifact", Map.of("name", artifact.get("name"),
+                            "artifactId", artifact.get("id"), "scheduled", true));
             }
             if (!pending) append(events, "done", Map.of("turnId", id));
             TurnSlice projected = new TurnSlice(id, List.copyOf(events));
@@ -72,6 +77,18 @@ public final class ScheduledChatHistory {
             else turns.set(index, projected);
         }
         return List.copyOf(turns);
+    }
+
+    private static List<Map<String, String>> artifacts(Object value) {
+        if (!(value instanceof String json)) return List.of();
+        try {
+            List<Map<String, String>> list = JSON.readValue(json, new TypeReference<>() {});
+            if (list.stream().anyMatch(a -> a.get("id") == null || a.get("name") == null))
+                throw new IllegalStateException("定时附件元数据不完整");
+            return list;
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("定时附件元数据无效", e);
+        }
     }
 
     private static int indexOf(List<TurnSlice> turns, String id) {

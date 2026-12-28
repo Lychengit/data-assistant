@@ -3,6 +3,8 @@ package com.djzy.assistant.common.storage;
 import java.util.List;
 import java.util.Optional;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 /**
  * 对象存储端口（§19.2 M3 技能包，后续多实例共享文件也走它）：按 key 存/取一段字节。
@@ -17,6 +19,7 @@ import java.io.InputStream;
  * 不覆盖既省一次写，也顺带把「同名不同内容」这种不该发生的事挡在门外。
  */
 public interface ObjectStorage {
+    enum Ownership { OWNED, OTHER, ABSENT, UNKNOWN }
 
     /** @return true = 这次真的写进去了；false = 键已存在，什么都没动 */
     boolean putIfAbsent(String key, byte[] content);
@@ -32,10 +35,53 @@ public interface ObjectStorage {
         throw new UnsupportedOperationException("该存储不支持流式不可覆盖写入");
     }
 
+    /** 条件上传平台本地文件；实现可按需重读文件片段，不得覆盖已有对象。 */
+    default boolean putFileIfAbsent(String key, Path file, long length) {
+        try {
+            if (Files.size(file) != length) throw new java.io.IOException("文件大小已变化");
+            try (var in = Files.newInputStream(file)) {
+                return putStreamIfAbsent(key, in, length);
+            }
+        } catch (java.io.IOException e) {
+            throw new UnavailableException("文件读取失败", e);
+        }
+    }
+
+    /** 条件写入时附加平台持有的归属标记；默认实现不支持标记，回收时必须保守处理。 */
+    default boolean putOwnedStreamIfAbsent(String key, InputStream content, long length, String owner) {
+        return putStreamIfAbsent(key, content, length);
+    }
+
+    default boolean putOwnedFileIfAbsent(String key, Path file, long length, String owner) {
+        try {
+            if (Files.size(file) != length) throw new java.io.IOException("文件大小已变化");
+            try (var in = Files.newInputStream(file)) {
+                return putOwnedStreamIfAbsent(key, in, length, owner);
+            }
+        } catch (java.io.IOException e) {
+            throw new UnavailableException("文件读取失败", e);
+        }
+    }
+
+    /** 若使用分片上传，实现须在写入分片前回传本次上传编号。 */
+    default boolean putOwnedFileIfAbsent(String key, Path file, long length, String owner,
+                                        java.util.function.Consumer<String> onMultipartCreated) {
+        return putOwnedFileIfAbsent(key, file, length, owner);
+    }
+
+    /** 不能可靠识别时返回 UNKNOWN，调用方不得据此删除。 */
+    default Ownership ownership(String key, String owner) { return Ownership.UNKNOWN; }
+
+    /** 批次已被平台隔离后，仅中止已记录编号的上传。 */
+    default void abortUnfinishedUpload(String key, String uploadId) {}
+
     /** 流式读取；调用方负责关闭返回的流。 */
     default Optional<InputStream> openStream(String key) {
         throw new UnsupportedOperationException("该存储不支持流式读取");
     }
+
+    /** 尽力回收已确认不再写入的本地上传暂存；远端分片生命周期由存储实现管理。 */
+    default void cleanupAbandonedUploads() {}
 
     boolean exists(String key);
 

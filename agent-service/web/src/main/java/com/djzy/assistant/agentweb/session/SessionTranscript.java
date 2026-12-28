@@ -222,6 +222,7 @@ public final class SessionTranscript {
                         "args", "",
                         "resultSize", outputLength(result),
                         "analysisArtifact", result.getMetadata() == null ? null : result.getMetadata().get("analysisArtifact"),
+                        "analysisArtifacts", result.getMetadata() == null ? List.of() : result.getMetadata().getOrDefault("analysisArtifacts", List.of()),
                         "knowledgeSources", result.getMetadata() == null ? List.of() : result.getMetadata().getOrDefault("knowledgeSources", List.of()),
                         "status", toolStatus(result),
                         "phase", "result"));

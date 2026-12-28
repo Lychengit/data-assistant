@@ -309,10 +309,9 @@ public class ScheduledTasks {
     }
     public String analysisSources(Run run) { return mapper.analysisSources(run); }
     public boolean executing(Run run, String session, String turn) { return mapper.executing(run, session, turn); }
-    public boolean attach(Run run, String session, String turn, String id, String name) {
-        return mapper.attach(run, session, turn, id, name) == 1;
+    public boolean attach(Run run, String session, String turn) {
+        return mapper.attach(run, session, turn) == 1;
     }
-    public boolean hasCurrentReport(Run run) { return mapper.hasCurrentReport(run); }
 
 
     public void settle(Run run, String state, String reason, String confirmId, String summary) {

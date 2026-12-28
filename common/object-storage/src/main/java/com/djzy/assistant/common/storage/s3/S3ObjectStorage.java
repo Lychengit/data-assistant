@@ -3,6 +3,14 @@ package com.djzy.assistant.common.storage.s3;
 import com.djzy.assistant.common.storage.ObjectStorage;
 import java.net.URI;
 import java.io.InputStream;
+import java.io.FilterInputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -15,6 +23,12 @@ import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
+import software.amazon.awssdk.services.s3.model.AbortMultipartUploadRequest;
+import software.amazon.awssdk.services.s3.model.CompleteMultipartUploadRequest;
+import software.amazon.awssdk.services.s3.model.CompletedMultipartUpload;
+import software.amazon.awssdk.services.s3.model.CompletedPart;
+import software.amazon.awssdk.services.s3.model.CreateMultipartUploadRequest;
+import software.amazon.awssdk.services.s3.model.UploadPartRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
@@ -41,6 +55,7 @@ import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignReques
 public final class S3ObjectStorage implements ObjectStorage, AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(S3ObjectStorage.class);
+    private static final String OWNER_METADATA = "da-report-owner";
 
     private final S3Client client;
     private final String bucket;
@@ -117,17 +132,165 @@ public final class S3ObjectStorage implements ObjectStorage, AutoCloseable {
 
     @Override
     public boolean putStreamIfAbsent(String key, InputStream content, long length) {
+        return putStream(key, content, length, null);
+    }
+
+    @Override
+    public boolean putOwnedStreamIfAbsent(String key, InputStream content, long length, String owner) {
+        requireOwner(owner);
+        return putStream(key, content, length, owner);
+    }
+
+    private boolean putStream(String key, InputStream content, long length, String owner) {
         if (content == null || length < 0) {
             throw new IllegalArgumentException("对象流及长度无效");
         }
-        var request = PutObjectRequest.builder().bucket(bucket).key(fullKey(key))
-                .contentLength(length).ifNoneMatch("*").build();
+        var builder = PutObjectRequest.builder().bucket(bucket).key(fullKey(key))
+                .contentLength(length).ifNoneMatch("*");
+        if (owner != null) builder.metadata(java.util.Map.of(OWNER_METADATA, owner));
+        var request = builder.build();
         try {
             client.putObject(request, RequestBody.fromInputStream(content, length));
             return true;
         } catch (S3Exception e) {
             if (e.statusCode() == 412) return false;
             throw new UnavailableException("对象流写入失败：" + key, e);
+        }
+    }
+
+    @Override
+    public boolean putFileIfAbsent(String key, Path file, long length) {
+        return putFile(key, file, length, null, null);
+    }
+
+    @Override
+    public boolean putOwnedFileIfAbsent(String key, Path file, long length, String owner) {
+        requireOwner(owner);
+        return putFile(key, file, length, owner, null);
+    }
+
+    @Override
+    public boolean putOwnedFileIfAbsent(String key, Path file, long length, String owner, Consumer<String> onMultipartCreated) {
+        requireOwner(owner);
+        if (onMultipartCreated == null) throw new IllegalArgumentException("分片回调缺失");
+        return putFile(key, file, length, owner, onMultipartCreated);
+    }
+
+    private boolean putFile(String key, Path file, long length, String owner, Consumer<String> onMultipartCreated) {
+        if (length < 0 || length > 5L * 1024 * 1024 * 1024 * 1024)
+            throw new IllegalArgumentException("文件超出对象存储范围");
+        try {
+            if (Files.size(file) != length) throw new IOException("文件大小已变化");
+        } catch (IOException e) {
+            throw new UnavailableException("文件读取失败", e);
+        }
+        if (length <= 64L * 1024 * 1024)
+            return owner == null ? ObjectStorage.super.putFileIfAbsent(key, file, length)
+                    : ObjectStorage.super.putOwnedFileIfAbsent(key, file, length, owner);
+        String target = fullKey(key);
+        String upload = null;
+        boolean completed = false;
+        try {
+            var create = CreateMultipartUploadRequest.builder().bucket(bucket).key(target);
+            if (owner != null) create.metadata(java.util.Map.of(OWNER_METADATA, owner));
+            upload = client.createMultipartUpload(create.build()).uploadId();
+            if (upload == null || upload.isBlank()) throw new UnavailableException("分片上传未取得标识");
+            if (onMultipartCreated != null) onMultipartCreated.accept(upload);
+            long partSize = Math.max(16L * 1024 * 1024, length / 10000 + (length % 10000 == 0 ? 0 : 1));
+            var parts = new ArrayList<CompletedPart>();
+            for (long offset = 0; offset < length;) {
+                long start = offset;
+                long size = Math.min(partSize, length - offset);
+                int number = parts.size() + 1;
+                var request = UploadPartRequest.builder().bucket(bucket).key(target).uploadId(upload)
+                        .partNumber(number).contentLength(size).build();
+                var body = RequestBody.fromContentProvider(() -> filePart(file, start, size),
+                        size, "application/octet-stream");
+                String etag = client.uploadPart(request, body).eTag();
+                if (etag == null || etag.isBlank()) throw new UnavailableException("分片上传缺少校验标识");
+                parts.add(CompletedPart.builder().partNumber(number).eTag(etag).build());
+                offset += size;
+            }
+            if (Files.size(file) != length) throw new IOException("文件大小已变化");
+            client.completeMultipartUpload(CompleteMultipartUploadRequest.builder().bucket(bucket).key(target)
+                    .uploadId(upload).ifNoneMatch("*")
+                    .multipartUpload(CompletedMultipartUpload.builder().parts(parts).build()).build());
+            completed = true;
+            return true;
+        } catch (S3Exception e) {
+            if (e.statusCode() == 412) return false;
+            throw new UnavailableException("对象分片写入失败", e);
+        } catch (IOException | UncheckedIOException e) {
+            throw new UnavailableException("文件分片读取失败", e);
+        } finally {
+            if (upload != null && !completed) {
+                try {
+                    client.abortMultipartUpload(AbortMultipartUploadRequest.builder().bucket(bucket).key(target)
+                            .uploadId(upload).build());
+                } catch (RuntimeException e) {
+                    log.warn("未完成的对象分片清理失败，需要存储生命周期规则回收", e);
+                }
+            }
+        }
+    }
+
+    private static void requireOwner(String owner) {
+        if (owner == null || !owner.matches("[0-9a-f-]{36}")) throw new IllegalArgumentException("归属标记无效");
+    }
+
+    @Override
+    public Ownership ownership(String key, String owner) {
+        requireOwner(owner);
+        try {
+            var result = client.headObject(HeadObjectRequest.builder().bucket(bucket).key(fullKey(key)).build());
+            return owner.equals(result.metadata().get(OWNER_METADATA)) ? Ownership.OWNED : Ownership.OTHER;
+        } catch (S3Exception e) {
+            if (isNotFound(e)) return Ownership.ABSENT;
+            throw new UnavailableException("无法检查附件归属", e);
+        }
+    }
+
+    @Override
+    public void abortUnfinishedUpload(String key, String uploadId) {
+        if (uploadId == null || uploadId.isBlank()) throw new IllegalArgumentException("分片上传编号无效");
+        String target = fullKey(key);
+        try {
+            client.abortMultipartUpload(AbortMultipartUploadRequest.builder().bucket(bucket).key(target)
+                    .uploadId(uploadId).build());
+        } catch (S3Exception e) {
+            if (!isNotFound(e)) throw new UnavailableException("无法回收未完成的附件分片", e);
+        }
+    }
+
+    private static InputStream filePart(Path file, long offset, long size) {
+        try {
+            FileChannel channel = FileChannel.open(file, StandardOpenOption.READ);
+            try {
+                channel.position(offset);
+                return new FilterInputStream(Channels.newInputStream(channel)) {
+                    private long remaining = size;
+                    @Override public int read() throws IOException {
+                        if (remaining == 0) return -1;
+                        int value = super.read();
+                        if (value < 0) throw new IOException("文件分片不完整");
+                        remaining--;
+                        return value;
+                    }
+                    @Override public int read(byte[] bytes, int start, int len) throws IOException {
+                        if (len == 0) return 0;
+                        if (remaining == 0) return -1;
+                        int count = super.read(bytes, start, (int) Math.min(len, remaining));
+                        if (count < 0) throw new IOException("文件分片不完整");
+                        remaining -= count;
+                        return count;
+                    }
+                };
+            } catch (IOException e) {
+                channel.close();
+                throw e;
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
     }
 

@@ -165,6 +165,7 @@ final class AnalysisWorkspace implements AutoCloseable {
 
     void discardInputs(String directory) {
         Path dir = root.resolve(directory);
+        if (Files.notExists(dir, LinkOption.NOFOLLOW_LINKS)) return;
         try (var entries = Files.newDirectoryStream(dir)) {
             for (Path file : entries) discardPart(file);
         } catch (IOException e) {

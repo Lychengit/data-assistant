@@ -122,6 +122,13 @@ export function applyEvent(turn: Turn, event: StreamEvent): void {
       pushCard(turn, "技能步骤", String(data.stepId ?? "step"), text(data.content), event.seq, data);
       return;
     case "tool": {
+      if (data.toolName === "analyze_data" && Array.isArray(data.analysisArtifacts)) {
+        for (const file of data.analysisArtifacts) {
+          if (typeof file?.id === "string" && typeof file?.name === "string"
+              && !turn.reports.some(item => item.id === file.id))
+            turn.reports.push({ id: file.id, filename: file.name });
+        }
+      }
       if (data.toolName === "analyze_data" && typeof data.analysisArtifact === "string"
           && data.analysisArtifact && !turn.reports.some(file => file.id === data.analysisArtifact)) {
         turn.reports.push({ id: data.analysisArtifact, filename: "report.xlsx" });

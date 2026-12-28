@@ -7,7 +7,9 @@ import java.util.List;
 import java.util.ArrayList;
 import java.io.DataInputStream;
 import java.io.EOFException;
+import java.io.OutputStream;
 import java.util.Map;
+import java.util.HashSet;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
@@ -28,10 +30,13 @@ final class AnalysisSandbox {
         this.image = image;
     }
 
-    record Output(String xlsx, String error) {}
+    record FileOutput(String name, String file) {}
+    record Output(List<FileOutput> files, String error) {}
+    private record Header(long summaryBytes, int fileCount) {}
+    private record FileHeader(String name, long size) {}
 
     Output run(String execution, AnalysisWorkspace workspace, List<String> previous, String manifest, List<String> inputs,
-               String resultId, String code, boolean excel, long deadline, Runnable checkOwner) throws Exception {
+               String resultId, String code, boolean files, long deadline, Runnable checkOwner) throws Exception {
         String name = "analysis-" + execution;
         var mounts = new ArrayList<>(List.of("input"));
         mounts.addAll(inputs);
@@ -67,11 +72,11 @@ final class AnalysisSandbox {
             checkOwner.run();
             String status = execute(name, deadline, checkOwner);
             if (!"OK".equals(status)) {
-                return new Output(null, status.matches(
+                return new Output(List.of(), status.matches(
                         "(KeyError|TypeError|SyntaxError|ValueError|NameError|IndexError|AttributeError|ModuleNotFoundError|ZeroDivisionError|PermissionError|FileNotFoundError|MemoryError):[0-9]{1,6}")
                         ? status : "ScriptError");
             }
-            return collect(name, workspace, resultId, excel, deadline, checkOwner);
+            return collect(name, workspace, resultId, files, deadline, checkOwner);
         } finally {
             stop(container, name);
             workspace.containerStopped();
@@ -103,25 +108,68 @@ final class AnalysisSandbox {
         }
     }
 
-    private static Output collect(String name, AnalysisWorkspace workspace, String id, boolean excel, long deadline,
+    private static Output collect(String name, AnalysisWorkspace workspace, String id, boolean expectsFiles, long deadline,
                                   Runnable checkOwner) throws Exception {
         remaining(deadline);
-        Process child = start(List.of("docker", "exec", "--user", "1000:1000", name, "python", "-I", "-B",
-                "/opt/runner.py", "collect", excel ? "xlsx" : "summary"));
-        try (var out = workspace.create(workspace.file(id, "result.json"))) {
+        Process child = new ProcessBuilder(List.of("docker", "exec", "--user", "1000:1000", name, "python", "-I", "-B",
+                "/opt/runner.py", "collect", expectsFiles ? "files" : "summary")).start();
+        try {
             return within(deadline, checkOwner, () -> {
                 var in = new DataInputStream(child.getInputStream());
                 try {
                     int size = in.readInt();
-                    if (size <= 0 || size > (excel ? 12_000_000 : 128)) throw new IOException();
-                    var header = JSON.readValue(in.readNBytes(size), Output.class);
-                    in.transferTo(out);
-                    if (child.waitFor() == 0) return header;
+                    if (size <= 0 || size > 256) throw new IOException();
+                    byte[] raw = in.readNBytes(size);
+                    if (raw.length != size) throw new EOFException();
+                    var header = JSON.readValue(raw, Header.class);
+                    if (header.summaryBytes() <= 0 || header.summaryBytes() > 256L * 1024 * 1024
+                            || header.fileCount() < 0 || header.fileCount() > 32
+                            || (expectsFiles ? header.fileCount() == 0 : header.fileCount() != 0)) throw new IOException();
+                    try (var out = workspace.create(workspace.file(id, "result.json"))) {
+                        copyExactly(in, out, header.summaryBytes());
+                    }
+                    var files = new ArrayList<FileOutput>();
+                    var names = new HashSet<String>();
+                    if (header.fileCount() > 0) {
+                        String dir = "artifact-" + id;
+                        workspace.directory(dir);
+                        for (int i = 0; i < header.fileCount(); i++) {
+                            int itemSize = in.readInt();
+                            if (itemSize <= 0 || itemSize > 4096) throw new IOException();
+                            byte[] item = in.readNBytes(itemSize);
+                            if (item.length != itemSize) throw new EOFException();
+                            var file = JSON.readValue(item, FileHeader.class);
+                            if (file.name() == null || file.name().length() > 150
+                                    || !file.name().matches("[\\p{L}\\p{N}][\\p{L}\\p{N} ._-]*\\.(?i:xlsx|csv)")
+                                    || !names.add(file.name()) || file.size() <= 0
+                                    || file.size() > (file.name().toLowerCase(java.util.Locale.ROOT).endsWith(".xlsx")
+                                            ? 8L * 1024 * 1024 : 256L * 1024 * 1024)) throw new IOException();
+                            String stored = "f" + i;
+                            try (var out = workspace.create(workspace.file(dir, stored))) {
+                                copyExactly(in, out, file.size());
+                            }
+                            files.add(new FileOutput(file.name(), stored));
+                        }
+                    }
+                    if (in.read() == -1 && child.waitFor() == 0) return new Output(List.copyOf(files), null);
                 } catch (EOFException ignored) {}
-                return new Output(null, "InvalidOutput");
+                byte[] error = child.getErrorStream().readNBytes(129);
+                String status = new String(error, StandardCharsets.UTF_8).strip();
+                return new Output(List.of(), "UnsafeSpreadsheet".equals(status) ? status : "InvalidOutput");
             });
         } finally {
             if (child.isAlive()) child.destroyForcibly();
+        }
+    }
+
+    private static void copyExactly(DataInputStream in, OutputStream out, long size) throws IOException {
+        byte[] buffer = new byte[64 * 1024];
+        while (size > 0) {
+            int count = in.read(buffer, 0, (int) Math.min(buffer.length, size));
+            if (count < 0) throw new EOFException();
+            if (count == 0) throw new IOException("分析输出未前进");
+            out.write(buffer, 0, count);
+            size -= count;
         }
     }
 

@@ -1,4 +1,5 @@
 import { request, requestBlob } from "@/api/http";
+import { downloadFile } from "@/lib/download";
 
 /**
  * 对话入口（§12.1 / §19.4）：**两步走**。
@@ -29,13 +30,7 @@ export async function scheduledRevision(sessionId: string): Promise<string> {
 }
 
 export async function downloadReportFile(id: string, filename: string): Promise<void> {
-  const blob = await reportFile(id);
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  await downloadFile(`/v1/agent/reports/${encodeURIComponent(id)}`, filename, true);
 }
 
 export function reportFile(id: string): Promise<Blob> {

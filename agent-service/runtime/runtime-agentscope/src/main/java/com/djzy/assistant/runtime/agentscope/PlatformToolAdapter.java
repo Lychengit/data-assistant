@@ -19,6 +19,7 @@ import io.agentscope.core.tool.ToolCallParam;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.ArrayList;
 import java.util.Map;
 import java.util.Optional;
 import org.slf4j.Logger;
@@ -252,6 +253,16 @@ final class PlatformToolAdapter extends ToolBase {
         metadata.put("resultSize", text.getBytes(StandardCharsets.UTF_8).length);
         for (String key : List.of("endpointRequestId", "endpointCode", "endpointOutcome", "analysisArtifact")) {
             if (result.meta().get(key) instanceof String value) metadata.put(key, value);
+        }
+        if (result.isSuccess() && result.meta().get("analysisArtifacts") instanceof List<?> entries) {
+            var artifacts = new ArrayList<Map<String, String>>();
+            for (Object entry : entries) {
+                if (!(entry instanceof Map<?, ?> item) || !(item.get("id") instanceof String id)
+                        || !(item.get("name") instanceof String name) || !id.matches("[0-9a-f-]{36}")
+                        || name.length() > 150 || artifacts.size() >= 32) throw new IllegalArgumentException();
+                artifacts.add(Map.of("id", id, "name", name));
+            }
+            metadata.put("analysisArtifacts", List.copyOf(artifacts));
         }
         if (result.isSuccess() && "knowledge.search".equals(result.meta().get("endpointCode"))) {
             var sources = new LinkedHashMap<String, String>();

@@ -1,14 +1,21 @@
 """容器内协议。准备和读取进程为 1000，用户脚本为 1001，二者无共享可写代码。"""
-import base64
-import io
 import json
+import csv
+import io
 import os
+import re
 from pathlib import Path
 import signal
 import stat
 import sys
+import tempfile
+from contextlib import ExitStack
 
 MAX_XLSX = 8 * 1024 * 1024
+
+
+class UnsafeSpreadsheet(ValueError):
+    pass
 
 
 def prepare():
@@ -47,23 +54,20 @@ def execute():
     os.write(status, result.encode("ascii", "replace"))
 
 
-def read_regular(name, limit):
+def open_regular(name, limit):
     fd = os.open("output/" + name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as source:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > limit:
-            raise ValueError()
-        data = source.read(limit + 1)
-        if not data or len(data) > limit:
-            raise ValueError()
-        return data
+    source = os.fdopen(fd, "rb")
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= limit:
+        source.close()
+        raise ValueError()
+    return source, info.st_size
 
 
-def workbook():
+def workbook(data, result):
     # 只提取可见表的普通值，重新生成文件，不透传外链、宏、嵌入对象或公式。
     from openpyxl import Workbook, load_workbook
     from zipfile import ZipFile
-    data = io.BytesIO(read_regular("report.xlsx", MAX_XLSX))
     with ZipFile(data) as archive:
         if len(archive.filelist) > 128 or sum(f.file_size for f in archive.filelist) > 64 * 1024**2:
             raise ValueError()
@@ -90,35 +94,79 @@ def workbook():
             for cell in row:
                 value = cell.value
                 if cell.data_type == "f" or isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
-                    raise ValueError()
+                    raise UnsafeSpreadsheet()
                 values.append(value)
             out.append(values)
-    result = io.BytesIO()
     target.save(result)
-    if result.tell() > MAX_XLSX:
+    source.close()
+    size = result.tell()
+    if not 0 < size <= MAX_XLSX:
         raise ValueError()
-    return base64.b64encode(result.getvalue()).decode("ascii")
+    result.seek(0)
+    return size
 
 
-def collect(excel):
-    expected = {"result.json", "report.xlsx"} if excel else {"result.json"}
-    if set(os.listdir("output")) != expected:
+def collect(files):
+    names = sorted(os.listdir("output"))
+    if "result.json" not in names:
         raise ValueError()
+    names.remove("result.json")
+    if (not files and names) or (files and not names) or len(names) > 32:
+        raise ValueError()
+    for name in names:
+        if (len(name) > 150 or not name or not name[0].isalnum()
+                or any(not (c.isalnum() or c in " ._-") for c in name)
+                or not name.lower().endswith((".xlsx", ".csv"))):
+            raise ValueError()
     # 用户进程不能在核验时继续写入。结果和 Excel 均不接受链接或设备文件。
     for process in Path("/proc").glob("[0-9]*"):
         if process.stat().st_uid == 1001:
             raise ValueError()
-    fd = os.open("output/result.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as source:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= 256 * 1024**2:
-            raise ValueError()
-        header = json.dumps({"xlsx": workbook() if excel else None}).encode()
+    with ExitStack() as stack:
+        source, summary_size = open_regular("result.json", 256 * 1024**2)
+        stack.enter_context(source)
+        header = json.dumps({"summaryBytes": summary_size, "fileCount": len(names)}).encode()
         out = sys.stdout.buffer
         out.write(len(header).to_bytes(4, "big"))
         out.write(header)
         while block := source.read(65536):
             out.write(block)
+        for name in names:
+            excel = name.lower().endswith(".xlsx")
+            original, size = open_regular(name, MAX_XLSX if excel else 256 * 1024**2)
+            with original:
+                if excel:
+                    with tempfile.TemporaryFile(dir="/tmp") as clean:
+                        size = workbook(original, clean)
+                        write_file(out, name, clean, size)
+                else:
+                    # 不改写 CSV；阻止电子表格执行公式或命令。
+                    csv.field_size_limit(16 * 1024**2)
+                    text = io.TextIOWrapper(original, encoding="utf-8-sig", newline="")
+                    try:
+                        for row in csv.reader(text, strict=True):
+                            if any(unsafe_csv_cell(cell) for cell in row):
+                                raise UnsafeSpreadsheet()
+                    finally:
+                        text.detach()
+                    original.seek(0)
+                    write_file(out, name, original, size)
+
+
+def write_file(out, name, source, size):
+    header = json.dumps({"name": name, "size": size}, ensure_ascii=False).encode("utf-8")
+    out.write(len(header).to_bytes(4, "big"))
+    out.write(header)
+    while block := source.read(65536):
+        out.write(block)
+
+
+def unsafe_csv_cell(cell):
+    value = cell.lstrip()
+    if not value.startswith(("=", "+", "-", "@")):
+        return False
+    # 负数与带正号的数值是常见业务数据，允许原样交付。
+    return not re.fullmatch(r"[+-](?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", value)
 
 
 if __name__ == "__main__":
@@ -127,4 +175,11 @@ if __name__ == "__main__":
     elif sys.argv[1] == "execute":
         execute()
     elif sys.argv[1] == "collect":
-        collect(sys.argv[2] == "xlsx")
+        try:
+            collect(sys.argv[2] == "files")
+        except UnsafeSpreadsheet:
+            print("UnsafeSpreadsheet", file=sys.stderr)
+            sys.exit(1)
+        except BaseException:
+            print("InvalidOutput", file=sys.stderr)
+            sys.exit(1)

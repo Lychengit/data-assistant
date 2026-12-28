@@ -75,6 +75,31 @@ function requireSameLogin(generation: number): void {
   if (generation !== currentAuthGeneration()) throw new DOMException("登录状态已切换", "AbortError");
 }
 
+/** Capture the login before opening a save dialog and keep the same identity until download ends. */
+export function downloadSession(): {
+  check: () => void;
+  fetch: (path: string, signal: AbortSignal) => Promise<Response>;
+  onChange: (listener: () => void) => () => void;
+} {
+  const generation = currentAuthGeneration();
+  const check = () => requireSameLogin(generation);
+  return {
+    check,
+    async fetch(path, signal) {
+      check();
+      const response = await requestResponse(path, { signal }, generation);
+      check();
+      if (!response.ok) await parse(response);
+      return response;
+    },
+    onChange(listener) {
+      return onAccessTokenChanged(() => {
+        if (generation !== currentAuthGeneration()) listener();
+      });
+    }
+  };
+}
+
 async function requestResponse(path: string, options: RequestOptions, generation: number): Promise<Response> {
   const response = await send(path, options);
   requireSameLogin(generation);

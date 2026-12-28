@@ -27,7 +27,7 @@ public class ScheduledReports {
     private static final Map<String, Object> STRING = Map.of("type", "string");
     private static final ToolSpec REPORT_SPEC = ToolSpec.platformWriteWithoutConfirmation(REPORT,
             "用户要求文件时，将本次经实际证据核实的日报、周报或其他文本报告保存为聊天附件。"
-            + "只为本期保存一个附件，无需二次确认。文件名最多 150 字符，支持 .html、.md、.txt、.csv、.json。"
+            + "可为本期保存多个附件，无需二次确认。文件名最多 150 字符，支持 .html、.md、.txt、.csv、.json。"
             + "正文为不超过 1 MiB 的 UTF-8 文本。聊天会自动附上文件卡片。",
             schema(Map.of("filename", Map.of("type", "string", "maxLength", 150), "content", STRING),
                     List.of("filename", "content")));
@@ -85,7 +85,6 @@ public class ScheduledReports {
             throw new IllegalArgumentException("报告正文应为 1 MiB 以内的文本");
         var run = claim.run();
         if (!tasks.authorized(run)) return ToolInvocationResult.denied("本次执行已失效", "SCHEDULED_RUN_EXPIRED");
-        if (tasks.hasCurrentReport(run)) return ToolInvocationResult.denied("本次执行已经保存附件", "SCHEDULED_REPORT_EXISTS");
         files.save(request, run.ownerId(), run, filename, content, Map.of(), () -> {
             if (!tasks.executing(run, request.sessionId(), request.turnId())) throw new SecurityException();
         });
