@@ -264,6 +264,16 @@ final class PlatformToolAdapter extends ToolBase {
             }
             metadata.put("analysisArtifacts", List.copyOf(artifacts));
         }
+        if (result.isSuccess() && result.meta().get("analysisFileFailures") instanceof List<?> entries) {
+            var failures = new ArrayList<Map<String, String>>();
+            for (Object entry : entries) {
+                if (!(entry instanceof Map<?, ?> item) || !(item.get("name") instanceof String name)
+                        || !(item.get("message") instanceof String message) || name.length() > 150
+                        || message.length() > 200 || failures.size() >= 32) throw new IllegalArgumentException();
+                failures.add(Map.of("name", name, "message", message));
+            }
+            metadata.put("analysisFileFailures", List.copyOf(failures));
+        }
         if (result.isSuccess() && "knowledge.search".equals(result.meta().get("endpointCode"))) {
             var sources = new LinkedHashMap<String, String>();
             collectSources(result.data().get("rows"),sources);

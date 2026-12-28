@@ -103,6 +103,13 @@ final class AnalysisWorkspace implements AutoCloseable {
         return path;
     }
 
+    /** 父目录仍由平台私有持有；只将当前执行的子目录挂入沙箱。 */
+    void writableDirectory(String name) throws IOException {
+        if (!name.matches("(?:work|output)-[0-9a-f-]{36}")) throw new SecurityException();
+        var path = Files.createDirectory(root.resolve(name));
+        if (unix) Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rwxrwxrwx"));
+    }
+
     Path mount(String name) throws IOException {
         var dir = root.resolve(name);
         if (!root.equals(dir.getParent()) || dir.toString().contains(",") || !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)

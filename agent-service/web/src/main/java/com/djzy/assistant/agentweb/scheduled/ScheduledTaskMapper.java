@@ -67,6 +67,8 @@ public interface ScheduledTaskMapper {
     String revision(@Param("login") String login, @Param("session") String session);
     int recordAnalysis(@Param("run") Run run, @Param("session") String session, @Param("turn") String turn,
                        @Param("sources") String sources);
+    int recordDelivery(@Param("run") Run run, @Param("session") String session, @Param("turn") String turn,
+                       @Param("delivery") String delivery);
     String analysisSources(@Param("run") Run run);
     boolean executing(@Param("run") Run run, @Param("session") String session, @Param("turn") String turn);
     int attach(@Param("run") Run run, @Param("session") String session, @Param("turn") String turn);

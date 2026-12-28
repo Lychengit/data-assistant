@@ -22,6 +22,7 @@ export const SSE_EVENT_NAMES = [
   "tool",
   "sandbox_job",
   "artifact",
+  "file_failures",
   "confirm",
   "clarify",
   "token",

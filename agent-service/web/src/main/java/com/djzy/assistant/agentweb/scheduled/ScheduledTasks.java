@@ -307,6 +307,9 @@ public class ScheduledTasks {
     public void recordAnalysis(Run run, String session, String turn, String sources) {
         if (mapper.recordAnalysis(run, session, turn, sources) != 1) throw new SecurityException();
     }
+    public void recordDelivery(Run run, String session, String turn, String delivery) {
+        if (mapper.recordDelivery(run, session, turn, delivery) != 1) throw new SecurityException();
+    }
     public String analysisSources(Run run) { return mapper.analysisSources(run); }
     public boolean executing(Run run, String session, String turn) { return mapper.executing(run, session, turn); }
     public boolean attach(Run run, String session, String turn) {

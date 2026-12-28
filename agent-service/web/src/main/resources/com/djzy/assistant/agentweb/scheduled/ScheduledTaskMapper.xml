@@ -237,7 +237,7 @@
   <!-- 仅重排未尝试业务写入的过期轮次，避免因续跑产生重复副作用。 -->
   <update id="retryExpired">
     UPDATE agent_scheduled_run SET state='queued',reason='执行节点失联，等待重新领取',ready_at=clock_timestamp(),
-      recovery_count=recovery_count+1,completion_observed=FALSE,artifact_generation=artifact_generation+1,analysis_sources=NULL,
+      recovery_count=recovery_count+1,completion_observed=FALSE,artifact_generation=artifact_generation+1,analysis_sources=NULL,analysis_delivery='{}'::jsonb,
       used_ms=LEAST(budget_ms,used_ms+GREATEST(0,EXTRACT(EPOCH FROM (expires_at-active_since))*1000)::bigint),
       proof_hash=NULL,expires_at=NULL,active_since=NULL,deadline_at=NULL
     WHERE <include refid="currentAttempt"/> AND <include refid="canRun"/>
@@ -274,9 +274,10 @@
     SELECT id::text AS id,state,reason,turn_id AS "turnId",name,scheduled_at AS "scheduledAt",skipped_from AS "skippedFrom",
       timezone,(EXTRACT(EPOCH FROM published_at)*1000)::bigint AS "publishedAtMs",
       analysis_sources IS NOT NULL AS "dynamicAnalysis",
+      CASE WHEN revoked_at IS NULL THEN analysis_delivery::text END AS "analysisDelivery",
       confirm_id AS "confirmId",confirm_summary AS "confirmSummary",
       (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',a.artifact_id,'name',a.name) ORDER BY a.artifact_id),'[]'::jsonb)::text
-       FROM artifact a WHERE a.report_run_id=agent_scheduled_run.id
+       FROM artifact a WHERE agent_scheduled_run.revoked_at IS NULL AND a.report_run_id=agent_scheduled_run.id
          AND a.report_generation=agent_scheduled_run.artifact_generation
          AND a.owner_user_id=agent_scheduled_run.owner_user_id AND a.session_id=agent_scheduled_run.session_id
          AND (a.expires_at IS NULL OR a.expires_at &gt; clock_timestamp())) AS "artifacts"
@@ -301,6 +302,13 @@
     WHERE <include refid="executingAttempt"/>
       AND NOT EXISTS (SELECT 1 FROM jsonb_each_text(analysis_sources) old
                       WHERE CAST(#{sources} AS jsonb) -&gt;&gt; old.key &lt;&gt; old.value)
+  </update>
+  <update id="recordDelivery">
+    UPDATE agent_scheduled_run SET analysis_delivery=COALESCE((
+      SELECT jsonb_object_agg(entry.key,entry.value)
+      FROM jsonb_each(analysis_delivery || CAST(#{delivery} AS jsonb)) entry
+      WHERE entry.value-&gt;&gt;'status' &lt;&gt; 'success'), '{}'::jsonb)
+    WHERE <include refid="executingAttempt"/>
   </update>
   <select id="analysisSources" resultType="string">
     SELECT analysis_sources::text FROM agent_scheduled_run WHERE <include refid="currentAttempt"/>

@@ -50,6 +50,7 @@ export interface Turn {
   scheduledTimeZone?: string;
   scheduledPublishedAtMs?: number;
   reports: { id: string; filename: string }[];
+  fileFailures: { name: string; message: string }[];
 }
 
 export function newTurn(id: string, question: string): Turn {
@@ -60,6 +61,7 @@ export function newTurn(id: string, question: string): Turn {
     reasoning: [],
     knowledgeSources: [],
     reports: [],
+    fileFailures: [],
     answer: "",
     final: null,
     error: null,
@@ -124,9 +126,18 @@ export function applyEvent(turn: Turn, event: StreamEvent): void {
     case "tool": {
       if (data.toolName === "analyze_data" && Array.isArray(data.analysisArtifacts)) {
         for (const file of data.analysisArtifacts) {
-          if (typeof file?.id === "string" && typeof file?.name === "string"
-              && !turn.reports.some(item => item.id === file.id))
-            turn.reports.push({ id: file.id, filename: file.name });
+          if (typeof file?.id === "string" && typeof file?.name === "string") {
+            turn.fileFailures = turn.fileFailures.filter(item => item.name !== file.name);
+            if (!turn.reports.some(item => item.id === file.id))
+              turn.reports.push({ id: file.id, filename: file.name });
+          }
+        }
+      }
+      if (data.toolName === "analyze_data" && Array.isArray(data.analysisFileFailures)) {
+        for (const file of data.analysisFileFailures) {
+          if (typeof file?.name === "string" && typeof file?.message === "string"
+              && !turn.fileFailures.some(item => item.name === file.name && item.message === file.message))
+            turn.fileFailures.push({ name: file.name, message: file.message });
         }
       }
       if (data.toolName === "analyze_data" && typeof data.analysisArtifact === "string"
@@ -180,6 +191,15 @@ export function applyEvent(turn: Turn, event: StreamEvent): void {
         event.seq,
         data
       );
+      return;
+    case "file_failures":
+      if (Array.isArray(data.files)) {
+        for (const file of data.files) {
+          if (typeof file?.name === "string" && typeof file?.message === "string"
+              && !turn.fileFailures.some(item => item.name === file.name && item.message === file.message))
+            turn.fileFailures.push({ name: file.name, message: file.message });
+        }
+      }
       return;
     case "confirm":
       turn.confirm = {

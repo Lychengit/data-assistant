@@ -43,16 +43,20 @@ final class AnalysisSandbox {
         for (String result : previous) mounts.add("previous/" + result);
         byte[] packet = JSON.writeValueAsBytes(Map.of("mounts", mounts, "code", code));
         remaining(deadline);
+        String work = "work-" + execution;
+        String output = "output-" + execution;
+        workspace.writableDirectory(work);
+        workspace.writableDirectory(output);
         var args = new ArrayList<>(List.of("docker", "run", "--pull=never", "--name", name, "--rm", "-i",
                 "--label", WORKSPACE_LABEL + "=" + workspace.id(),
                 "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
                 "--user=1000:1000", "--cpus=1", "--memory=1g", "--memory-swap=1g", "--pids-limit=64",
                 "--ulimit", "nofile=256:256", "--ulimit", "core=0:0", "--log-driver=none",
-                "--env", "OPENBLAS_NUM_THREADS=1", "--env", "OMP_NUM_THREADS=1",
+                "--env", "OPENBLAS_NUM_THREADS=1", "--env", "OMP_NUM_THREADS=1", "--env", "TMPDIR=/workspace/work",
                 "--tmpfs", "/workspace/analysis" + TMP + "256k,uid=1000,mode=0755",
-                "--tmpfs", "/workspace/work" + TMP + "192m,uid=1001,mode=0700",
-                "--tmpfs", "/workspace/output" + TMP + "272m,uid=1001,mode=0755",
                 "--tmpfs", "/tmp" + TMP + "96m,mode=1777"));
+        mountWritable(args, workspace, work, "work");
+        mountWritable(args, workspace, output, "output");
         mount(args, workspace, manifest, "input");
         for (String input : inputs) mount(args, workspace, input, input);
         for (String result : previous) mount(args, workspace, result, "previous/" + result);
@@ -80,6 +84,8 @@ final class AnalysisSandbox {
         } finally {
             stop(container, name);
             workspace.containerStopped();
+            workspace.discard(work);
+            workspace.discard(output);
         }
     }
 
@@ -91,6 +97,11 @@ final class AnalysisSandbox {
         args.add("--mount");
         args.add("type=bind,src=" + workspace.mount(source) + ",dst=/workspace/" + dest
                 + ",readonly,bind-recursive=disabled");
+    }
+
+    private static void mountWritable(List<String> args, AnalysisWorkspace workspace, String source, String dest) throws IOException {
+        args.add("--mount");
+        args.add("type=bind,src=" + workspace.mount(source) + ",dst=/workspace/" + dest + ",bind-recursive=disabled");
     }
 
     private static String execute(String name, long deadline, Runnable checkOwner) throws Exception {
@@ -141,9 +152,7 @@ final class AnalysisSandbox {
                             var file = JSON.readValue(item, FileHeader.class);
                             if (file.name() == null || file.name().length() > 150
                                     || !file.name().matches("[\\p{L}\\p{N}][\\p{L}\\p{N} ._-]*\\.(?i:xlsx|csv)")
-                                    || !names.add(file.name()) || file.size() <= 0
-                                    || file.size() > (file.name().toLowerCase(java.util.Locale.ROOT).endsWith(".xlsx")
-                                            ? 8L * 1024 * 1024 : 256L * 1024 * 1024)) throw new IOException();
+                                    || !names.add(file.name()) || file.size() <= 0) throw new IOException();
                             String stored = "f" + i;
                             try (var out = workspace.create(workspace.file(dir, stored))) {
                                 copyExactly(in, out, file.size());
@@ -155,7 +164,7 @@ final class AnalysisSandbox {
                 } catch (EOFException ignored) {}
                 byte[] error = child.getErrorStream().readNBytes(129);
                 String status = new String(error, StandardCharsets.UTF_8).strip();
-                return new Output(List.of(), "UnsafeSpreadsheet".equals(status) ? status : "InvalidOutput");
+                return new Output(List.of(), "InvalidOutput");
             });
         } finally {
             if (child.isAlive()) child.destroyForcibly();

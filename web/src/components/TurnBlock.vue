@@ -186,6 +186,10 @@ async function copyAnswer(): Promise<void> {
           </a>
           <p v-if="downloadError" class="hint error-text" role="alert">{{ downloadError }}</p>
         </div>
+        <div v-if="turn.fileFailures.length" class="turn-error" role="alert">
+          <TriangleAlert :size="16" />
+          <span v-for="item in turn.fileFailures" :key="item.name">{{ item.name }}：{{ item.message }}</span>
+        </div>
 
         <div v-if="turn.knowledgeSources?.length || sources.length" class="references">
           <div class="section-label"><LibraryBig :size="14" /> {{ turn.knowledgeSources?.length ? "检索来源" : "数据来源" }}</div>

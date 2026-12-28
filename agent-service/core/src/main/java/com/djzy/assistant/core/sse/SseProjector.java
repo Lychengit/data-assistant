@@ -70,6 +70,7 @@ public final class SseProjector {
                             "status", str(p, "status", "ok"),
                             "analysisArtifact", str(p, "analysisArtifact", ""),
                             "analysisArtifacts", p.getOrDefault("analysisArtifacts", List.of()),
+                            "analysisFileFailures", p.getOrDefault("analysisFileFailures", List.of()),
                             "knowledgeSources", p.getOrDefault("knowledgeSources", List.of()),
                             "phase", "result")));
             case AWAITING_CONFIRM -> Optional.of(SseEvent.of(

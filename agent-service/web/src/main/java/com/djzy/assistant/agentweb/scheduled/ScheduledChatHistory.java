@@ -66,10 +66,13 @@ public final class ScheduledChatHistory {
                 append(events, "token", Map.of("delta", "\n" + run.get("reason")));
             } else if (CLOSED.contains(state)) {
                 append(events, "error", Map.of("message", Objects.toString(run.get("reason"), "定时任务未完成"), "code", state));
-            } else if ("succeeded".equals(state)) {
+            }
+            if ("succeeded".equals(state) || CLOSED.contains(state)) {
                 for (var artifact : artifacts(run.get("artifacts")))
                     append(events, "artifact", Map.of("name", artifact.get("name"),
                             "artifactId", artifact.get("id"), "scheduled", true));
+                var failed = deliveryFailures(run.get("analysisDelivery"));
+                if (!failed.isEmpty()) append(events, "file_failures", Map.of("files", failed));
             }
             if (!pending) append(events, "done", Map.of("turnId", id));
             TurnSlice projected = new TurnSlice(id, List.copyOf(events));
@@ -88,6 +91,21 @@ public final class ScheduledChatHistory {
             return list;
         } catch (java.io.IOException e) {
             throw new IllegalStateException("定时附件元数据无效", e);
+        }
+    }
+
+    private static List<Map<String, String>> deliveryFailures(Object value) {
+        if (!(value instanceof String json)) return List.of();
+        try {
+            Map<String, Map<String, String>> files = JSON.readValue(json, new TypeReference<>() {});
+            var failed = new ArrayList<Map<String, String>>();
+            files.forEach((name, state) -> {
+                if (state != null && !"success".equals(state.get("status")))
+                    failed.add(Map.of("name", name, "message", Objects.toString(state.get("message"), "交付状态未确认")));
+            });
+            return List.copyOf(failed);
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("定时附件状态无效", e);
         }
     }
 

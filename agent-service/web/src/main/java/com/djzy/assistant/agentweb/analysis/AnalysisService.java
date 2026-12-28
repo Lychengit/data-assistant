@@ -125,12 +125,11 @@ public final class AnalysisService {
                 新建分析会清理上一个任务。不要把片段当完整结果。
                 用户要求文件时 outputs 加 "files"，在 output/ 生成一个或多个 .xlsx 或 UTF-8 .csv 文件。
                 文件名以字母或数字开头，只含字母、数字、空格、点、下划线和连字符，最多 32 个。
-                当前输出目录是 272 MiB 内存盘；单个 Excel 上限 8 MiB、30 万单元格，单个 CSV 上限 256 MiB。
+                work/ 和 output/ 位于本任务临时磁盘；可用空间、平台收取预算和执行时限仍会影响文件交付。
                 无法完整生成时说明限制，不得把部分文件说成全量。
-                Excel 仅保留普通值，禁用公式；CSV 拒绝可能被电子表格执行的公式，正常的正负数允许原样保留。
+                Excel 和 CSV 按脚本生成的内容原样交付。
                 CSV 原样保存，但电子表格打开时可能自动转换长编号和前导零；需要保留时使用文本导入或在 Excel 中写为文本。
-                UnsafeSpreadsheet 表示内容可能被电子表格执行：不要修改业务数据掩盖问题，应向用户说明无法安全交付。
-                平台核验后批量登记附件。
+                平台逐个交付附件；如果 fileStatus 为 partial 或 failed，向用户说明成功、失败或未确认的文件，不得说全部完成。
                 """;
         return ToolSpec.platformWriteWithoutConfirmation(AnalysisScope.TOOL, description, Map.of("type", "object", "properties", Map.of(
                 "datasets", Map.of("type", "array", "items", dataset, "minItems", 1),
@@ -389,11 +388,11 @@ public final class AnalysisService {
             active.run();
             check(scope, end);
             if (step.files) {
-                List<ReportFiles.SavedAttachment> artifacts;
+                ReportFiles.Delivery delivery;
                 try {
                     var attachments = output.files().stream().map(file -> new ReportFiles.Attachment(file.name(),
                             task.workspace.file("artifact-" + id, file.file()))).toList();
-                    artifacts = files.saveBatch(req, uid, scheduledRun, attachments, task.versions, () -> {
+                    delivery = files.saveBatch(req, uid, scheduledRun, attachments, task.versions, () -> {
                                 check(scope, end);
                                 data.verify(task.versions);
                                 if (owner(req) != uid) throw new SecurityException();
@@ -402,11 +401,23 @@ public final class AnalysisService {
                 } finally {
                     task.workspace.discardInputs("artifact-" + id);
                 }
-                var delivered = artifacts.stream().map(file -> Map.of("id", file.id(), "name", file.name())).toList();
+                var delivered = delivery.saved().stream().map(file -> Map.of("id", file.id(), "name", file.name())).toList();
+                if (scheduledRun != null) {
+                    var states = new java.util.LinkedHashMap<String, Object>();
+                    for (var file : delivery.saved()) states.put(file.name(), Map.of("status", "success"));
+                    for (var file : delivery.failed()) states.put(file.name(),
+                            Map.of("status", file.status(), "message", file.message()));
+                    scheduled.getObject().recordDelivery(scheduledRun, req.sessionId(), req.turnId(), JSON.writeValueAsString(states));
+                }
                 result.set("artifacts", JSON.valueToTree(delivered));
-                result.put("fileStatus", "已登记");
+                result.set("fileFailures", JSON.valueToTree(delivery.failed()));
+                if (!delivery.failed().isEmpty()) result.put("status", "partial");
+                result.put("fileStatus", delivery.failed().isEmpty() ? "success"
+                        : delivered.isEmpty() ? "failed" : "partial");
+                var failures = delivery.failed().stream().map(file -> Map.of("name", file.name(),
+                        "message", file.message())).toList();
                 return ToolInvocationResult.ok(result.toString(), Map.of(),
-                        scheduledRun == null ? Map.of("analysisArtifacts", delivered) : Map.of());
+                        scheduledRun == null ? Map.of("analysisArtifacts", delivered, "analysisFileFailures", failures) : Map.of());
             }
             return ToolInvocationResult.ok(result.toString(), Map.of());
         }

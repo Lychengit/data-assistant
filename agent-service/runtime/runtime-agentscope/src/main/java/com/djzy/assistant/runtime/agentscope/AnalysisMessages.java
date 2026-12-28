@@ -87,11 +87,14 @@ final class AnalysisMessages implements AutoCloseable {
             }
         }
         results.put(block.getId(), block);
-        // 正式附件只保留平台分配的编号，定时附件由期次成功状态单独投影。
-        Map<String, Object> metadata = block.getMetadata().get("analysisArtifacts") instanceof List<?> artifacts
-                ? Map.of("analysisArtifacts", artifacts)
-                : block.getMetadata().get("analysisArtifact") instanceof String id
-                        ? Map.of("analysisArtifact", id) : Map.of();
+        // 对话中只保留附件标识和未完成文件名，不保留原始数据或脚本。
+        Map<String, Object> metadata = new java.util.LinkedHashMap<>();
+        if (block.getMetadata().get("analysisArtifacts") instanceof List<?> artifacts)
+            metadata.put("analysisArtifacts", artifacts);
+        else if (block.getMetadata().get("analysisArtifact") instanceof String id)
+            metadata.put("analysisArtifact", id);
+        if (block.getMetadata().get("analysisFileFailures") instanceof List<?> failures)
+            metadata.put("analysisFileFailures", failures);
         return new ToolResultBlock(block.getId(), block.getName(),
                 List.of(TextBlock.builder().text("临时分析结束后请重新查询。").build()), metadata, block.getState());
     }
