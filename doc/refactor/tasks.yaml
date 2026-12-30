@@ -197,7 +197,7 @@ tasks:
     phase: "P1"
     title: "主动发送助手消息"
     status: "进行中"
-    note: "进程内方法和投递基础链路已接入；精简额外事务锁后已做 PostgreSQL 和 AgentScope 小样本验证。未核实工具调用或待确认时保留待处理；真实多节点、浏览器验收未完成，V62 未部署。详见 doc/refactor/proactive-agent-messages.md。"
+    note: "进程内方法、服务间签名入口和投递基础链路已接入；未核实工具调用或待确认时保留待处理。真实多节点、浏览器验收未完成，V62 未部署。详见 doc/refactor/proactive-agent-messages.md。"
   - id: "T0-01"
     phase: "P0"
     title: "网关鉴权与身份上下文统一（拦截器 + UserContext + @CurrentUser 解析器）"

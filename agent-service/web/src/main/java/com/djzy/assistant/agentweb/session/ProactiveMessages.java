@@ -26,7 +26,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
-/** 供可信平台组件调用；不暴露可任意指定用户的公共 HTTP 接口。 */
+/** 主动消息服务；服务间入口负责验证调用方身份。 */
 @Service
 public final class ProactiveMessages {
     private static final Logger log = LoggerFactory.getLogger(ProactiveMessages.class);
@@ -50,6 +50,9 @@ public final class ProactiveMessages {
     private static final class SelectionChanged extends RuntimeException {}
 
     public record Receipt(String messageId, String sessionId, String state, String reason) {}
+    public static final class RequestConflictException extends IllegalArgumentException {
+        public RequestConflictException() { super("请求编号已用于不同消息"); }
+    }
     private record Message(long id, String messageId, String source, String requestId, long ownerId,
                            String login, String sessionId, String content, String state, long attempt, long createdAtMs) {}
 
@@ -112,7 +115,7 @@ public final class ProactiveMessages {
             if (existing != null) {
                 if (!Objects.equals(existing.login(), userId) || !Objects.equals(existing.content(), content)
                         || (sessionId != null && !Objects.equals(existing.sessionId(), sessionId)))
-                    throw new IllegalArgumentException("请求编号已用于不同消息");
+                    throw new RequestConflictException();
                 return receipt(existing);
             }
             Long ownerId;
