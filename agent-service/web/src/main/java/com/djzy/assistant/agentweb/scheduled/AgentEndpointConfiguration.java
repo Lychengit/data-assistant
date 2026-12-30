@@ -1,5 +1,6 @@
 package com.djzy.assistant.agentweb.scheduled;
 
+import com.djzy.assistant.agentweb.session.ProactiveMessageController;
 import com.djzy.assistant.common.api.EndpointCatalogProtocol;
 import com.djzy.assistant.common.api.SystemFeature;
 import com.djzy.assistant.common.endpoint.InternalCatalogController;
@@ -31,7 +32,8 @@ class AgentEndpointConfiguration {
 
     @Bean
     RegisteredRouteCatalog agentEndpointCatalog(RequestMappingHandlerMapping mappings, DataSource dataSource) {
-        return new RegisteredRouteCatalog(mappings, dataSource, PREFIXES, SystemFeature.SERVICE, List.of("/v1/agent"));
+        return new RegisteredRouteCatalog(mappings, dataSource, PREFIXES, SystemFeature.SERVICE,
+                List.of("/v1/agent", ProactiveMessageController.PATH));
     }
 
     @Bean
