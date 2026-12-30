@@ -35,6 +35,8 @@ import java.util.UUID;
 
 /** 原生日志是唯一原文来源。模型的压缩上下文和搜索索引均不参与历史还原。 */
 public final class SessionJournal {
+    public static final String PROACTIVE_SOURCE = "platform.proactive.source";
+    public static final String PROACTIVE_AT = "platform.proactive.at";
     private static final Set<String> MESSAGE_TYPES =
             Set.of("message/user", "message/assistant", "tool/result", "run/output");
     private final ThreadJournalStore store;
@@ -60,6 +62,40 @@ public final class SessionJournal {
 
     private ThreadJournal open(String username, String sessionId) {
         return store.open(key(username, sessionId), context(username, sessionId));
+    }
+
+    /** 调用方须持有会话闸门，并在写入前复核领取资格和待确认状态。 */
+    public long appendProactive(String username, String sessionId, String messageId, String source, String content,
+                                long atMs, java.util.function.BooleanSupplier eligible) {
+        var log = open(username, sessionId);
+        var recorder = new InvocationRecorder(log, UUID.randomUUID().toString());
+        try {
+            // 压缩后的状态不能作为完整历史；持有写入权后检查原文，处理提交成功但响应丢失。
+            var existing = ThreadHistory.transcript(log).messages().stream().filter(message -> messageId.equals(message.getId())).findFirst();
+            if (existing.isPresent()) {
+                Object at = existing.get().getMetadata().get(PROACTIVE_AT);
+                if (!(at instanceof Number value)) throw new IllegalStateException("已有消息的投递时间不可用");
+                return value.longValue();
+            }
+            var projection = recorder.initial();
+            if (!projection.uncertainToolCalls().isEmpty() || !ThreadInteractions.pending(log).isEmpty()) {
+                throw new IllegalStateException("会话存在未核实的工具调用或待处理确认");
+            }
+            AgentState state = projection.restore();
+            if (state == null) {
+                var context = context(username, sessionId);
+                state = AgentState.builder().userId(username).sessionId(sessionId).threadId(context.getThreadId()).build();
+            }
+            var message = Msg.builder().id(messageId).name(AgentscopeRuntimeAdapter.AGENT_NAME)
+                    .role(MsgRole.ASSISTANT).textContent("[平台消息，来源：" + source + "]\n" + content)
+                    .metadata(Map.of(PROACTIVE_SOURCE, source, PROACTIVE_AT, atMs)).build();
+            state.contextMutable().add(message);
+            if (!eligible.getAsBoolean()) throw new IllegalStateException("消息领取或会话归属已失效");
+            recorder.checkpointNow(state, "platform_proactive_message");
+            return atMs;
+        } finally {
+            recorder.close();
+        }
     }
 
     List<Msg> messages(String username, String sessionId) {

@@ -71,6 +71,15 @@ public final class SessionTranscript {
         String scheduled = null;
         for (Msg message : messages) {
             if (ConversationCompactor.SUMMARY_MSG_NAME.equals(message.getName())) continue;
+            if (isProactive(message)) {
+                String proactiveTurn = "proactive-" + message.getId();
+                Object at = message.getMetadata().get(SessionJournal.PROACTIVE_AT);
+                result.add(new VisibleMessage(message.getId(), proactiveTurn, "assistant", message.getTextContent(),
+                        at instanceof Number n ? n.longValue() : null, null));
+                turn = null;
+                scheduled = null;
+                continue;
+            }
             if (isNewQuestion(message)) {
                 var meta = message.getMetadata();
                 turn = meta.get(AgentTurn.ATTR_MESSAGE_TURN) instanceof String id ? id : message.getId();
@@ -113,6 +122,28 @@ public final class SessionTranscript {
         boolean liveRecorded = false;
         for (Msg message : messages) {
             if (ConversationCompactor.SUMMARY_MSG_NAME.equals(message.getName())) continue;
+            if (isProactive(message)) {
+                if (events != null) {
+                    if (liveRecorded && live != null && trailing != Trailing.NONE) {
+                        if (trailing == Trailing.INTERRUPTED) {
+                            push(events, "error", data("code", TURN_INTERRUPTED_CODE, "message", TURN_INTERRUPTED_MESSAGE));
+                            turns.add(new TurnSlice(currentId, withDone(currentId, events)));
+                        } else {
+                            turns.add(new TurnSlice(currentId, List.copyOf(events)));
+                        }
+                        live = null;
+                        trailing = Trailing.NONE;
+                        liveRecorded = false;
+                    } else turns.add(new TurnSlice(currentId, withDone(currentId, events)));
+                }
+                currentId = "proactive-" + message.getId();
+                events = new ArrayList<>();
+                emitMessage(events, message, message.getMetadata().get(SessionJournal.PROACTIVE_AT) instanceof Number n ? n.longValue() : null);
+                turns.add(new TurnSlice(currentId, withDone(currentId, events)));
+                events = null;
+                currentId = null;
+                continue;
+            }
             if (isNewQuestion(message)) {
                 if (events != null) {
                     turns.add(new TurnSlice(currentId, withDone(currentId, events)));
@@ -186,6 +217,10 @@ public final class SessionTranscript {
         return message.getRole() == MsgRole.USER
                 && !message.getMetadata().containsKey(Msg.METADATA_CONFIRM_RESULTS)
                 && !questionOf(message).isBlank();
+    }
+
+    private static boolean isProactive(Msg message) {
+        return message.getRole() == MsgRole.ASSISTANT && message.getMetadata().get(SessionJournal.PROACTIVE_SOURCE) instanceof String;
     }
 
     /**

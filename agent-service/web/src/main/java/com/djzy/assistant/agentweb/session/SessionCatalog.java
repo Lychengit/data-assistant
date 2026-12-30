@@ -83,6 +83,11 @@ public final class SessionCatalog {
         return SessionTranscript.visibleMessages(journal.messages(userId, sessionId), replyTimes(userId, sessionId));
     }
 
+    public void recordProactive(String userId, String sessionId, long atMs) {
+        if (!exists(userId, sessionId)) throw new IllegalStateException("会话不可用");
+        metaStore.recordProactive(userId, sessionId, atMs);
+    }
+
     public List<String> summarySources(String userId, String sessionId, long seq) {
         if (!exists(userId, sessionId)) return List.of();
         return journal.summarySources(userId, sessionId, seq);

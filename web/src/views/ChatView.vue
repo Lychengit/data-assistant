@@ -316,11 +316,28 @@ let schedulePoll: number | undefined;
 let checkingSchedule = false;
 let scheduleRevision = "none";
 let scheduleSession: string | null = null;
+let proactiveRevision: string | null = null;
+let checkingProactive = false;
+
+async function checkProactiveMessages(): Promise<void> {
+  if (disposed || document.hidden || checkingProactive) return;
+  checkingProactive = true;
+  try {
+    const revision = await agent.proactiveRevision();
+    if (disposed) return;
+    if (proactiveRevision !== revision) {
+      await loadSessions();
+      if (!sessionsFailed.value) proactiveRevision = revision;
+    }
+  } catch {
+    // 下一次轮询继续检查。
+  } finally { checkingProactive = false; }
+}
 
 // 当前聊天空闲时，比较后台执行修订号。只有发生变化才重新请求完整聊天历史。
 async function checkScheduledReplies(): Promise<void> {
   const id = sessionId.value;
-  if (!plansAvailable.value || !id || disposed || checkingSchedule || document.hidden || historyLoading.value || navigationLocked.value || runningTurn.value || needsReconnect.value || panel.value) return;
+  if (!id || disposed || checkingSchedule || document.hidden || historyLoading.value || navigationLocked.value || runningTurn.value || needsReconnect.value || panel.value) return;
   checkingSchedule = true;
   try {
     const revision = await agent.scheduledRevision(id);
@@ -615,7 +632,8 @@ onMounted(async () => {
   if (disposed) return;
   if (!sessionId.value) void refreshPersonal();
   void checkScheduledReplies();
-  schedulePoll = window.setInterval(checkScheduledReplies, 5000);
+  void checkProactiveMessages();
+  schedulePoll = window.setInterval(() => { void checkScheduledReplies(); void checkProactiveMessages(); }, 5000);
   document.addEventListener("visibilitychange", checkScheduledReplies);
 });
 

@@ -54,6 +54,11 @@ public class AgentController {
         return ResponseEntity.ok(Map.of("sessions", chatService.listSessions(userId)));
     }
 
+    @GetMapping("/proactive-revision")
+    public Map<String, String> proactiveRevision(@CurrentUser String userId) {
+        return Map.of("revision", chatService.proactiveRevision(userId));
+    }
+
     /**
      * 切换历史会话：把会话内容按轮次翻译成事件回放出来（§19.4）。
      *

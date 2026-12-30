@@ -29,6 +29,11 @@ export async function scheduledRevision(sessionId: string): Promise<string> {
   return result.revision;
 }
 
+export async function proactiveRevision(): Promise<string> {
+  const result = await request<{ revision: string }>("/v1/agent/proactive-revision");
+  return result.revision;
+}
+
 export async function downloadReportFile(id: string, filename: string): Promise<void> {
   await downloadFile(`/v1/agent/reports/${encodeURIComponent(id)}`, filename, true);
 }

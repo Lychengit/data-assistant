@@ -19,6 +19,7 @@ import com.djzy.assistant.agentweb.session.LiveTurnChannel;
 import com.djzy.assistant.agentweb.session.SessionCatalog;
 import com.djzy.assistant.agentweb.session.SessionSummary;
 import com.djzy.assistant.agentweb.session.SessionTranscript;
+import com.djzy.assistant.agentweb.session.ProactiveMessages;
 import com.djzy.assistant.agentweb.session.TurnGateKeys;
 import com.djzy.assistant.agentweb.session.StreamRecord;
 import com.djzy.assistant.agentweb.session.TurnStopChannel;
@@ -109,6 +110,7 @@ public final class ChatService {
     private ScheduledTasks scheduledTasks;
     private ScheduledReports scheduledReports;
     private ScheduledTurnWatchdog scheduledWatchdog;
+    private ProactiveMessages proactiveMessages;
     private final Map<String, ScheduledTurn> scheduledTurns = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** 本实例的名字：写进轮次坑位与开始标记，排障时一眼能看出「这一轮是哪台机器在跑」。 */
@@ -193,9 +195,16 @@ public final class ChatService {
         this.scheduledWatchdog = watchdog;
     }
 
+    public void enableProactiveMessages(ProactiveMessages messages) { this.proactiveMessages = messages; }
+
+    public String proactiveRevision(String userId) {
+        return proactiveMessages == null ? "0" : Long.toString(proactiveMessages.userRevision(userId));
+    }
+
     public String scheduledRevision(String userId, String sessionId) {
         requireSession(userId, sessionId);
-        return scheduledTasks == null ? "none" : scheduledTasks.revision(userId, sessionId);
+        String scheduled = scheduledTasks == null ? "none" : scheduledTasks.revision(userId, sessionId);
+        return proactiveMessages == null ? scheduled : scheduled + ":" + proactiveMessages.revision(userId, sessionId);
     }
 
     // 到期轮次复用聊天执行链，计划归属、轮次标记和后台凭据均从领取记录取得。
@@ -1267,6 +1276,7 @@ public final class ChatService {
                 log.warn("释放轮次坑位失败（TTL 到点会自己过期）：sessionId={} turnId={}", session.sessionId(), turnId, e);
             }
         }
+        if (!suspended && proactiveMessages != null) proactiveMessages.wakeSession(session.userId(), session.sessionId());
     }
 
     /**

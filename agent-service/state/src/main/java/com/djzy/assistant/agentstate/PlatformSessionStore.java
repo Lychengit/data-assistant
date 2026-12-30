@@ -63,6 +63,14 @@ public final class PlatformSessionStore {
         return update(userId, sessionId, nowMs, meta -> meta.applyQuestion(question, nowMs));
     }
 
+    /** 助手主动消息更新列表活动时间，不增加用户提问次数。 */
+    public PlatformSessionState recordProactive(String userId, String sessionId, long atMs) {
+        return update(userId, sessionId, atMs, meta -> {
+            meta.setLastActiveMs(Math.max(meta.getLastActiveMs(), atMs));
+            if (meta.getTitle() == null || meta.getTitle().isBlank()) meta.setTitle("助手消息");
+        });
+    }
+
     /**
      * 归档 / 取消归档，返回归档后的档案。
      *

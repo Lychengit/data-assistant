@@ -702,7 +702,8 @@ public class AgentServiceConfig {
             LiveTurnChannel liveTurnChannel,
             AgentServiceProperties properties,
             ObjectProvider<ScheduledTasks> scheduledTasks, ObjectProvider<ScheduledReports> scheduledReports,
-            ObjectProvider<ScheduledTurnWatchdog> scheduledWatchdog) {
+            ObjectProvider<ScheduledTurnWatchdog> scheduledWatchdog,
+            ObjectProvider<com.djzy.assistant.agentweb.session.ProactiveMessages> proactiveMessages) {
         var chat = new ChatService(
                 registry,
                 sessionCatalog,
@@ -723,6 +724,7 @@ public class AgentServiceConfig {
                 instanceId(properties),
                 properties);
         scheduledTasks.ifAvailable(tasks -> chat.enableScheduledTasks(tasks, scheduledReports.getObject(), scheduledWatchdog.getObject()));
+        proactiveMessages.ifAvailable(chat::enableProactiveMessages);
         return chat;
     }
 

@@ -193,6 +193,11 @@ decisions:
     decision: "逐字回放不做（H-02）：token 级增量只在流里走、不落库；真正该补的不是逐字内容，而是「计时 + 用量」——另开 H-15（首字延迟 / 总耗时 / token 用量 / 成本）"
     rationale: "①先看同类产品怎么做：Codex 自己的会话记录（本机 37 个 rollout 文件逐字段扫过）只有条目级 message / reasoning / function_call / function_call_output，加每条事件的 started_at / completed_at，再加一份 token_usage_record（input / cached / output / reasoning / total 这些数字），名字里带 delta 的字段一个都没有；连推理也只存摘要加加密块（加密块是给模型续跑用的，不是给人看的）。②再看框架：AgentScope 自家的 agentscope-service 把 EVENT_START / EVENT_DELTA 明确标成 Stream-only (never persisted)，被持久化的只有 agent.message / agent.thinking / agent.tool_use / agent.tool_result / span / 会话状态，和我们事实表那几类一一对应；框架的 TranscriptMiddleware 也是每轮结束把 AgentState.context 里的消息分段追加，不是 token。③再看需求：审计要的是口径 / 表 / 过滤 / 结果，评估要的是最终答案，都不需要逐字；排障要的那点东西本地 append-only 日志里本来就有（H-13 之后 7 天窗口内确实存着逐字事件）。④代价：一天 1 万轮乘 800 条 delta 就是 800 万行/天，块级只有约 10 万行/天，差 80 倍，而且逐字是高频小写入，正好把 H-13 的滚动与裁剪推回去"
 tasks:
+  - id: "T1-68"
+    phase: "P1"
+    title: "主动发送助手消息"
+    status: "进行中"
+    note: "进程内方法和投递基础链路已接入；精简额外事务锁后已做 PostgreSQL 和 AgentScope 小样本验证。未核实工具调用或待确认时保留待处理；真实多节点、浏览器验收未完成，V62 未部署。详见 doc/refactor/proactive-agent-messages.md。"
   - id: "T0-01"
     phase: "P0"
     title: "网关鉴权与身份上下文统一（拦截器 + UserContext + @CurrentUser 解析器）"
